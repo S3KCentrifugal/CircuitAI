@@ -100,13 +100,42 @@ CFactoryManager::~CFactoryManager()
 {
 }
 
+IUnitTask* CFactoryManager::ValidateTask(CCircuitUnit* unit, const char* event)
+{
+	IUnitTask* task = unit->GetLiveTask();
+	// NIL intentionally keeps no assignee set (CNilTask::AssignTo).
+	if (task != nullptr && (task->GetType() == IUnitTask::Type::NIL
+		|| task->GetAssignees().contains(unit))) return task;
+	circuit->LOG("[TaskLifetime] event=%s unit=%i def=%s raw=%p live=%i frame=%i",
+		event, unit->GetId(), unit->GetCircuitDef()->GetDef()->GetName(),
+		static_cast<void*>(unit->GetTask()), task != nullptr, circuit->GetLastFrame());
+	return nullptr;
+}
+
+void CFactoryManager::DispatchIdle(CCircuitUnit* unit)
+{
+	if (unit->IsDead()) return;
+	IUnitTask* task = ValidateTask(unit, "idle");
+	if (task == nullptr) {
+		// The generation-checked setter never releases an expired pointer. Resume
+		// the existing idle scheduler instead of issuing an order in this callback.
+		if (unit->GetManager() == this) idleTask->AssignTo(unit);
+		return;
+	}
+	if (task->IsDead()) return; // task removal hooks may re-enter before Stop
+	// Builder-owned reclaim on a factory-owned nano is valid: preserve its
+	// current owner. Pin across callbacks that replace its final strong edge.
+	auto retained = RetainReference(task);
+	task->OnUnitIdle(unit);
+}
+
 void CFactoryManager::InitHandlers()
 {
 	/*
 	 * factory handlers
 	 */
 	auto factoryCreatedHandler = [this](CCircuitUnit* unit, CCircuitUnit* builder) {
-		if (unit->GetTask() == nullptr) {
+		if (unit->GetLiveTask() == nullptr) {
 			unit->SetManager(this);
 			nilTask->AssignTo(unit);
 			this->circuit->AddActionUnit(unit);
@@ -126,7 +155,7 @@ void CFactoryManager::InitHandlers()
 		}
 	};
 	auto factoryFinishedHandler = [this](CCircuitUnit* unit) {
-		if (unit->GetTask() == nullptr) {
+		if (unit->GetLiveTask() == nullptr) {
 			unit->SetManager(this);
 			this->circuit->AddActionUnit(unit);
 		}
@@ -137,6 +166,11 @@ void CFactoryManager::InitHandlers()
 			unit->GetUnit()->SetRepeat(false);
 			unit->GetUnit()->SetIdleMode(0);
 		)
+		// Owner (2026-11-02): every gantry runs with repeat on (the lag fallback keeps its
+		// last product cycling between AI orders; RecruitTask::ExecuteLagRepeat)
+		if (IsGantry(unit->GetCircuitDef())) {
+			unit->SetLagRepeat(true);
+		}
 
 		this->circuit->GetEconomyManager()->AddFactoryInfo(unit);
 		UnitAdded(unit, UseAs::FACTORY);
@@ -168,14 +202,14 @@ void CFactoryManager::InitHandlers()
 		lastSwitchFrame = this->circuit->GetLastFrame();
 		EnableFactory(unit);
 	};
-	auto factoryIdleHandler = [](CCircuitUnit* unit) {
-		unit->GetTask()->OnUnitIdle(unit);
+	auto factoryIdleHandler = [this](CCircuitUnit* unit) {
+		DispatchIdle(unit);
 	};
 	auto factoryDestroyedHandler = [this](CCircuitUnit* unit, CEnemyInfo* attacker) {
 		completionRefills.erase(unit->GetId()); // includes transfers and ID reuse
-		IUnitTask* task = unit->GetTask();
-		task->OnUnitDestroyed(unit, attacker);  // can change task
-		unit->GetTask()->RemoveAssignee(unit);  // Remove unit from IdleTask
+		auto task = RetainReference(ValidateTask(unit, "factory-destroyed"));
+		if (task != nullptr && !task->IsDead()) task->OnUnitDestroyed(unit, attacker);
+		if (auto current = RetainReference(unit->GetLiveTask())) current->RemoveAssignee(unit);
 
 		// NOTE: Do not del if factory rotation wanted
 		DelFactory(unit->GetCircuitDef());
@@ -194,14 +228,14 @@ void CFactoryManager::InitHandlers()
 	 * armnanotc handlers
 	 */
 	auto assistCreatedHandler = [this](CCircuitUnit* unit, CCircuitUnit* builder) {
-		if (unit->GetTask() == nullptr) {
+		if (unit->GetLiveTask() == nullptr) {
 			unit->SetManager(this);
 			nilTask->AssignTo(unit);
 			this->circuit->AddActionUnit(unit);
 		}
 	};
 	auto assistFinishedHandler = [this](CCircuitUnit* unit) {
-		if (unit->GetTask() == nullptr) {
+		if (unit->GetLiveTask() == nullptr) {
 			unit->SetManager(this);
 			this->circuit->AddActionUnit(unit);
 		}
@@ -260,15 +294,15 @@ void CFactoryManager::InitHandlers()
 
 		UnitAdded(unit, UseAs::ASSIST);
 	};
-	auto assistIdleHandler = [](CCircuitUnit* unit) {
-		unit->GetTask()->OnUnitIdle(unit);
+	auto assistIdleHandler = [this](CCircuitUnit* unit) {
+		DispatchIdle(unit);
 	};
 	auto assistDestroyedHandler = [this](CCircuitUnit* unit, CEnemyInfo* attacker) {
-		IUnitTask* task = unit->GetTask();
-		task->OnUnitDestroyed(unit, attacker);  // can change task
-		unit->GetTask()->RemoveAssignee(unit);  // Remove unit from IdleTask
+		auto task = RetainReference(ValidateTask(unit, "assist-destroyed"));
+		if (task != nullptr && !task->IsDead()) task->OnUnitDestroyed(unit, attacker);
+		if (auto current = RetainReference(unit->GetLiveTask())) current->RemoveAssignee(unit);
 
-		if (task->GetType() == IUnitTask::Type::NIL) {
+		if (task != nullptr && task->GetType() == IUnitTask::Type::NIL) {
 			return;
 		}
 		const AIFloat3& assPos = unit->GetPos(this->circuit->GetLastFrame());
@@ -381,6 +415,7 @@ void CFactoryManager::ReadConfig()
 	enemyReclaimEnabled = root["economy"].get("turret_enemy_reclaim", true).asBool();
 	// D-472: seconds between replacement asks while every factory is gone (0: off).
 	factoryRecoverySeconds = std::clamp(root["economy"].get("factory_recovery_seconds", 0.f).asFloat(), 0.f, 600.f);
+	yardClearSeconds = std::clamp(root["economy"].get("factory_yard_clear_seconds", 3.f).asFloat(), 0.f, 60.f);
 	const std::string& cfgName = circuit->GetSetupManager()->GetConfigName();
 
 	CMaskHandler& sideMasker = circuit->GetGameAttribute()->GetSideMasker();
@@ -477,6 +512,46 @@ void CFactoryManager::ReadConfig()
 		if (cdef->IsAttrNoDGun()) {
 			cdef->RemDGun();
 		}
+		// Owner 2026-11-08: shared assault micro (AssaultMicro.cpp). An object
+		// opts in; every key is optional and validated, a bad value disables it.
+		if (behaviour["assault_micro"].isObject()) {
+			const Json::Value& a = behaviour["assault_micro"];
+			AssaultPolicy policy;
+			policy.enabled = !cdef->IsAttrRanged();  // one owner: the ranged controller wins
+			auto number = [&](const char* key, float& value, float low, float high) {
+				const auto& setting = a[key];
+				if (setting.isNull()) return;
+				const float v = setting.isNumeric() ? setting.asFloat() : NAN;
+				if (!std::isfinite(v) || v < low || v > high) { policy.enabled = false; return; }
+				value = v;
+			};
+			number("radius", policy.radius, 100.f, 3000.f);
+			number("superior", policy.superior, .1f, 10.f);
+			number("equal", policy.equal, .05f, 10.f);
+			number("superior_in", policy.supIn, .3f, 1.5f);
+			number("superior_out", policy.supOut, .3f, 1.5f);
+			number("equal_in", policy.eqIn, .3f, 1.5f);
+			number("equal_out", policy.eqOut, .3f, 1.5f);
+			number("equal_period", policy.eqPeriod, 0.f, 30.f);
+			number("deficient_in", policy.defIn, .3f, 1.5f);
+			number("deficient_out", policy.defOut, .3f, 1.5f);
+			number("deficient_period", policy.defPeriod, 0.f, 30.f);
+			number("porc_margin", policy.porcMargin, 0.f, 512.f);
+			auto flag = [&](const char* key, bool& value) {
+				const auto& setting = a[key];
+				if (setting.isNull()) return;
+				if (!setting.isBool()) { policy.enabled = false; return; }
+				value = setting.asBool();
+			};
+			flag("commander_no_retreat", policy.commanderNoRetreat);
+			flag("commander_blast", policy.commanderBlast);
+			number("commander_margin", policy.commanderMargin, 0.f, 512.f);
+			if (policy.equal > policy.superior) policy.enabled = false;
+			if (!policy.enabled) {
+				circuit->LOG("CONFIG %s: %s has invalid assault_micro (or is ranged); assault micro off", cfgName.c_str(), defName.c_str());
+			}
+			cdef->SetAssaultPolicy(policy);
+		}
 		if (cdef->IsAttrRanged()) {
 			// D-430: the legacy attribute path and the ranged controller's presets
 			// share one parser (unit/RangedPolicyParse.cpp). Invalid containers or
@@ -487,8 +562,17 @@ void CFactoryManager::ReadConfig()
 			const ranged_policy::Resolver resolver{
 				[this](const std::string& name) { CCircuitDef* d = circuit->GetCircuitDef(name.c_str()); return d ? d->GetId() : -1; },
 				[this](const std::string& names) { return circuit->GetGame()->GetCategoriesFlag(names.c_str()); }};
-			const bool valid = behaviour["ranged"].isObject()
-				&& ranged_policy::Parse(behaviour["ranged"], policy, resolver, {}, problems);
+			// pending-all (owner 2026-11-23): a hull without its own porc_hazards / top_targets
+			// takes the profile-wide ranged_defaults lists.
+			Json::Value rangedSettings = behaviour["ranged"];
+			if (rangedSettings.isObject()) {
+				const Json::Value& defaults = root["ranged_defaults"];
+				for (const char* key : {"porc_hazards", "top_targets"}) {
+					if (!rangedSettings.isMember(key) && defaults.isObject() && defaults.isMember(key)) rangedSettings[key] = defaults[key];
+				}
+			}
+			const bool valid = rangedSettings.isObject()
+				&& ranged_policy::Parse(rangedSettings, policy, resolver, {}, problems);
 			for (const auto& p : problems) {
 				if (p.rfind("unknown key", 0) == 0) continue;  // legacy: silently ignored
 				circuit->LOG("CONFIG %s: %s ranged policy: %s", cfgName.c_str(), defName.c_str(), p.c_str());
@@ -504,6 +588,12 @@ void CFactoryManager::ReadConfig()
 		const Json::Value& fire = behaviour["fire_state"];
 		if (!fire.isNull()) {
 			cdef->SetFireState(fire.asInt());
+		}
+		// Owner 2026-11-23: fire at will always, for ranged (always_fire_at_will) and other hulls (fire_at_will_always)
+		if ((cdef->IsAttrRanged() && cdef->GetRangedPolicy().alwaysFireAtWill)
+			|| (behaviour["fire_at_will_always"].isBool() && behaviour["fire_at_will_always"].asBool())) {
+			cdef->SetAlwaysOpenFire(true);
+			if (cdef->GetFireState() < CCircuitDef::FireType::OPEN) cdef->SetFireState(CCircuitDef::FireType::OPEN);
 		}
 
 		const Json::Value& move = behaviour["move_state"];
@@ -836,6 +926,11 @@ void CFactoryManager::InitFactory()
 			scheduler->RunJobEvery(CScheduler::GameJob(&CFactoryManager::RecoverFactory, this),
 					recovery, circuit->GetSkirmishAIId() % recovery);
 		}
+		if (yardClearSeconds > 0.f) {  // owner 2026-12-01: nothing parks on a factory's yard
+			const int yard = std::max(FRAMES_PER_SEC, int(yardClearSeconds * FRAMES_PER_SEC));
+			scheduler->RunJobEvery(CScheduler::GameJob(&CFactoryManager::ClearYards, this),
+					yard, (circuit->GetSkirmishAIId() * 7 + 5) % yard);
+		}
 		scheduler->RunJobEvery(CScheduler::GameJob(&CFactoryManager::Watchdog, this),
 								FRAMES_PER_SEC * 60,
 								circuit->GetSkirmishAIId() * WATCHDOG_COUNT + 11);
@@ -858,7 +953,7 @@ int CFactoryManager::UnitCreated(CCircuitUnit* unit, CCircuitUnit* builder)
 		search->second(unit, builder);
 	}
 
-	if (unit->GetTask() == nullptr) {  // all units without handlers
+	if (unit->GetLiveTask() == nullptr) {  // all units without handlers
 		unit->SetManager(this);
 		nilTask->AssignTo(unit);
 		circuit->AddActionUnit(unit);
@@ -868,7 +963,8 @@ int CFactoryManager::UnitCreated(CCircuitUnit* unit, CCircuitUnit* builder)
 		return 0; //signaling: OK
 	}
 
-	IUnitTask* task = builder->GetTask();
+	auto retained = RetainReference(builder->GetLiveTask());
+	IUnitTask* task = retained.get();
 	if ((task == nullptr) || (task->GetType() != IUnitTask::Type::FACTORY)) {
 		// Owner, 2026-10-26: the gantry's engine repeat started its last product again
 		// before the AI's next order arrived; the next recruit may adopt it
@@ -927,7 +1023,7 @@ int CFactoryManager::UnitFinished(CCircuitUnit* unit)
 			for (const auto id : refill) {
 				CCircuitUnit* factory = circuit->GetTeamUnit(id);
 				if (factory == nullptr || factory->IsDead() || factory->GetManager() != this
-					|| factory->GetTask() != idleTask || !factory->IsProductionEnabled()
+					|| factory->GetLiveTask() != idleTask || !factory->IsProductionEnabled()
 					|| !factoryScript->CanRefillImmediately(factory)) continue;
 				const auto ticket = ++nextRefillTicket;
 				completionRefills[id] = ticket;
@@ -956,7 +1052,7 @@ void CFactoryManager::RefillCompletedFactory(CCircuitUnit::Id id, unsigned long 
 	completionRefills.erase(pending);
 	CCircuitUnit* factory = circuit->GetTeamUnit(id);
 	if (factory == nullptr || factory->IsDead() || factory->GetManager() != this
-		|| factory->GetTask() != idleTask || !factory->IsProductionEnabled()
+		|| factory->GetLiveTask() != idleTask || !factory->IsProductionEnabled()
 		|| !static_cast<CFactoryScript*>(script)->CanRefillImmediately(factory)) return;
 	// One simulation-thread turn lets the engine finish/pop the old build and
 	// deliver its idle notification before the new owner emits a command.
@@ -965,10 +1061,12 @@ void CFactoryManager::RefillCompletedFactory(CCircuitUnit::Id id, unsigned long 
 	// and role are revalidated. No borrowed unit/task crosses the scheduler.
 	AssignTask(factory);
 	factory = circuit->GetTeamUnit(id);
-	if (factory != nullptr && !factory->IsDead() && factory->GetManager() == this
-		&& factory->GetTask() != idleTask && factory->GetTask()->GetType() != IUnitTask::Type::PLAYER) {
-		if (auto* next = dynamic_cast<CRecruitTask*>(factory->GetTask())) next->SetCompletionRefill(true);
-		factory->GetTask()->Start(factory);
+	if (factory != nullptr && !factory->IsDead() && factory->GetManager() == this) {
+		auto nextTask = RetainReference(ValidateTask(factory, "refill"));
+		if (nextTask == nullptr || nextTask->IsDead() || nextTask.get() == idleTask
+			|| nextTask->GetType() == IUnitTask::Type::PLAYER) return;
+		if (auto* next = dynamic_cast<CRecruitTask*>(nextTask.get())) next->SetCompletionRefill(true);
+		nextTask->Start(factory);
 	}
 }
 
@@ -1044,6 +1142,7 @@ CRecruitTask* CFactoryManager::Enqueue(const TaskS::SRecruitTask& ti)
 	CRecruitTask* task = new CRecruitTask(this, ti.priority, ti.buildDef, ti.position, ti.type, ti.radius);
 	task->SetRepeat(ti.repeat);
 	factoryTasks.push_back(task);
+	if (ti.repeat) ++repeatTaskCount;
     RefreshPendingRecruit(task); // visible to the synchronous TaskAdded script
 	updateTasks.push_back(task);
 	TaskAdded(task);
@@ -1088,6 +1187,7 @@ void CFactoryManager::DequeueTask(IUnitTask* task, bool done)
                     pendingRecruits.Erase(static_cast<CRecruitTask*>(task));
 					auto it = std::find(factoryTasks.begin(), factoryTasks.end(), task);
 					if (it != factoryTasks.end()) {
+						if ((*it)->IsRepeat()) --repeatTaskCount;
 						factoryTasks.erase(it);
 					}
 					unfinishedUnits.erase(static_cast<CRecruitTask*>(task)->GetTarget());
@@ -1310,7 +1410,7 @@ const CFactoryManager::SSideInfo& CFactoryManager::GetSideInfo() const
 
 CRecruitTask* CFactoryManager::UpdateBuildPower(CCircuitUnit* unit, bool isActive)
 {
-	if (!CanEnqueueTask()) {
+	if (!CanEnqueueTask(unit)) {
 		return nullptr;
 	}
 
@@ -1346,7 +1446,7 @@ CRecruitTask* CFactoryManager::UpdateBuildPower(CCircuitUnit* unit, bool isActiv
 
 CRecruitTask* CFactoryManager::UpdateFirePower(CCircuitUnit* builder, bool isActive)
 {
-	if (!CanEnqueueTask()) {
+	if (!CanEnqueueTask(builder)) {
 		return nullptr;
 	}
 
@@ -1385,6 +1485,55 @@ void CFactoryManager::AddFactory(const CCircuitDef* cdef)
 void CFactoryManager::DelFactory(const CCircuitDef* cdef)
 {
 	factoryData->DelFactory(cdef);
+}
+
+float CFactoryManager::FactoryTechLevel(const CCircuitDef* cdef) const
+{
+	auto it = techLevels.find(cdef->GetId());
+	if (it != techLevels.end()) {
+		return it->second;
+	}
+	// BAR customparams.techlevel (alldefs_post sets 1 when absent)
+	const std::map<std::string, std::string>& params = cdef->GetDef()->GetCustomParams();
+	auto tl = params.find("techlevel");
+	const float tech = (tl != params.end()) ? utils::string_to_float(tl->second) : 1.f;
+	techLevels[cdef->GetId()] = tech;
+	return tech;
+}
+
+bool CFactoryManager::CanEnqueueTask(const CCircuitUnit* factory) const
+{
+	// Owner (2026-11-02): T1 labs/plants and T3 gantries are never capped
+	const float tech = FactoryTechLevel(factory->GetCircuitDef());
+	if ((tech < 2.f) || (tech >= 3.f)) {
+		return true;
+	}
+	// T2 group: 2 pending recruits per standing T2 factory, counting only what a T2 factory builds
+	std::vector<const CCircuitDef*> t2Defs;
+	t2Defs.reserve(factories.size());
+	for (const SFactory& fac : factories) {
+		const float facTech = FactoryTechLevel(fac.unit->GetCircuitDef());
+		if ((facTech >= 2.f) && (facTech < 3.f)) {
+			t2Defs.push_back(fac.unit->GetCircuitDef());
+		}
+	}
+	const size_t cap = std::max<size_t>(t2Defs.size(), 1) * 2;
+	size_t count = 0;
+	for (const CRecruitTask* task : factoryTasks) {
+		const CCircuitDef* buildDef = task->GetBuildDef();
+		if (task->IsRepeat() || (buildDef == nullptr)) {
+			continue;
+		}
+		for (const CCircuitDef* facDef : t2Defs) {
+			if (facDef->CanBuild(buildDef)) {
+				if (++count >= cap) {
+					return false;
+				}
+				break;
+			}
+		}
+	}
+	return true;
 }
 
 bool CFactoryManager::IsT1Factory(const CCircuitDef* cdef)
@@ -1604,7 +1753,8 @@ void CFactoryManager::DisableFactory(CCircuitUnit* unit)
 	}
 
 
-	if (unit->GetTask()->GetType() == IUnitTask::Type::NIL) {
+	IUnitTask* currentTask = unit->GetLiveTask();
+	if (currentTask != nullptr && currentTask->GetType() == IUnitTask::Type::NIL) {
 		ReplaceLostFactory(circuit->GetLastFrame());
 		return;
 	}
@@ -1808,7 +1958,8 @@ IUnitTask* CFactoryManager::CreateFactoryTask(CCircuitUnit* unit, bool keepActiv
 	const bool isStalling = economyMgr->IsMetalEmpty() &&
 							(economyMgr->GetAvgMetalIncome() * 1.2f < economyMgr->GetMetalPull()) &&
 							(metalPull * economyMgr->GetPullMtoS() > circuit->GetBuilderManager()->GetMetalPull());
-	const bool isNotReady = !economyMgr->IsExcessed() || isStalling;
+	// Owner (2026-11-02): a gantry builds anyway; a wait would also clear its engine repeat
+	const bool isNotReady = (!economyMgr->IsExcessed() || isStalling) && !IsGantry(unit->GetCircuitDef());
 	// D-211: script can keep one valid recruit queued through a resource dip.
 	// The existing recruit task still gates energy and lowers spending priority
 	// under metal pressure. Other roles retain admission waits by default.
@@ -1927,8 +2078,10 @@ void CFactoryManager::UpdateEnemyReclaim()
 	for (const auto& entry : assists) enemyReclaimUnits.push_back(entry.first->GetId());
 	for (int id : enemyReclaimUnits) {
 		CCircuitUnit* unit = circuit->GetTeamUnit(id);
-		if (unit == nullptr || unit->IsDead() || unit->GetTask() == nullptr) continue;
-		IUnitTask* current = unit->GetTask();
+		if (unit == nullptr || unit->IsDead()) continue;
+		auto retained = RetainReference(ValidateTask(unit, "enemy-reclaim"));
+		IUnitTask* current = retained.get();
+		if (current == nullptr || current->IsDead()) continue;
 		CCircuitDef* def = unit->GetCircuitDef();
 		if (!enemy_reclaim::EligibleTurret(def->IsMobile(), def->IsAssist(), def->IsAbleToReclaim(),
 				!unit->GetUnit()->IsBeingBuilt(), current->GetType() == IUnitTask::Type::PLAYER)) continue;
@@ -1961,7 +2114,7 @@ void CFactoryManager::UpdateEnemyReclaim()
 			updateTasks.push_back(active);
 			TaskAdded(active);
 			unit = circuit->GetTeamUnit(id);
-			if (unit == nullptr || unit->IsDead() || active->IsDead() || unit->GetTask() != current) {
+			if (unit == nullptr || unit->IsDead() || active->IsDead() || unit->GetLiveTask() != current) {
 				if (!active->IsDead()) AbortTask(active);
 				continue;
 			}
@@ -1971,7 +2124,7 @@ void CFactoryManager::UpdateEnemyReclaim()
 			current->RemoveAssignee(unit);
 			unit = circuit->GetTeamUnit(id);
 			if (unit == nullptr || unit->IsDead() || active->IsDead()
-				|| unit->GetTask() != oldManager->GetIdleTask()) {
+				|| unit->GetLiveTask() != oldManager->GetIdleTask()) {
 				if (!active->IsDead()) AbortTask(active);
 				continue;
 			}
@@ -1982,7 +2135,7 @@ void CFactoryManager::UpdateEnemyReclaim()
 		} else {
 			active->ReclaimEnemy(unit, targetId);
 		}
-		if (unit->GetTask() != active || active->IsDead() || active->GetPriority() != IUnitTask::Priority::NOW) ++enemyReclaimMisses;
+		if (unit->GetLiveTask() != active || active->IsDead() || active->GetPriority() != IUnitTask::Priority::NOW) ++enemyReclaimMisses;
 	}
 }
 
@@ -1991,7 +2144,8 @@ void CFactoryManager::Watchdog()
 	ZoneScopedN(__PRETTY_FUNCTION__);
 
 	auto checkIdler = [this](CCircuitUnit* unit) {
-		if (unit->GetTask()->GetType() == IUnitTask::Type::PLAYER) {
+		IUnitTask* task = unit->GetLiveTask();
+		if (task != nullptr && task->GetType() == IUnitTask::Type::PLAYER) {
 			return;
 		}
 		if (!this->circuit->GetCallback()->Unit_HasCommands(unit->GetId())) {
@@ -2005,6 +2159,129 @@ void CFactoryManager::Watchdog()
 
 	for (auto& kv : assists) {
 		checkIdler(kv.first);
+	}
+}
+
+// Owner 2026-12-01 (T2 constructor 8349 stood ~2 min on its T2 vehicle plant's
+// yard after it rolled out: the script gave it no job, so it stayed idle where
+// the plant had put it, and the plant's next unit had no room). Any of our
+// ground units on a finished factory's yard - the footprint, plus the lane in
+// front of the door - that has stood still for two checks (about 6 s) is walked
+// off to the side of the door. Units under player control, still being built
+// or flying are left alone. A unit is moved at most once per 10 s; one that is
+// back on the yard after 5 moves is left (its own task keeps parking it there)
+// and logged. Cost: one friendly-unit query per factory per check.
+void CFactoryManager::ClearYards()
+{
+	ZoneScopedN(__PRETTY_FUNCTION__);
+
+	const int frame = circuit->GetLastFrame();
+	const int period = std::max(FRAMES_PER_SEC, int(yardClearSeconds * FRAMES_PER_SEC));
+	std::unordered_map<int, SYardSeen> seen;
+	CTerrainManager* terrainMgr = circuit->GetTerrainManager();
+
+	for (const SFactory& fac : factories) {
+		CCircuitUnit* factory = fac.unit;
+		if ((factory == nullptr) || factory->IsDead() || (circuit->GetTeamUnit(factory->GetId()) != factory)) continue;
+		if (factory->GetUnit()->IsBeingBuilt()) continue;
+		const CCircuitDef* fdef = factory->GetCircuitDef();
+		const AIFloat3& fp = factory->GetPos(frame);
+		const int facing = factory->GetUnit()->GetBuildingFacing();
+		float hx = fdef->GetDef()->GetXSize() * SQUARE_SIZE * 0.5f;
+		float hz = fdef->GetDef()->GetZSize() * SQUARE_SIZE * 0.5f;
+		if ((facing == UNIT_FACING_EAST) || (facing == UNIT_FACING_WEST)) std::swap(hx, hz);
+		// door direction (south +z, east +x, north -z, west -x)
+		float dx = 0.f, dz = 1.f;
+		switch (facing) {
+			case UNIT_FACING_EAST:  dx = 1.f;  dz = 0.f;  break;
+			case UNIT_FACING_NORTH: dx = 0.f;  dz = -1.f; break;
+			case UNIT_FACING_WEST:  dx = -1.f; dz = 0.f;  break;
+			default: break;
+		}
+		const float lane = SQUARE_SIZE * 6;  // exit lane in front of the door
+		float x1 = fp.x - hx, x2 = fp.x + hx, z1 = fp.z - hz, z2 = fp.z + hz;
+		if (dx > 0.f) x2 += lane; else if (dx < 0.f) x1 -= lane;
+		if (dz > 0.f) z2 += lane; else if (dz < 0.f) z1 -= lane;
+		const float radius = std::sqrt(SQUARE(hx + lane) + SQUARE(hz + lane));
+
+		// copied: the callback reuses its buffer and FindDropSpot may query again
+		const std::vector<int> ids = circuit->GetCallback()->GetFriendlyUnitIdsIn(fp, radius, false);
+		for (int id : ids) {
+			CCircuitUnit* u = circuit->GetTeamUnit(id);
+			if ((u == nullptr) || (u == factory) || u->IsDead()) continue;
+			CCircuitDef* cdef = u->GetCircuitDef();
+			if (!cdef->IsMobile() || cdef->IsAbleToFly()) continue;
+			if (u->GetUnit()->IsBeingBuilt()) continue;  // the factory's current build
+			IUnitTask* task = u->GetLiveTask();
+			if ((task != nullptr) && (task->GetType() == IUnitTask::Type::PLAYER)) continue;
+			const AIFloat3& p = u->GetPos(frame);
+			if ((p.x < x1) || (p.x > x2) || (p.z < z1) || (p.z > z2)) continue;
+
+			SYardSeen cur{factory->GetId(), frame, p, -1, 0};
+			auto it = yardSeen.find(id);
+			if (it != yardSeen.end()) {
+				cur.kickFrame = it->second.kickFrame;
+				cur.kicks = it->second.kicks;
+				cur.noExitLogged = it->second.noExitLogged;
+				if (it->second.factoryId == factory->GetId()) cur.frame = it->second.frame;
+			}
+			const bool still = (it != yardSeen.end()) && (it->second.factoryId == factory->GetId())
+					&& (it->second.pos.SqDistance2D(p) < SQUARE(SQUARE_SIZE * 3));
+			if (!still) cur.frame = frame;
+			if (still && (frame - cur.frame >= 2 * period) && (cur.kicks < 5)
+				&& ((cur.kickFrame < 0) || (frame - cur.kickFrame >= FRAMES_PER_SEC * 10)))
+			{
+				// 12-02: the shared exit search (strict, then planned ground walkable,
+				// then the bare lane-side point); the strict-only search found nothing
+				// around a crowded TECH lab and the unit stayed on the pad unlogged
+				const AIFloat3 out = terrainMgr->FindYardExit(u, factory, frame);
+				if (!geom::is_valid(out) && !cur.noExitLogged) {
+					cur.noExitLogged = true;
+					circuit->LOG("YARD: %s %i stood %i s on %s %i's yard; no exit spot found",
+							cdef->GetDef()->GetName(), id, (frame - cur.frame) / FRAMES_PER_SEC,
+							fdef->GetDef()->GetName(), factory->GetId());
+				}
+				if (geom::is_valid(out)) {
+					TRY_UNIT(circuit, u,
+						u->CmdMoveTo(out, 0, frame + FRAMES_PER_SEC * 10);
+					)
+					cur.kickFrame = frame;
+					++cur.kicks;
+					++yardKicks;
+					const char* tname = (task == nullptr) ? "none"
+							: (task->GetType() == IUnitTask::Type::IDLE) ? "idle"
+							: (task->GetType() == IUnitTask::Type::WAIT) ? "wait"
+							: (task->GetType() == IUnitTask::Type::RETREAT) ? "retreat"
+							: (task->GetType() == IUnitTask::Type::BUILDER) ? "builder"
+							: (task->GetType() == IUnitTask::Type::FIGHTER) ? "fighter" : "other";
+					circuit->LOG("YARD: %s %i stood %i s on %s %i's yard (task %s); moved to (%.0f, %.0f), move %i",
+							cdef->GetDef()->GetName(), id, (frame - cur.frame) / FRAMES_PER_SEC,
+							fdef->GetDef()->GetName(), factory->GetId(), tname, out.x, out.z, cur.kicks);
+					if (cur.kicks >= 5) {
+						circuit->LOG("YARD: %s %i keeps going back onto %s %i's yard; left there", cdef->GetDef()->GetName(), id,
+								fdef->GetDef()->GetName(), factory->GetId());
+					}
+					cur.frame = frame;
+				}
+			}
+			seen[id] = cur;
+		}
+	}
+	// a unit off every yard is forgotten, except its move count for a minute
+	for (auto& kv : yardSeen) {
+		if ((seen.find(kv.first) == seen.end()) && (kv.second.kickFrame >= 0)
+			&& (frame - kv.second.kickFrame < FRAMES_PER_SEC * 60))
+		{
+			SYardSeen keep = kv.second;
+			keep.factoryId = -1;
+			seen[kv.first] = keep;
+		}
+	}
+	yardSeen.swap(seen);
+	if ((yardKicks > 0) && (frame - yardLogFrame >= FRAMES_PER_SEC * 300)) {
+		circuit->LOG("YARD: %i unit(s) walked off factory yards in the last 5 min", yardKicks);
+		yardKicks = 0;
+		yardLogFrame = frame;
 	}
 }
 

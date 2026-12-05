@@ -2,6 +2,7 @@
 #define CIRCUIT_RANGED_ENGAGEMENT_H
 #include "task/fighter/RangedWorld.h"
 #include "unit/RangedPolicy.h"
+#include "task/fighter/ArtilleryTask.h"
 #include <memory>
 
 namespace springai { class Weapon; }
@@ -14,6 +15,7 @@ public:
     ~CRangedEngagement();
     void Update(CCircuitUnit* unit);
     void Idle() { nextFrame=0; }
+    void BlindHit(CCircuitUnit* unit); // owner 2026-11-07
     void MoveFailed() { query.reset(); moving=false; completedMove=false; orientUntil=0; nextFrame=0; ++failures; ++rejections; }
     void Release(CCircuitUnit* unit, bool commands=true);
     int Target() const { return target; }
@@ -27,18 +29,49 @@ public:
     struct Danger { bool present=false, mobile=false; float speed=0.f, range=0.f; int frame=-1; };
     const Danger& LastDanger() const { return lastDanger; }
     float MaxRange() const;
+    // Owner 2026-10-19/27, 2026-11-06: spam for this policy (roster, cost class,
+    // and with spam_radar_dots an unidentified ground radar dot). Public so the
+    // military manager's spam hold uses the same rule outside the controller.
+    static bool Spam(const RangedPolicy& policy,const CRangedWorld::Contact& c);
 private:
     void SelectTarget(CCircuitUnit* unit,int id,int weapon,float damage,float score=-1.f);
     // D-511: an identified structure out of sight and radar, and its last known position.
     bool RememberedStructure(int enemyId,springai::AIFloat3& pos) const;
     bool Move(CCircuitUnit* unit,const springai::AIFloat3& destination,bool escape,bool urgent=false);
+    // Owner 2026-12-03: walk to the true, height-adjusted firing range of a ghost out of reach.
+    bool GhostApproach(CCircuitUnit* unit,const springai::AIFloat3& pos,int frame,const SGhostApproach& ghost);
     void Hold(CCircuitUnit* unit,bool unsafe=false);
-    static bool Spam(const RangedPolicy& policy,const CRangedWorld::Contact& c);
     void UpdateFireState(CCircuitUnit* unit,bool open);
     void Disperse(CCircuitUnit* unit);
     void UpdateCohort(CCircuitUnit* unit);
     bool LegalPath(CCircuitUnit* unit,const std::vector<springai::AIFloat3>& route,bool escape);
     bool SafeMove(CCircuitUnit* unit,const springai::AIFloat3& from,const springai::AIFloat3& to,float margin,bool escape);
+    void UpdateAssault(CCircuitUnit* unit,const springai::AIFloat3& pos,int frame);
+    bool GhostStructure(const springai::AIFloat3& pos,springai::AIFloat3& goal,const std::unordered_set<int>* topDefs=nullptr,bool onlyTop=false,const std::unordered_set<int>* alsoDefs=nullptr) const;
+    bool UnknownStaticBlocks(CCircuitUnit* unit,const springai::AIFloat3& from,const springai::AIFloat3& to);
+    // Owner 2026-11-24: march_heavy_army. True when a heavy army (or a live commander's reach) covers `at`.
+    bool HeavyArmyAt(const springai::AIFloat3& at,const RangedPolicy& p,const char** why);
+    std::vector<int> armyProbe;
+    // Owner 2026-11-24 (Centurion D-gunned by a commander that cloaked): commander_reach_margin hulls
+    // remember each commander they saw for LOST_COMMANDER_SECONDS (60 s) after it leaves radar and LOS. Its last
+    // position stays danger (its range + margin, growing with the time it has been unseen): escape, and no
+    // move or march into it. Never a target.
+    struct LostCommander { int id; springai::AIFloat3 pos; float range; int seen; };
+    std::vector<LostCommander> lostCommanders;
+    CRangedWorld::Contact lostContact;   // the one escaped from this decision (closing points at it)
+    void UpdateLostCommanders(CCircuitUnit* unit,const std::vector<int>& close,int frame);
+    float LostCommanderReach(const LostCommander& l,int frame) const;
+    bool LostCommanderBlocks(CCircuitUnit* unit,const springai::AIFloat3& from,const springai::AIFloat3& to,bool escape) const;
+    // Owner 2026-11-16 (Catapults, Daedalus, Myrmidons idle at the gantry): with no
+    // shot, no danger and no usable firing site, walk a threat-aware path towards
+    // the objective (or the nearest known enemy) and stop where the walk would
+    // enter live or ghost static coverage: the front. False when nothing to do.
+    bool March(CCircuitUnit* unit,const springai::AIFloat3& pos,const springai::AIFloat3* objective,float maxRange);
+    bool MarchGoal(const springai::AIFloat3& pos,springai::AIFloat3& goal);
+    // Owner 2026-11-16: RANGEDTIME log lines, once per unit: born (first
+    // assignment), front, engage (first shot or drone launch target).
+    void TimingTick(CCircuitUnit* unit,const springai::AIFloat3& pos,float maxRange,bool drones);
+    void TimingFront(CCircuitUnit* unit,const char* reason);
     CCircuitAI* ai;
     IUnitTask* owner;
     // Tasks may outlive the derived manager destructor during shutdown.
@@ -49,7 +82,11 @@ private:
     int lastReload=-1, burstUntil=0, withdrawalUntil=0, failures=0;
     int lastProgressFrame=0, lastMoveFrame=-10000;
     int lastShotFrame=0, orientUntil=0;
+    SGhostFire ghostFire;
+    std::unordered_map<int, bool> ghostSupport;
     int traceFrame=-150;
+    int homeHoldLogFrame=-150;
+    int blindLogFrame=-90;
     bool fireOpen=false; int fireStateFrame=-10000; // individual fire_at_will: last state sent
     size_t pathCursor=0;
     springai::AIFloat3 lastPos, destination;
@@ -78,12 +115,42 @@ private:
     // current assisted contact id (log once per change), and the INV-206
     // one-decision follow-up of an accepted assist Move.
     std::vector<int> assistNearby;
+    std::vector<int> ghostNearby; // owner 2026-11-02: ghost porc around this hull, reused storage
+    std::vector<int> coverageProbe; // trace only: contacts near a rejected firing site
     int assistTarget=-1, assistCheckFrame=-1, assistIdleStreak=0;
     // Monotonic count of rejected worker paths and engine move failures;
     // unlike `failures` it is never reset by progress (INV-206 baseline).
     unsigned rejections=0, assistCheckRejections=0;
     bool assistInvariantLogged=false;
     std::vector<springai::AIFloat3> path;
+    bool marching=false; int marchRetryFrame=0;
+    int spamIdleSince=0; bool spamIdleLogged=false;   // owner 2026-11-21: spam_fire_idle_seconds
+    int ghostShotFrame=0, ghostShotLog=-1;   // owner 2026-11-23: ghost structure fire
+    int fullLogged=-1;   // owner 2026-11-24: last full-reach target logged
+    int haltStreak=0; springai::AIFloat3 haltPos;   // owner 2026-11-23: no-freeze guard
+    int assaultPorc=-1; bool assaultGo=false, assaultGhostTarget=false, assaultLogged=false; springai::AIFloat3 assaultPos;   // owner 2026-11-23: heavy porc assault
+    int pokePorc=-1, pokeLogged=-1; springai::AIFloat3 pokePos; std::vector<int> pokeNearby;   // owner 2026-11-24: screen_poke
+    int ExemptPorc() const { return assaultGo?assaultPorc:pokePorc; }
+    const springai::AIFloat3& ExemptPos() const { return assaultGo?assaultPos:pokePos; }
+    void UpdateScreenPoke(CCircuitUnit* unit,const springai::AIFloat3& pos,int frame);
+    // Owner 2026-12-04: outrange_assault (see RangedPolicy). Sets assaultPorc/assaultGo like the heavy assault.
+    void UpdateOutrangeAssault(CCircuitUnit* unit,const springai::AIFloat3& pos,int frame);
+    bool outrangeAssault=false;   // the current assault is an outrange assault
+    std::vector<springai::AIFloat3> unknownStill; int unknownStillFrame=-1;   // owner 2026-11-21: unknown_static_reach
+    springai::AIFloat3 marchGoal;
+    // Owner 2026-11-23 (Salt Reef): shun_seconds. Contacts left alone until a
+    // frame: engine-refused shots and objectives with no firing site or path.
+    std::vector<std::pair<int,int>> shunned;   // contact id, until frame
+    int refusedTarget=-1, refusedCount=0;      // stalls on the current target
+    int marchObjective=-1, marchObjectiveHalts=0;   // objective of the march, its no-progress halts
+    bool Shunned(int contact) const;
+    void SetMarchObjective(int contact) { if(contact!=marchObjective) { marchObjective=contact; marchObjectiveHalts=0; } }
+    void Shun(int contact,const char* why);
+    // Owner 2026-11-24 (Swirly Rock: Daedalus kept going for a cliff-top Persecutor): predictive
+    // reachability before a contact becomes the objective or the assault target
+    // (CBattleAnalysis::CanEverHit), unless the hull has a shot at it from where it stands.
+    bool CannotEverHit(CCircuitUnit* unit,const springai::AIFloat3& pos,const CRangedWorld::Contact& c);
+    std::vector<int> unhittableLogged;   // contacts already logged as unhittable for this hull
 };
 }
 #endif

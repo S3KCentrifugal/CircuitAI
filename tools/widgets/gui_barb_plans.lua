@@ -1364,27 +1364,25 @@ territory = (function()   -- declared before the lanes module, which calls terri
         local r, g, b = Spring.GetTeamColor(team)
         return r or 1, g or 1, b or 1, alpha
     end
-    local function ring(x, y, z, radius, n)
-        gl.BeginEnd(GL.LINE_LOOP, function()
-            for a = 0, (n or 20) - 1 do local t = a / (n or 20) * 2 * math.pi; gl.Vertex(x + math.cos(t) * radius, y, z + math.sin(t) * radius) end
-        end)
+    -- Memory (owner 2026-11-01 fix, re-applied on Cent's split widgets 2026-11-17):
+    -- these draw every frame for every spot (170+ on a big map). A function()
+    -- passed to gl.BeginEnd is a new closure per call, ~50 KB of garbage per
+    -- frame (BAR's "allocates 6-15 MB per second" warning). The emitters are
+    -- created once and take their values through gl.BeginEnd's extra arguments.
+    local function polyVerts(x, y, z, radius, sides, turn)
+        for a = 0, sides - 1 do local t = turn + a / sides * 2 * math.pi; gl.Vertex(x + math.cos(t) * radius, y, z + math.sin(t) * radius) end
     end
-    local function disc(x, y, z, radius)
-        gl.BeginEnd(GL.TRIANGLE_FAN, function()
-            gl.Vertex(x, y, z)
-            for a = 0, 20 do local t = a / 20 * 2 * math.pi; gl.Vertex(x + math.cos(t) * radius, y, z + math.sin(t) * radius) end
-        end)
+    local function discVerts(x, y, z, radius)
+        gl.Vertex(x, y, z)
+        for a = 0, 20 do local t = a / 20 * 2 * math.pi; gl.Vertex(x + math.cos(t) * radius, y, z + math.sin(t) * radius) end
     end
-    local function poly(x, y, z, radius, sides, turn)
-        gl.BeginEnd(GL.LINE_LOOP, function()
-            for a = 0, sides - 1 do local t = (turn or 0) + a / sides * 2 * math.pi; gl.Vertex(x + math.cos(t) * radius, y, z + math.sin(t) * radius) end
-        end)
+    local function crossVerts(x, y, z, r)
+        gl.Vertex(x - r, y, z - r); gl.Vertex(x + r, y, z + r); gl.Vertex(x - r, y, z + r); gl.Vertex(x + r, y, z - r)
     end
-    local function cross(x, y, z, r)
-        gl.BeginEnd(GL.LINES, function()
-            gl.Vertex(x - r, y, z - r); gl.Vertex(x + r, y, z + r); gl.Vertex(x - r, y, z + r); gl.Vertex(x + r, y, z - r)
-        end)
-    end
+    local function ring(x, y, z, radius, n) gl.BeginEnd(GL.LINE_LOOP, polyVerts, x, y, z, radius, n or 20, 0) end
+    local function disc(x, y, z, radius) gl.BeginEnd(GL.TRIANGLE_FAN, discVerts, x, y, z, radius) end
+    local function poly(x, y, z, radius, sides, turn) gl.BeginEnd(GL.LINE_LOOP, polyVerts, x, y, z, radius, sides, turn or 0) end
+    local function cross(x, y, z, r) gl.BeginEnd(GL.LINES, crossVerts, x, y, z, r) end
     local SPOT = 44
     -- Membership checks reuse the lane selection; no geometry rebuild or
     -- per-frame filtered arrays. Territory spots remain a separate layer.
