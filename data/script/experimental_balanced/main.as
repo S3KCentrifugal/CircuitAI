@@ -319,7 +319,7 @@ namespace Main {
         Global::T3Unstick::Enabled = true;
         // Gantry front clear (owner, 2026-11-27): TECH clears the reserved ground in front of an activated gantry of our own and
         // allied SMRTBARbs' structures before its T3s need T3 unstick (src/roles/tech/tech_gantry_front.as, off there)
-        Global::GantryFrontClear::Enabled = true;
+        Global::GantryFrontClear::Enabled = false;  // smrt-integration port 12-05: gantry site clearing not in this port (pending-all: true)
         Global::RoleSettings::Tech::EarlyGantryEnabled = true;
         // Gantry turrets (owner, 2026-10-26; tested 2026-10-27 in 69 headless 8v8 games): every builder and
         // turret builds the gantry block's turret frames first, the block opens at 80% of the gantry's income gate, and

@@ -28,7 +28,7 @@ namespace Air {
 // (EcoBlockTurretColumns wide, EcoBlockTurretRows deep); fusions, advanced fusions and
 // advanced converters are packed flush against those turrets (native PackNearGroup, as
 // TECH packs around its turret rows). A new block is reserved when the last one is full.
-bool EcoBlocks = true;
+bool EcoBlocks = false;  // smrt-integration port 12-05: AIR eco blocks not in this port (pending-all: true)
 int EcoBlockTurretColumns = 4;
 int EcoBlockTurretRows = 2;
 float EcoBlockHaloElmos = 240.0f;   // packing ground around the turret block, inside a turret's reach
@@ -55,7 +55,7 @@ int EcoBlockFirstSeconds = 90;     // the first block's ground is reserved this 
 // up with them, the T1 energy is reclaimed by every T1 constructor while the fusions
 // rise, then one advanced fusion after another fills the reactor bays, with advanced
 // converters matched to the reactors' energy. false = the EcoBlocks flow above alone.
-bool EcoPadSpine = true;
+bool EcoPadSpine = false;  // smrt-integration port 12-05: half pad not in this port (pending-all: true)
 int EcoPadSpineRows = 12;            // TECH LayoutSpineMaximumRows 24, halved
 int EcoPadSpineReactors = 12;        // reactor bays kept (EcoPadFusions become fusions); TECH 21
 int EcoPadSpineServiceDepth = 7;     // TECH 14, halved (native minimum 6)
@@ -117,7 +117,7 @@ int EcoPadSiteMinReactors = 4;
 int EcoPadSiteMinConverters = 8;
 // Owner 2026-12-02: the first pad fusion comes as soon as a T2 constructor exists, ahead of
 // the mex upgrades, without waiting for every mex to be upgraded or the 20-minute target.
-bool EcoPadFirstFusionEarly = true;
+bool EcoPadFirstFusionEarly = false;  // smrt-integration port 12-05: eco pad rework not in this port (pending-all: true)
 // Owner 2026-12-02: no advanced solars while the first fusion is under construction; those
 // builders assist the fusion instead (rule fusion.first.assist).
 bool FirstFusionHoldsAdvSolar = true;
@@ -126,7 +126,7 @@ float EcoPadFirstFusionProductionShare = 0.3f; // aircraft income share from the
 bool MexUpgradersHelpAllies = false;
 // Owner 2026-12-03: one extra T2 air constructor reserved for the eco pad (fusions, AFUS,
 // emergency converters), built once the pad and an advanced air plant stand.
-bool EcoPadCrew = true;
+bool EcoPadCrew = false;  // smrt-integration port 12-05: eco pad rework not in this port (pending-all: true)
 int EcoPadCrewRecruits = 3;  // factory orders for it per game (a lost one is replaced)           // AIR's early T2 mex upgraders leave allied mexes to their owners
 float EcoPadFirstFusionFundSeconds = 150.0f;
 float EcoPadFirstFusionIncomeShare = 0.7f;
@@ -380,8 +380,8 @@ int FusionsBeforeAfus = 2;
             // regroup / route as before. A target is passed over after StrikeChainPassLimit passes.
             // Members of one cluster are linked within StrikeChainLinkScale footprints. T1 raids rank
             // by the owner's list (AirRaids::ConfigureChain); T2 waves by their strike weights.
-            bool T1StrikeChain = true;
-            bool T2StrikeChain = true;
+            bool T1StrikeChain = false;  // smrt-integration port 12-05: bomber chains not in this port (pending-all: true)
+            bool T2StrikeChain = false;  // smrt-integration port 12-05: bomber chains not in this port (pending-all: true)
             float StrikeChainRadius = 1800.0f; // the in-flight handoff range, StrikeImmediateRadius
             int StrikeChainPassLimit = 2;
             float StrikeChainLinkScale = 1.5f;
