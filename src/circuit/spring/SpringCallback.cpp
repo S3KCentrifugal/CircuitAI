@@ -14,6 +14,8 @@
 #include "SSkirmishAICallback.h"	// "direct" C API
 #include "WrappUnit.h"
 
+#include <algorithm>
+
 namespace circuit {
 
 using namespace springai;
@@ -230,6 +232,45 @@ int COOAICallback::Feature_ResurrectDef(int featureId) const
 bool COOAICallback::Feature_IsResurrectable(int featureId) const
 {
 	return sAICallback->Feature_getResurrectDef(skirmishAIId, featureId) != -1;
+}
+
+int COOAICallback::GetFeatureIds(std::vector<int>& out) const
+{
+	const int size = sAICallback->getFeatures(skirmishAIId, nullptr, -1);
+	out.resize(std::max(size, 0));
+	if (size <= 0) {
+		return 0;
+	}
+	const int got = sAICallback->getFeatures(skirmishAIId, out.data(), size);
+	out.resize(std::max(0, std::min(got, size)));
+	return (int)out.size();
+}
+
+int COOAICallback::Feature_GetDefId(int featureId) const
+{
+	return sAICallback->Feature_getDef(skirmishAIId, featureId);
+}
+
+AIFloat3 COOAICallback::Feature_GetPosition(int featureId) const
+{
+	float pos[3];
+	sAICallback->Feature_getPosition(skirmishAIId, featureId, pos);
+	return AIFloat3(pos);
+}
+
+float COOAICallback::Feature_GetReclaimLeft(int featureId) const
+{
+	return sAICallback->Feature_getReclaimLeft(skirmishAIId, featureId);
+}
+
+float COOAICallback::FeatureDef_GetContainedResource(int featureDefId, int resourceId) const
+{
+	return sAICallback->FeatureDef_getContainedResource(skirmishAIId, featureDefId, resourceId);
+}
+
+bool COOAICallback::FeatureDef_IsReclaimable(int featureDefId) const
+{
+	return sAICallback->FeatureDef_isReclaimable(skirmishAIId, featureDefId);
 }
 
 bool COOAICallback::UnitDef_HasYardMap(int unitDefId) const

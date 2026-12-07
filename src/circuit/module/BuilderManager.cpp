@@ -46,6 +46,7 @@
 #include "control/unit/rezzer/RezzerController.h"
 #include "task/builder/PatrolTask.h"
 #include "task/builder/GuardTask.h"
+#include "Resource.h"
 #include "task/builder/CombatTask.h"
 #include "task/builder/BraceTask.h"
 #include "control/kernel/ConstructorBrace.h"
@@ -2740,6 +2741,189 @@ IBuilderTask* CBuilderManager::FindRecoveryTask(CCircuitUnit* unit, int mode, fl
         : Enqueue(TaskB::Resurrect(IBuilderTask::Priority::HIGH, selected->pos, selected->metal, FRAMES_PER_SEC * 300, 8.f));
     task->recoveryControlled = true;
     return task;
+}
+
+// Owner 2026-12-06: TECH rez bot sweep (map metal, then trees). One snapshot of
+// every visible feature at most every 3 s per AI, read through the raw C
+// callback (ids, def id, position, reclaim left; def resources cached per def),
+// so no wrapper objects are made per feature. O(F) per refresh.
+void CBuilderManager::RefreshSweepFeatures()
+{
+	const int frame = circuit->GetLastFrame();
+	if ((frame - sweepFrame < FRAMES_PER_SEC * 3) && (frame >= sweepFrame)) {
+		return;
+	}
+	sweepFrame = frame;
+	sweepFeatures.clear();
+	COOAICallback* clb = circuit->GetCallback();
+	CEconomyManager* economyMgr = circuit->GetEconomyManager();
+	const int metalId = economyMgr->GetMetalRes()->GetResourceId();
+	const int energyId = economyMgr->GetEnergyRes()->GetResourceId();
+	clb->GetFeatureIds(sweepIds);
+	for (int id : sweepIds) {
+		const int defId = clb->Feature_GetDefId(id);
+		if (defId < 0) {
+			continue;
+		}
+		auto it = sweepDefs.find(defId);
+		if (it == sweepDefs.end()) {
+			SSweepDef def;
+			def.reclaimable = clb->FeatureDef_IsReclaimable(defId);
+			def.metal = clb->FeatureDef_GetContainedResource(defId, metalId);
+			def.energy = clb->FeatureDef_GetContainedResource(defId, energyId);
+			it = sweepDefs.emplace(defId, def).first;
+		}
+		const SSweepDef& def = it->second;
+		if (!def.reclaimable || ((def.metal <= 0.f) && (def.energy <= 0.f))) {
+			continue;
+		}
+		const float left = clb->Feature_GetReclaimLeft(id);
+		AIFloat3 pos = clb->Feature_GetPosition(id);
+		CTerrainManager::CorrectPosition(pos);  // impulsed flying feature
+		sweepFeatures.push_back({id, pos, def.metal * left, def.energy * left});
+	}
+}
+
+float CBuilderManager::GetSweepValue(const AIFloat3& pos, float radius, bool energy)
+{
+	if (!std::isfinite(radius) || (radius <= 0.f)) {
+		return 0.f;
+	}
+	RefreshSweepFeatures();
+	CThreatMap* threatMap = circuit->GetThreatMap();
+	const float sqRadius = SQUARE(radius);
+	float value = 0.f;
+	for (const SSweepFeature& f : sweepFeatures) {
+		const float v = energy ? f.energy : f.metal;
+		if ((v <= 0.f) || (pos.SqDistance2D(f.pos) > sqRadius)) {
+			continue;
+		}
+		if (threatMap->GetThreatAt(f.pos) > THREAT_MIN) {
+			continue;
+		}
+		value += v;
+	}
+	return value;
+}
+
+IBuilderTask* CBuilderManager::FindSweepTask(CCircuitUnit* unit, const AIFloat3& centre, float radius,
+		float metalArea, float energyArea, float minMetal, float minEnergy)
+{
+	if ((unit == nullptr) || !unit->GetCircuitDef()->IsAbleToReclaim()
+		|| !std::isfinite(radius) || (radius <= 0.f) || !geom::is_valid(centre))
+	{
+		return nullptr;
+	}
+	const int frame = circuit->GetLastFrame();
+	IUnitTask* current = unit->GetTask();
+	if ((current != nullptr) && ((current->GetType() == IUnitTask::Type::PLAYER)
+		|| (current->GetType() == IUnitTask::Type::RETREAT) || current->IsEnemyReclaim()))
+	{
+		return nullptr;
+	}
+	auto site = sweepSites.find(unit->GetId());
+	// Still on a rez-only feature circle (a sweep, or native map metal): keep it.
+	if ((current != nullptr) && (current->GetType() == IUnitTask::Type::BUILDER)) {
+		IBuilderTask* cur = static_cast<IBuilderTask*>(current);
+		if ((cur->GetBuildType() == IBuilderTask::BuildType::RECLAIM) && !cur->IsDead()
+			&& (cur->GetTarget() == nullptr) && static_cast<CBReclaimTask*>(cur)->IsRezOnly())
+		{
+			return cur;
+		}
+	}
+	// The circle it was given is gone already: a quick end means the engine
+	// found nothing there it could take (or it is unsafe): skip it for 2 min.
+	if (site != sweepSites.end()) {
+		if (frame - site->second.frame < FRAMES_PER_SEC * 6) {
+			sweepBlocked.push_back({site->second.pos, site->second.area, frame + FRAMES_PER_SEC * 120});
+			circuit->LOG("REZ: sweep %s(%i) circle at (%.0f, %.0f) ended after %i s: skipped 2 min",
+					unit->GetCircuitDef()->GetDef()->GetName(), unit->GetId(), site->second.pos.x, site->second.pos.z,
+					(frame - site->second.frame) / FRAMES_PER_SEC);
+		}
+		sweepSites.erase(site);
+	}
+	sweepBlocked.erase(std::remove_if(sweepBlocked.begin(), sweepBlocked.end(),
+		[frame](const SSweepBlock& b) { return b.until < frame; }), sweepBlocked.end());
+
+	RefreshSweepFeatures();
+	CEconomyManager* economyMgr = circuit->GetEconomyManager();
+	CTerrainManager* terrainMgr = circuit->GetTerrainManager();
+	CThreatMap* threatMap = circuit->GetThreatMap();
+	threatMap->SetThreatType(unit);
+	const AIFloat3 pos = unit->GetPos(frame);
+	const float reach = unit->GetCircuitDef()->GetBuildDistance();
+	const bool porcGuarded = economyMgr->IsPorcGuarded(unit);
+	const float sqRadius = SQUARE(radius);
+
+	for (int phase = 1; phase <= 2; ++phase) {
+		const bool energy = (phase == 2);
+		if (energy ? economyMgr->IsEnergyFull() : economyMgr->IsMetalFull()) {
+			continue;  // area reclaim takes it regardless of storage: nothing wasted
+		}
+		const float minValue = energy ? minEnergy : minMetal;
+		const float area = std::max(16.f, energy ? energyArea : metalArea);
+		// Nearest first; the threat and porc tests before the path test.
+		std::vector<std::pair<float, const SSweepFeature*>> candidates;
+		for (const SSweepFeature& f : sweepFeatures) {
+			if ((energy ? f.energy : f.metal) < minValue) {
+				continue;
+			}
+			if (centre.SqDistance2D(f.pos) > sqRadius) {
+				continue;
+			}
+			candidates.emplace_back(pos.SqDistance2D(f.pos), &f);
+		}
+		std::sort(candidates.begin(), candidates.end(),
+			[](const std::pair<float, const SSweepFeature*>& a, const std::pair<float, const SSweepFeature*>& b) {
+				return (a.first < b.first) || ((a.first == b.first) && (a.second->id < b.second->id));
+			});
+		int pathTests = 0;
+		for (const auto& c : candidates) {
+			const SSweepFeature& f = *c.second;
+			bool blocked = false;
+			for (const SSweepBlock& b : sweepBlocked) {
+				if (b.pos.SqDistance2D(f.pos) <= SQUARE(b.area)) {
+					blocked = true;
+					break;
+				}
+			}
+			if (blocked) {
+				continue;
+			}
+			// Another rez bot's circle covers it: that bot sweeps it.
+			if (GetReclaimFeatureTask(f.pos, 8.f) != nullptr) {
+				continue;
+			}
+			if (threatMap->GetThreatAt(f.pos) > THREAT_MIN) {
+				continue;
+			}
+			if (porcGuarded && ((economyMgr->EnemyPorcClearance(unit, f.pos) < area)
+				|| economyMgr->IsPorcPathBlocked(unit, pos, f.pos)))
+			{
+				continue;  // the whole circle stays outside the keep-out
+			}
+			if (++pathTests > 12) {
+				break;  // bound path queries per ask; nearer ones come next time
+			}
+			if (!terrainMgr->CanReachAtSafe2(unit, f.pos, reach)) {
+				continue;
+			}
+			const float value = energy ? f.energy : f.metal;
+			IBuilderTask* task = Enqueue(TaskB::Reclaim(IBuilderTask::Priority::HIGH, f.pos, energy ? 0.f : value,
+														FRAMES_PER_SEC * 120, area, !energy));
+			if (task == nullptr) {
+				return nullptr;
+			}
+			static_cast<CBReclaimTask*>(task)->SetRezOnly(true);
+			sweepSites[unit->GetId()] = {f.pos, area, frame};
+			sweepPhase = phase;
+			circuit->LOG("REZ: sweep %s(%i) %s %.0f at (%.0f, %.0f) r=%.0f dist=%.0f",
+					unit->GetCircuitDef()->GetDef()->GetName(), unit->GetId(), energy ? "energy" : "metal",
+					value, f.pos.x, f.pos.z, area, sqrtf(c.first));
+			return task;
+		}
+	}
+	return nullptr;
 }
 
 IBuilderTask* CBuilderManager::EnqueueRepairFor(CAllyUnit* target, int timeout, CCircuitUnit* commander)

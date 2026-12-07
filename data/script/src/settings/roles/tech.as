@@ -962,6 +962,27 @@ namespace Tech {
             /******************** TECH START LIMIT CAPS ********************/
             // Initial caps applied at game start for the TECH role
             int StartCapRezBots = 0;
+
+            /******************** REZ BOT SWEEP (owner 2026-12-06) ********************/
+            // TECH's T1 bot lab makes RezSweepBots rez bots (Lazarus / Graverobber /
+            // Zagreus) once its opening constructors stand, when the map holds at
+            // least RezSweepMinMapMetal of reclaimable metal (rocks, heaps, wrecks) or
+            // RezSweepMinMapEnergy of energy (trees) on threat-free ground within
+            // RezSweepRadius of the start. They sweep the nearest safe metal first,
+            // then trees, never inside 90% of seen/ghost enemy porc reach.
+            // Policy: roles/tech/tech_rez_sweep.as.
+            bool RezSweep = true;
+            int RezSweepBots = 2;
+            float RezSweepRadius = 4500.0f;            // from the start position
+            float RezSweepMinMapMetal = 400.0f;
+            float RezSweepMinMapEnergy = 15000.0f;
+            float RezSweepMinMetal = 4.0f;             // least metal per feature worth a trip
+            float RezSweepMinEnergy = 40.0f;           // least energy per feature worth a trip
+            float RezSweepMetalArea = 160.0f;          // area-reclaim circle round a metal feature
+            float RezSweepEnergyArea = 260.0f;         // ... round a tree
+            int RezSweepAskSeconds = 2;                // a rez bot is re-scanned at most this often
+            int RezSweepValueSeconds = 30;             // the map-value gate is recomputed this often
+            int RezSweepLabHoldSeconds = 480;          // the T1 lab's reclaim waits for owed rez bots until then
             int StartCapFastAssistBots = 5;                 // Mobile support replaces excess home constructors
 
             int StartCapT1BotLabs = 1;

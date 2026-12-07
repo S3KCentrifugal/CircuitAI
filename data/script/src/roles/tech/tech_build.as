@@ -995,6 +995,7 @@ namespace TechBuild {
         CCircuitDef@ t2 = ai.GetCircuitDef(UnitHelpers::GetT2BotLabForSide(Global::AISettings::Side));
         if (t2 is null) return null;
         if (!T2Begun()) return null;   // not begun yet (D-116: a frame, not an order)
+        if (TechRezSweep::HoldLab(lab)) return null;   // owner 2026-12-06: the sweep rez bots first
         if (MapHelpers::SqDist(u.GetPos(ai.frame), lab.GetPos(ai.frame)) > radius * radius) return null;
         // D-072, D-290: reclaimed metal past the storage cap is lost, so the
         // reclaim waits until the refund fits the bank (the advanced lab's
