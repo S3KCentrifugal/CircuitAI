@@ -1,4 +1,6 @@
 #include "unit/RangedPolicyParse.h"
+
+#include <unordered_set>
 #include "control/kernel/GroupLayout.h"
 
 #include <algorithm>
@@ -115,6 +117,25 @@ const std::vector<NumericKey> kNumeric{
     {"height_weight", Field<&RangedPolicy::heightWeight>, 0.f, 10.f},
     {"ramp_height", Field<&RangedPolicy::rampHeight>, 0.f, 500.f},
     {"ramp_penalty", Field<&RangedPolicy::rampPenalty>, 0.f, 3.f},
+    // pending-all (SMRTBARb) levers, ported into the shared parser for the integration branch.
+    {"move_floor_seconds", Field<&RangedPolicy::moveFloorSeconds>, 0.f, 3.f},
+    {"spam_fire_idle_seconds", Field<&RangedPolicy::spamFireIdleSeconds>, 0.f, 120.f},
+    {"unknown_static_reach", Field<&RangedPolicy::unknownStaticReach>, 0.f, 3000.f},
+    {"shun_seconds", Field<&RangedPolicy::shunSeconds>, 0.f, 600.f},
+    {"outrange_assault_radius", Field<&RangedPolicy::outrangeAssaultRadius>, 200.f, 3000.f},  // owner 2026-12-04
+    {"outrange_assault_ratio", Field<&RangedPolicy::outrangeAssaultRatio>, 0.f, 10.f},
+    {"home_hold_radius", Field<&RangedPolicy::homeHoldRadius>, 0.f, 4000.f},
+    {"blind_hit_seconds", Field<&RangedPolicy::blindHitSeconds>, 0.f, 60.f},
+    {"assault_max_wait", Field<&RangedPolicy::assaultMaxWait>, 0.f, 600.f},
+    {"spam_dot_speed", Field<&RangedPolicy::spamDotSpeed>, 0.f, 200.f},
+    {"structures_over_slow", Field<&RangedPolicy::structuresOverSlow>, 0.f, 200.f},  // owner 2026-11-15
+    {"ghost_porc_range", Field<&RangedPolicy::ghostPorcRange>, 0.f, ranged_policy_defaults::GHOST_PORC_MAX_RANGE},
+    {"static_margin", Field<&RangedPolicy::staticMargin>, 0.f, 512.f},
+    {"direct_move_radius", Field<&RangedPolicy::directMoveRadius>, 0.f, 1024.f},
+    {"kite_min_tech", Field<&RangedPolicy::kiteMinTech>, 0.f, 4.f},  // owner 2026-11-18 (Astraeus 2)
+    {"commander_reach_margin", Field<&RangedPolicy::commanderReachMargin>, 0.f, 512.f},  // owner 2026-11-23 (Centurion)
+    {"march_heavy_army", Field<&RangedPolicy::marchHeavyArmy>, 0.f, 100000.f},  // owner 2026-11-24 (Centurion)
+    {"march_army_radius", Field<&RangedPolicy::marchArmyRadius>, 100.f, 3000.f},
 };
 
 struct BoolKey { const char* name; bool RangedPolicy::* member; };
@@ -137,8 +158,23 @@ const BoolKey kBooleans[]{
     {"support_allies", &RangedPolicy::supportAllies},
     {"assist_screen", &RangedPolicy::assistScreen},
     {"overkill_skip", &RangedPolicy::overkillSkip},  // D-433
+    // pending-all (SMRTBARb) levers
+    {"screen_poke", &RangedPolicy::screenPoke},  // owner 2026-11-24
+    {"outrange_assault", &RangedPolicy::outrangeAssault},  // owner 2026-12-04
+    {"always_fire_at_will", &RangedPolicy::alwaysFireAtWill},
+    {"spam_no_hazard", &RangedPolicy::spamNoHazard},  // owner 2026-11-23
+    {"commander_no_retreat", &RangedPolicy::commanderNoRetreat},
+    {"cohort_ghost_porc", &RangedPolicy::cohortGhostPorc},
+    {"static_exact_reach", &RangedPolicy::staticExactReach},
+    {"kite_ignore_fast_dots", &RangedPolicy::kiteIgnoreFastDots},
+    {"spam_radar_dots", &RangedPolicy::spamRadarDots},
+    {"commander_first", &RangedPolicy::commanderFirst},  // owner 2026-11-24
+    {"join_calls", &RangedPolicy::joinCalls},  // owner 2026-11-24 23:38Z
 };
-const char* const kOtherKeys[]{"target_mode", "spam_units", "avoid_categories", "formation"};
+const char* const kOtherKeys[]{"target_mode", "spam_units", "avoid_categories", "formation",
+    // pending-all (SMRTBARb): integer levers and unit lists, parsed in Parse below
+    "ghost_volleys", "ghost_volleys_heavy", "shun_refusals", "max_waypoints", "assault_min_group",
+    "porc_hazards", "heavy_porc", "ghost_heavy", "top_targets", "porc_first"};
 }
 
 const std::vector<NumericKey>& NumericKeys() { return kNumeric; }
@@ -202,6 +238,46 @@ bool Parse(const Json::Value& settings, RangedPolicy& policy, const Resolver& re
             else policy.spamDefs.insert(id);
         }
     }
+    {
+        // pending-all (SMRTBARb) integer levers: same ranges as its inline parser.
+        const auto intKey = [&](const char* key, int& value, int low, int high, bool clamp) {
+            const auto& setting = settings[key];
+            if (setting.isNull()) return;
+            if (!setting.isNumeric()) { fail(std::string(key) + " is not a number"); return; }
+            const float candidate = setting.asFloat();
+            if (!std::isfinite(candidate)) { fail(std::string(key) + " is not finite"); return; }
+            if (clamp) { value = std::max(low, std::min(high, int(candidate))); return; }
+            if (candidate < low || candidate > high) { fail(std::string(key) + " is out of range"); return; }
+            value = int(candidate);
+        };
+        intKey("ghost_volleys", policy.ghostVolleys, 0, 10, true);
+        intKey("ghost_volleys_heavy", policy.ghostVolleysHeavy, 0, 10, true);
+        intKey("shun_refusals", policy.shunRefusals, 1, 10, false);
+        intKey("max_waypoints", policy.maxWaypoints, 0, 32, false);
+        intKey("assault_min_group", policy.assaultMinGroup, 1, 20, true);
+        // Unit lists (owner 2026-11-23/24). An unknown name is reported, never invalidates.
+        // The caller merges the profile's ranged_defaults (porc_hazards, top_targets) first.
+        const auto unitList = [&](const char* key, std::unordered_set<int>& out, bool report) {
+            const auto& list = settings[key];
+            if (list.isNull()) return false;
+            if (!list.isArray()) { fail(std::string(key) + " is not an array"); return false; }
+            for (const auto& name : list) {
+                if (!name.isString()) { fail(std::string(key) + " holds a non-string"); continue; }
+                const int id = resolver.defId ? resolver.defId(name.asString()) : -1;
+                if (id < 0) { if (report) problems.push_back(std::string(key) + " has unknown unit '" + name.asString() + "'"); }
+                else out.insert(id);
+            }
+            return true;
+        };
+        if (unitList("porc_hazards", policy.porcHazardDefs, true)) policy.porcHazardList = true;
+        unitList("heavy_porc", policy.heavyPorcDefs, true);
+        unitList("ghost_heavy", policy.ghostHeavyDefs, true);
+        unitList("top_targets", policy.topTargetDefs, false);
+        unitList("porc_first", policy.porcFirstDefs, true);
+    }
+    if (policy.commanderReachMargin >= 0.f && policy.coordinated) fail("commander_reach_margin cannot be coordinated");
+    if (policy.marchHeavyArmy > 0.f && policy.coordinated) fail("march_heavy_army cannot be coordinated");
+    if ((policy.kiteMinTech > 0.f || policy.kiteIgnoreFastDots) && policy.coordinated) fail("kite levers cannot be coordinated");
     // Fireline holding is an individual forward-arc doctrine. Reject
     // unsupported cohort ownership instead of silently allowing retreats.
     if (policy.holdFireline && policy.coordinated) fail("hold_fireline cannot be coordinated");

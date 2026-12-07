@@ -19,7 +19,7 @@ class CEnemyInfo;
 
 class IFighterTask: public IUnitTask {
 public:
-	enum class FightType: char {RALLY = 0, GUARD, DEFEND, SCOUT, RAID, ATTACK, BOMB, MELEE, ARTY, AA, AH, SUPPORT, SUPER, ROUTE, FERRY, WAVE, ENGAGE, _SIZE_};  // ENGAGE: D-440 CEngagementTask, mirrored in data/script/src/task.as
+	enum class FightType: char {RALLY = 0, GUARD, DEFEND, SCOUT, RAID, ATTACK, BOMB, MELEE, ARTY, AA, AH, SUPPORT, SUPER, ROUTE, FERRY, WAVE, ENGAGE, GOAL, _SIZE_};  // GOAL: CDebugGoalTask (debug-widget-test, pending-all); ENGAGE: D-440 CEngagementTask, mirrored in data/script/src/task.as
 	using FT = std::underlying_type<FightType>::type;
 
 protected:

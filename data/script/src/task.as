@@ -57,6 +57,7 @@ namespace Task {
 		FERRY,   // CFerryTask: transport ferry (Team::Ferry), created natively
 		WAVE,    // CAirWaveTask: script-planned bomber wave (AirWaves::)
 		ENGAGE,  // CEngagementTask: a ranged-attribute unit's engagement (D-440), created natively
+		GOAL,    // CDebugGoalTask: the debug window's goal toggle (native only)
 		_SIZE_
 	}
 
