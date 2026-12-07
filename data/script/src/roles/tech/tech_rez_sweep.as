@@ -40,6 +40,7 @@ namespace TechRezSweep {
     float metalValue = 0.0f;
     float energyValue = 0.0f;
     int valueAt = -1000000;
+    int lastWant = -1;
     dictionary askAt;   // rez bot id -> frame of its next scan
 
     bool IsRezBot(const CCircuitDef@ d)
@@ -57,8 +58,15 @@ namespace TechRezSweep {
         const float r = Global::RoleSettings::Tech::RezSweepRadius;
         metalValue = aiBuilderMgr.GetSweepValue(start, r, false);
         energyValue = aiBuilderMgr.GetSweepValue(start, r, true);
-        GenericHelpers::LogUtil("[TECH][RezSweep] map value within " + int(r) + ": metal " + int(metalValue)
-            + " energy " + int(energyValue), 2);
+        const bool want = metalValue >= Global::RoleSettings::Tech::RezSweepMinMapMetal
+            || energyValue >= Global::RoleSettings::Tech::RezSweepMinMapEnergy;
+        if ((want ? 1 : 0) != lastWant) {   // one line when the gate opens or closes
+            lastWant = want ? 1 : 0;
+            GenericHelpers::LogUtil("[TECH][RezSweep] map value within " + int(r) + " of (" + int(start.x) + "," + int(start.z)
+                + "): metal " + int(metalValue) + " energy " + int(energyValue) + " (map-wide metal "
+                + int(aiBuilderMgr.GetSweepValue(start, 1.0e6f, false)) + " energy " + int(aiBuilderMgr.GetSweepValue(start, 1.0e6f, true))
+                + ")" + (want ? ": rez bots wanted" : ": none wanted"), 1);
+        }
     }
 
     // Rez bots TECH wants now (0: none).

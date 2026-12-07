@@ -2854,6 +2854,7 @@ IBuilderTask* CBuilderManager::FindSweepTask(CCircuitUnit* unit, const AIFloat3&
 	const float reach = unit->GetCircuitDef()->GetBuildDistance();
 	const bool porcGuarded = economyMgr->IsPorcGuarded(unit);
 	const float sqRadius = SQUARE(radius);
+	int nIn[3] = {0, 0, 0}, nBlocked = 0, nCovered = 0, nThreat = 0, nPorc = 0, nPath = 0;
 
 	for (int phase = 1; phase <= 2; ++phase) {
 		const bool energy = (phase == 2);
@@ -2873,6 +2874,7 @@ IBuilderTask* CBuilderManager::FindSweepTask(CCircuitUnit* unit, const AIFloat3&
 			}
 			candidates.emplace_back(pos.SqDistance2D(f.pos), &f);
 		}
+		nIn[phase] = (int)candidates.size();
 		std::sort(candidates.begin(), candidates.end(),
 			[](const std::pair<float, const SSweepFeature*>& a, const std::pair<float, const SSweepFeature*>& b) {
 				return (a.first < b.first) || ((a.first == b.first) && (a.second->id < b.second->id));
@@ -2888,24 +2890,29 @@ IBuilderTask* CBuilderManager::FindSweepTask(CCircuitUnit* unit, const AIFloat3&
 				}
 			}
 			if (blocked) {
+				++nBlocked;
 				continue;
 			}
 			// Another rez bot's circle covers it: that bot sweeps it.
 			if (GetReclaimFeatureTask(f.pos, 8.f) != nullptr) {
+				++nCovered;
 				continue;
 			}
 			if (threatMap->GetThreatAt(f.pos) > THREAT_MIN) {
+				++nThreat;
 				continue;
 			}
 			if (porcGuarded && ((economyMgr->EnemyPorcClearance(unit, f.pos) < area)
 				|| economyMgr->IsPorcPathBlocked(unit, pos, f.pos)))
 			{
+				++nPorc;
 				continue;  // the whole circle stays outside the keep-out
 			}
 			if (++pathTests > 12) {
 				break;  // bound path queries per ask; nearer ones come next time
 			}
 			if (!terrainMgr->CanReachAtSafe2(unit, f.pos, reach)) {
+				++nPath;
 				continue;
 			}
 			const float value = energy ? f.energy : f.metal;
@@ -2922,6 +2929,12 @@ IBuilderTask* CBuilderManager::FindSweepTask(CCircuitUnit* unit, const AIFloat3&
 					value, f.pos.x, f.pos.z, area, sqrtf(c.first));
 			return task;
 		}
+	}
+	if (frame >= sweepNoneLogAt) {  // one diagnostic line per 30 s per AI
+		sweepNoneLogAt = frame + FRAMES_PER_SEC * 30;
+		circuit->LOG("REZ: sweep none for %s(%i): features %i in radius %.0f metal %i energy %i; blocked %i covered %i threat %i porc %i path %i; full M%i E%i",
+				unit->GetCircuitDef()->GetDef()->GetName(), unit->GetId(), (int)sweepFeatures.size(), radius, nIn[1], nIn[2],
+				nBlocked, nCovered, nThreat, nPorc, nPath, (int)economyMgr->IsMetalFull(), (int)economyMgr->IsEnergyFull());
 	}
 	return nullptr;
 }

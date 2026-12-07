@@ -15,6 +15,7 @@
 #include "WrappUnit.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace circuit {
 
@@ -236,7 +237,8 @@ bool COOAICallback::Feature_IsResurrectable(int featureId) const
 
 int COOAICallback::GetFeatureIds(std::vector<int>& out) const
 {
-	const int size = sAICallback->getFeatures(skirmishAIId, nullptr, -1);
+	// The engine stops at the size limit even when it only counts (-1 counts nothing).
+	const int size = sAICallback->getFeatures(skirmishAIId, nullptr, std::numeric_limits<int>::max());
 	out.resize(std::max(size, 0));
 	if (size <= 0) {
 		return 0;

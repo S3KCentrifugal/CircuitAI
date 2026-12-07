@@ -458,6 +458,7 @@ private:
     std::vector<int> sweepIds;
     int sweepFrame = -100000;
     int sweepPhase = 0;
+    int sweepNoneLogAt = 0;
     void RefreshSweepFeatures();
     bool commanderReclaimWalls = true;
     bool rezMapMetal = true;
