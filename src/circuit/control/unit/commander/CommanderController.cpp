@@ -25,6 +25,7 @@
 #include "Damage.h"
 #include "Log.h"
 #include "WeaponMount.h"
+#include "Command.h"
 #include "Sim/Units/CommandAI/Command.h"
 #include <array>
 #include <cstdio>
@@ -463,18 +464,24 @@ void CCommanderController::DamagedBy(CCircuitUnit* unit,CEnemyInfo* attacker) {
 namespace {
 constexpr float TRAP_RADIUS=96.f;           // stayed within this of trapPos
 constexpr int TRAP_QUIET_SECONDS=15;        // no failure for this long: clock cleared
-void NoteMoveFailure(CommanderState& s,const springai::AIFloat3& pos,int frame,int since) {
+constexpr int TRAP_MIN_WEIGHT=3;            // evidence before the clock counts
+constexpr float TRAP_GOAL_NEAR=160.f;       // a failing move this close to its goal is arrival
+// weight: a deploy stall or a detour that gave up is strong evidence (3); one
+// engine move-failed event is weak (1) - a commander building its base fires a
+// few (headless 2026-12-07: an ally FRONT's commander, busy building at its
+// start, was called trapped at 1:52 from scattered engine failures).
+void NoteMoveFailure(CommanderState& s,const springai::AIFloat3& pos,int frame,int since,int weight=3) {
     if(s.trapSince<0 || s.trapPos.x<0 || pos.SqDistance2D(s.trapPos)>TRAP_RADIUS*TRAP_RADIUS) {
         s.trapPos=pos; s.trapSince=std::min(frame,std::max(0,since)); s.trapEvents=0;
     }
-    s.trapLast=frame; ++s.trapEvents;
+    s.trapLast=frame; s.trapEvents+=weight;
 }
 }
 int CCommanderController::MoveFailSeconds(int id) const {
     const State* s=states.Find(id);
     if(!s || s->trapSince<0) return 0;
     const int frame=ai->GetLastFrame();
-    if(frame-s->trapLast>TRAP_QUIET_SECONDS*FRAMES_PER_SEC) return 0;
+    if(frame-s->trapLast>TRAP_QUIET_SECONDS*FRAMES_PER_SEC || s->trapEvents<TRAP_MIN_WEIGHT) return 0;
     return (frame-s->trapSince)/FRAMES_PER_SEC;
 }
 void CCommanderController::LiftHold(int id,int frames) {
@@ -485,8 +492,25 @@ void CCommanderController::LiftHold(int id,int frames) {
 void CCommanderController::NoteMoveFailed(CCircuitUnit* unit) {
     if(unit==nullptr) return;
     State* s=states.Find(unit->GetId()); if(!s) return;
+    // A commander spending metal is building where it stands: not trapped.
+    if(unit->GetUnit()->GetResourceUse(ai->GetEconomyManager()->GetMetalRes())>1e-3f) return;
     const int frame=ai->GetLastFrame();
-    NoteMoveFailure(*s,unit->GetPos(frame),frame,frame);
+    const springai::AIFloat3 pos=unit->GetPos(frame);
+    // A move that fails within reach of its goal is crowding at arrival (the
+    // goal square taken), not a trap (headless 2026-12-07: four FRONT
+    // commanders standing at their fronts were called trapped at 11 min).
+    // One queue read per move-failed event, never per tick.
+    {
+        auto commands=unit->GetUnit()->GetCurrentCommands();
+        bool atGoal=false;
+        if(!commands.empty()) {
+            const auto params=commands.front()->GetParams();
+            if(params.size()>=3) atGoal=pos.SqDistance2D(springai::AIFloat3(params[0],params[1],params[2]))<=TRAP_GOAL_NEAR*TRAP_GOAL_NEAR;
+        }
+        utils::free_clear(commands);
+        if(atGoal) return;
+    }
+    NoteMoveFailure(*s,pos,frame,frame,1);
 }
 void CCommanderController::MoveFailed(int id) {
     State* s=states.Find(id); if(!s) return;

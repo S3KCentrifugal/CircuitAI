@@ -67,6 +67,8 @@ namespace TrappedCommander {
     int retries = 0;             // failed drops of this rescue
     array<AIFloat3> triedDrops;
     int cooldownUntil = -1;
+    AIFloat3 lastLiftTrap(-1, 0, -1);   // the trap of our last set-down
+    int lastLiftFrame = -1;
     int nextTry = -1;            // drop search retry (no open drop found)
     int requestedProvider = -1;
     int requestFrame = -1;
@@ -314,6 +316,7 @@ namespace TrappedCommander {
                 + int(at.z) + "), " + int(moved) + " from the trap (" + int(sqrt(MapHelpers::SqDist(at, dropPos)))
                 + " from the drop), after " + int((ai.frame - runStart) / SECOND) + " s"
                 + (st == Ferry::StateFailed ? " (run ended early)" : ""), 1);
+            lastLiftTrap = trapPos; lastLiftFrame = ai.frame;
             task.Reset();   // home; held at our start for the next rescue
             Ferry::_ApplyHold(carrierId, Global::Map::StartPos, "rescue");
             _Unhold();
@@ -326,6 +329,28 @@ namespace TrappedCommander {
     /**************************************************************************
      Ferry::Update, once a second
      **************************************************************************/
+    // Directions (of 8) walled by structures, reserved slots or unbuildable
+    // ground at 56 or 96 elmos. A commander whose moves fail in the open is
+    // crowding (its army, a fight), not trapped (headless 2026-12-07: FRONT
+    // commanders fighting at the front at 12-14 min). AI 10's base pocket and
+    // the test cage both wall 6-8 directions. 16 BuildableFraction calls,
+    // only when the clock has already reached TrappedCommanderSeconds.
+    int _Walled(const AIFloat3 &in at)
+    {
+        const CCircuitDef@ probe = ai.GetCircuitDef(UnitHelpers::GetSolarNameForSide(Global::AISettings::Side));
+        if (probe is null) return 8;
+        int walled = 0;
+        for (int k = 0; k < 8; ++k) {
+            const float a = float(k) * 0.785398f;
+            for (int r = 0; r < 2; ++r) {
+                const float radius = (r == 0) ? 56.0f : 96.0f;
+                const AIFloat3 p(at.x + cos(a) * radius, 0.0f, at.z + sin(a) * radius);
+                if (aiTerrainMgr.BuildableFraction(probe, p, 16.0f, 16.0f, 0) < 0.5f) { ++walled; break; }
+            }
+        }
+        return walled;
+    }
+
     void _Park()
     {
         // O(carriers), normally 0-1. An idle carrier waits at our start, not over the front.
@@ -347,11 +372,31 @@ namespace TrappedCommander {
             if (failing < Global::Ferry::TrappedCommanderSeconds) return;
             CCircuitUnit@ cmd = ai.GetTeamUnit(id);
             if (cmd is null) return;
-            cmdId = id; trapPos = cmd.GetPos(ai.frame); trapFrame = ai.frame; retries = 0;
+            const AIFloat3 here = cmd.GetPos(ai.frame);
+            const int walled = _Walled(here);
+            if (walled < Global::Ferry::TrappedCommanderWalledMin) {
+                GenericHelpers::LogUtil("[TrappedCommander] commander " + id + " moves failed for " + failing
+                    + " s at (" + int(here.x) + ", " + int(here.z) + ") but only " + walled
+                    + " of 8 sides are walled: crowded, not trapped", 1);
+                cooldownUntil = ai.frame + 30 * SECOND;
+                return;
+            }
+            // Walked back into the spot we lifted it from: its own goal leads
+            // there, so lifting again only repeats the loop (headless 12-07).
+            if (lastLiftFrame >= 0 && ai.frame - lastLiftFrame < Global::Ferry::TrappedCommanderSameSpotSeconds * SECOND
+                && MapHelpers::SqDist(here, lastLiftTrap) < 192.0f * 192.0f) {
+                GenericHelpers::LogUtil("[TrappedCommander] commander " + id + " stuck again at (" + int(here.x) + ", "
+                    + int(here.z) + "), the spot it was lifted from " + int((ai.frame - lastLiftFrame) / SECOND)
+                    + " s ago: its goal leads back there; no lift for "
+                    + Global::Ferry::TrappedCommanderSameSpotSeconds + " s", 1);
+                cooldownUntil = ai.frame + Global::Ferry::TrappedCommanderSameSpotSeconds * SECOND;
+                return;
+            }
+            cmdId = id; trapPos = here; trapFrame = ai.frame; retries = 0;
             triedDrops.resize(0); stage = NeedCarrier; nextTry = -1; requestFrame = -1;
             GenericHelpers::LogUtil("[TrappedCommander] commander " + cmd.circuitDef.GetName() + " " + id
                 + " trapped at (" + int(trapPos.x) + ", " + int(trapPos.z) + "): its moves failed for "
-                + failing + " s", 1);
+                + failing + " s, " + walled + " of 8 sides walled", 1);
         }
         // NeedCarrier
         CCircuitUnit@ cmd = ai.GetTeamUnit(cmdId);

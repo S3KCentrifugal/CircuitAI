@@ -87,6 +87,8 @@ namespace Ferry {
         int TrappedCommanderRequestSeconds = 240;        // re-ask AIR when no transport came by then
         int TrappedCommanderCooldownSeconds = 120;       // after giving up
         int TrappedCommanderAfterSeconds = 30;           // after a rescue, before watching again
+        int TrappedCommanderWalledMin = 5;                // sides of 8 walled (56/96 elmos) to call it trapped
+        int TrappedCommanderSameSpotSeconds = 300;       // stuck again where it was lifted from: no lift this long
         bool RescueWaitsForAirEmergency = true;          // AIR: no rescue transport order during an air emergency
     }
 }
