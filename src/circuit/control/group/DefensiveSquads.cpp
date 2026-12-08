@@ -81,6 +81,12 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
     auto advancing=[&](const defensive::Hit& h) {
         return defensive::Advancing(h,P(home),P(enemy),boundary,frame,memory);
     };
+    // Owner 2026-12-08: ships and hovers out on the water never open or anchor a land Brush Guard (its
+    // tanks cannot reach them). One lane-grid cell lookup per examined contact.
+    auto* battle=ai->GetBattle();
+    auto onLand=[&](const AIFloat3& p) {
+        return battle==nullptr || battle->IsPassable(p,CBattleAnalysis::L_BOT) || battle->IsPassable(p,CBattleAnalysis::L_LAND);
+    };
     std::ostringstream result;
     int emitted=0;
     for(const auto& c:contacts) {
@@ -124,7 +130,7 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
             h.attacker,int(contact!=nullptr),h.tech,h.kills,
             defensive::Progress(h.firstPos,P(home),P(enemy))-defensive::Progress(h.pos,P(home),P(enemy)),
             defensive::Progress(h.victimPos,P(home),P(enemy)),frame);
-        if(!contact) continue;
+        if(!contact || !onLand(contact->pos)) continue;
         const auto& at=contact->pos;
         const bool identified=brushForce.Contains(h.attacker,frame,memory);
         if(defensive::Progress(P(at),P(home),P(enemy))>boundary && !identified) continue;
@@ -148,7 +154,7 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
     if(!seedContact) for(const auto& c:contacts) {
         const auto* d=c.def ? c.def : c.seenDef;
         if(!d || !d->IsMobile() || d->IsAbleToFly() || !d->IsAttacker()
-            || d->IsEnemyRoleAny(CCircuitDef::COMM)) continue;
+            || d->IsEnemyRoleAny(CCircuitDef::COMM) || !onLand(c.pos)) continue;
         const auto cell=std::make_pair(int(c.pos.x/radius),int(c.pos.z/radius));
         bool active=brushForce.Contains(c.id,frame,memory);
         if(defensive::Progress(P(c.pos),P(home),P(enemy))>boundary && !active) continue;
@@ -165,7 +171,7 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
         bool pure=true, knownForce=false; int count=0; float metal=0.f;
         for(int i:nearby) {
             const auto& c=contacts[i];
-            if(c.pos.SqDistance2D(at)>radius*radius || c.airDot || (c.def && c.def->IsAbleToFly())) continue;
+            if(c.pos.SqDistance2D(at)>radius*radius || c.airDot || (c.def && c.def->IsAbleToFly()) || !onLand(c.pos)) continue;
             // A unit positively identified recently does not become an
             // unknown tier merely because it moved from LOS into radar.
             // This classifies composition only; firing still uses live LOS.
@@ -419,6 +425,26 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
         if(m.rank==Rank::SCREEN && m.enteredPass==s.passFrame && m.countedPass==s.passFrame) ++screenFired;
     }
     fired=s.firedCount;
+    // Owner 2026-12-08: a target counts only where an armed member can get within its weapon range by its own
+    // movement area (an all-land group skips ships out at sea; amphibious members keep the ships they can
+    // reach). Distinct areas of the armed members, O(M) to build; O(A) cached sector lookups per candidate.
+    std::vector<std::pair<terrain::SArea*,float>> reachAreas;
+    bool reachAny=false;
+    for(const auto& m:s.members) {
+        if(m.rank==Rank::UTILITY) continue;
+        auto u=ai->GetTeamUnit(m.id); if(!u || u->GetTask()!=s.route) continue;
+        const float range=u->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND)*t.rangeFraction;
+        auto* area=u->GetArea();
+        if(area==nullptr) { reachAny=true; continue; }
+        bool found=false;
+        for(auto& [a,r]:reachAreas) if(a==area) { r=std::max(r,range); found=true; break; }
+        if(!found) reachAreas.emplace_back(area,range);
+    }
+    auto hittable=[&](const AIFloat3& p) {
+        if(reachAny || reachAreas.empty()) return true;
+        for(const auto& [a,r]:reachAreas) if(ai->GetTerrainManager()->CanMobileReachAt(a,p,r)) return true;
+        return false;
+    };
     // New factory arrivals must catch the moving cohort, not drag its centre
     // back toward the plant during a brush pass or committed assault.
     if(cohortMembers>0) centre=cohortCentre*(1.f/float(cohortMembers));
@@ -490,6 +516,7 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
         if(!c.def || c.def->IsAbleToFly() || c.pos.y<-20.f) continue;
         if(s.defense==1) continue;
         if(!c.los || (!c.armed && s.defense!=4)) continue;
+        if(!hittable(c.pos)) continue;
         if(s.defense==3 && (!c.mobile || c.pos.SqDistance2D(search)>SQUARE(t.guardRadius))) continue;
         // The brush stands on an arc round the target at the majority's firing distance, on our side of it:
         // skip a target whose standoff point there lies under heavy porc too (Swirly Rock headless 12-06:
@@ -528,6 +555,7 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
             if(!local && c.pos.SqDistance2D(centre)>SQUARE(t.seekRadius)) return;
             if(!c.def || c.def->IsAbleToFly() || c.pos.y<-20.f) return;
             if(s.defense!=4 && !c.armed && c.mobile) return;
+            if(!hittable(c.pos)) return;
             if(porcRule) {
                 // Anything outside heavy porc reach, with our firing slot outside it too; heavy porc itself
                 // is never a Brush Guard target.

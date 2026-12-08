@@ -87,7 +87,12 @@ namespace LandRoute {
     {
         const string side = Global::AISettings::Side;
         const string name = side == "cortex" ? "corck" : (side == "legion" ? "legck" : "armck");
-        CCircuitDef@ walker = ai.GetCircuitDef(name);
+        return GroundReachBy(ai.GetCircuitDef(name), from, to, radius);
+    }
+    // GroundReach for a given walker def (Seat uses one fixed def, armck, so every allied AI whatever its side
+    // judges every seat alike).
+    bool GroundReachBy(CCircuitDef@ walker, const AIFloat3 &in from, const AIFloat3 &in to, float radius)
+    {
         if (walker is null || !OnMap(from)) return true;
         if (OnMap(to) && aiTerrainMgr.CanTraverse(walker, from, to)) return true;
         for (int k = 0; k < 8; ++k) {
@@ -100,12 +105,18 @@ namespace LandRoute {
     // One seat answering a site (FRONT responders, air emergency ranking). rank = land route length, or the
     // straight distance when the route is UNKNOWN. False when the seat is cut off (NONE), or its route takes
     // over maxSeconds (0 = no limit) at the mean speed of the `names` its start lab builds. why: for the log.
+    const float SeatReach = 300.0f; // matches AirEmergency::ReachRadius
     bool Seat(const AIFloat3 &in start, const string &in factory, const AIFloat3 &in site, const array<string>@ names,
             int maxSeconds, float fallbackSpeed, float &out rank, string &out why)
     {
         const AIFloat3 from = Whole(start);
         const float length = Length(from, site, ClassOfFactory(factory));
         if (length == NONE) { rank = 1.0e30f; why = "no land route"; return false; }
+        // Owner 2026-12-08 (Glacial Gap headless): the lane route snaps a site up to 384 elmos onto passable
+        // ground, so a corner or cliff spot no bot can walk to still got a route, and the picked FRONT then passed
+        // it on ("no unit from its 2 lab(s) can reach the spot"). Require the walk the lab check makes too:
+        // a fixed T1 con bot to the site or a point SeatReach around it. O(9) area lookups.
+        if (!GroundReachBy(ai.GetCircuitDef("armck"), from, site, SeatReach)) { rank = 1.0e30f; why = "no land route"; return false; }
         if (length < 0.0f) { rank = sqrt(from.SqDistance2D(site)); why = "route unknown, straight " + int(rank); return true; }
         rank = length;
         const float seconds = length / AiMax(10.0f, MeanSpeed(factory, names, fallbackSpeed));
