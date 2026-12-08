@@ -64,6 +64,10 @@ namespace Global { namespace DefensiveGroups {
     // Owner 2026-12-06: a launched intercept whose commander has been out of sight this long becomes a lane
     // battlegroup (Frontline Assault down its lane) instead of waiting at the last sighting. 0 = off.
     int InterceptLostSeconds = 45;
+    // Owner 2026-12-08 (Supreme Isthmus: two intercept groups idled on a commander walking the sea floor): an
+    // intercept, launched or still gathering, whose commander stays under water this long ends the same way
+    // (land weapons cannot target it). 0 = off.
+    int InterceptUnderwaterSeconds = 15;
     // Owner 2026-12-06: the ended intercept's survivors: this share (by metal) to the lane reserve, the rest a
     // caution lane battlegroup on this template (each unit fires from max range, the group moves as one).
     float InterceptReserveShare = 0.25f;

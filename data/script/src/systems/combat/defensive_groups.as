@@ -31,6 +31,7 @@ namespace DefensiveGroups {
         int recruited = 0;          // kind 2: members this AI ever admitted (standing + produced)
         bool filled = false;        // kind 2: reached BrushMaxMembers once; never recruits again
         int lostSince = -1;   // kind 1, launched: first frame the commander was not in sight (-1 seen)
+        int underSince = -1;  // kind 1: first frame the native read the commander as under water (state 3)
         AIFloat3 site, home, enemy;
         float enemyMetal = 0.0f;
         int enemyCount = 0, lastStatus = -100000;
@@ -1065,6 +1066,16 @@ namespace DefensiveGroups {
             const int commander=op.kind==1 ? aiMilitaryMgr.CommanderInterceptState(op.target,op.home,op.enemy,
                 Global::DefensiveGroups::Boundary,Global::DefensiveGroups::ContactRadius) : 0;
             const bool ended=op.kind==1 && commander<0;
+            // 3 = under water (DLL 2026-12-08): no land weapon can target it, so the intercept, launched or still
+            // gathering, ends after InterceptUnderwaterSeconds instead of idling at the shore or the rally.
+            if (op.kind==1 && !ended && aiMilitaryMgr.BattleSquadSize(op.squad)>=0) {
+                if (commander==3) { if (op.underSince<0) op.underSince=ai.frame; }
+                else op.underSince=-1;
+                const int underFor=op.underSince>=0 ? ai.frame-op.underSince : 0;
+                if (Global::DefensiveGroups::InterceptUnderwaterSeconds>0 && underFor>=Global::DefensiveGroups::InterceptUnderwaterSeconds*SECOND) {
+                    Detach(uint(i),"commander "+op.target+" under water "+(underFor/SECOND)+" s"); continue;
+                }
+            }
             // 2 = the commander is not in sight (older DLLs never return it: no timeout there).
             if (op.kind==1 && op.launched && !ended && aiMilitaryMgr.BattleSquadSize(op.squad)>=0) {
                 if (commander==2) { if (op.lostSince<0) op.lostSince=ai.frame; }

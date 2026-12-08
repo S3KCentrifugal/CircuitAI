@@ -237,7 +237,7 @@ int CBattleSquads::CommanderState(int id,const AIFloat3& home,const AIFloat3& en
     const auto& contacts=world->Contacts();
     for(const auto& c:contacts) if(c.id==id) {
         if(defensive::Progress(P(c.pos),P(home),P(enemy))>boundary) return -1;
-        if(Underwater(c)) return 2;   // not interceptable: the script's lost-sight timer releases the group
+        if(Underwater(c)) return 3;   // not interceptable: the script ends the intercept (InterceptUnderwaterSeconds)
         world->Nearby(c.pos,radius,nearby);
         for(int i:nearby) {
             const auto& e=contacts[i];
@@ -250,7 +250,7 @@ int CBattleSquads::CommanderState(int id,const AIFloat3& home,const AIFloat3& en
         // launched intercept out into a lane battlegroup instead of parking it at the last sighting.
         return c.ghost ? 2 : 0;
     }
-    return 2;   // not observed at all (older policy reads only < 0)
+    return 2;   // not observed at all (older policy reads only < 0); 3 = under water (2026-12-08)
 }
 
 bool CBattleSquads::Defense(int id,int mode,int target,const AIFloat3& site) {
