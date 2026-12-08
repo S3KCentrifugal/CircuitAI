@@ -486,6 +486,12 @@ namespace Tech {
             int SpamLabGapCells = 2;                        // D-109, D-114: cells between side-by-side search positions of a front cluster (a lane each)
             float SpamClusterRadius = 600.0f;               // D-109: forward constructors assist what goes up within this of the spam cluster
             int SpamPadsMax = 2;                            // D-109: small 2x2 forward turret pads at the lab row's ends
+            // owner 2026-12-08: a front cluster spot TECH's land constructors cannot walk to (an island or a
+            // cliff-ringed plateau) is never a land lab; the first such spot gets an air-built hovercraft plant
+            // instead, on repeat with the side's scout hovercraft down its spam lane (tech_island_hover.as)
+            bool IslandHoverLanes = true;
+            int IslandHoverLabs = 1;                        // island hover plants standing or ordered at a time
+            dictionary IslandHoverScout = { {"armada", "armsh"}, {"cortex", "corsh"}, {"legion", "legsh"} };
             float ConverterStarveEnergyShare = 0.5f;        // D-107: the energy bank under this share of storage (or stalling) means the converters cannot stay on (BAR's conversion level is 75% by default)
             // D-175: shared by ALL roles; keep the Tech namespace for existing overrides.
             float TeamShareMetalAbove = 0.95f;              // D-106: our metal bank over this share of storage triggers the team economy check and a donation

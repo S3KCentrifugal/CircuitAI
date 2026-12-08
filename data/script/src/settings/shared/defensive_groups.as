@@ -83,6 +83,13 @@ namespace Global { namespace DefensiveGroups {
     array<string> InterceptVehicleFast = {"armflash", "corgator", "leghelios|leghades"};
     array<string> InterceptVehicleSlow = {"armstump", "corraid", "leggat"};
     float RallyBehind = 1000.0f;
+    // Owner 2026-12-08 (water/mountain reach): a FRONT seat answers a Commander Intercept or Brush Guard only
+    // when its start has a land route to the site (lane grid, its start lab's movement class) and that route
+    // takes at most ResponseMaxTravelSeconds at the mean speed of the AirEmergencyDefenseUnits its start lab
+    // builds (ResponseFallbackSpeed elmos/s when it builds none). Seats rank by route length, not straight
+    // distance. 0 = no time limit (cut-off seats are still skipped). Shared with the air emergency ranking.
+    int ResponseMaxTravelSeconds = 150;
+    float ResponseFallbackSpeed = 50.0f;
     // Owner 2026-12-06 (Swirly Rock: too few rez bots to repair after each brush pass): one rez bot per
     // CrewPerUnits members, CrewMin..CrewMax; allied rez-bot donations are asked whenever the crew is short of
     // that (was: only below CrewMin, max 6, all on the single most damaged unit).

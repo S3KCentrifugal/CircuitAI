@@ -172,6 +172,47 @@ namespace Spam {
         return name;
     }
 
+    // Owner 2026-12-08 (TechIslandHover): a hovercraft spam lane from an island hover plant. Hover plants stay
+    // out of UnitByFactory (D-038: hovers are ordinary combat units all game); only a plant standing on a site
+    // TECH registered pumps, its product named with the site. O(sites) (at most IslandHoverLabs) per lab ask.
+    array<AIFloat3> hoverSites;
+    array<string> hoverProducts;
+    dictionary hoverLabs;          // factory id string -> product, once a plant on a site has asked (kept after it dies)
+    void AddHoverSite(const AIFloat3 &in p, const string &in product)
+    {
+        for (uint i = 0; i < hoverSites.length(); ++i)
+            if (MapHelpers::SqDist(hoverSites[i], p) < 64.0f * 64.0f) { hoverProducts[i] = product; return; }
+        hoverSites.insertLast(p); hoverProducts.insertLast(product);
+    }
+    string HoverProductAt(CCircuitUnit@ f)
+    {
+        if (f is null || f.circuitDef is null || hoverSites.length() == 0 || !UnitHelpers::IsT1HoverPlant(f.circuitDef.GetName())) return "";
+        const AIFloat3 p = f.GetPos(ai.frame);
+        for (uint i = 0; i < hoverSites.length(); ++i)
+            if (MapHelpers::SqDist(hoverSites[i], p) < 192.0f * 192.0f) return hoverProducts[i];
+        return "";
+    }
+    // Live island hover plants of ours: O(registered plants).
+    int HoverLabsAlive()
+    {
+        int n = 0;
+        array<string>@ keys = hoverLabs.getKeys();
+        for (uint i = 0; i < keys.length(); ++i)
+            if (ai.GetTeamUnit(int(parseInt(keys[i]))) !is null) ++n;
+        return n;
+    }
+    bool IsHoverLaneUnit(CCircuitUnit@ u) { return u !is null && hoverLabs.exists("" + u.GetProducerId()); }
+    // The spam unit a factory produces: its def's (UnitByFactory), else an island hover plant's scout; "" when neither.
+    string ProductOf(CCircuitUnit@ f)
+    {
+        if (f is null) return "";
+        const string s = SpamUnitFor(f.circuitDef);
+        if (s.length() > 0) return s;
+        string h;
+        if (hoverLabs.get("" + f.id, h)) return h;
+        return HoverProductAt(f);
+    }
+
     /**************************************************************************
      Activation (Main::AiUpdate, every 30 frames).
      **************************************************************************/
@@ -349,7 +390,7 @@ namespace Spam {
             CRouteTask@ route;
             if (!routeByFactory.get(lk, @route) || route is null || route.GetRouteSize() == 0)
                 Invariants::Violation("INV-157", keys[i], "repeating spam factory lacks a reachable MOVE route");
-            CCircuitDef@ d = ai.GetCircuitDef(SpamUnitFor(f.circuitDef));
+            CCircuitDef@ d = ai.GetCircuitDef(ProductOf(f));
             if (d !is null && d.maxThisUnit < d.count + 50) d.maxThisUnit = d.count + 50;
             if (lk == keys[i]) labs.insertLast(f);
             else followers.insertLast(f);
@@ -659,7 +700,7 @@ namespace Spam {
         if (!laneByFactory.get(key, lane)) lane = 0;
         array<AIFloat3> valid;
         CCircuitUnit@ f = ai.GetTeamUnit(int(parseInt(key)));
-        CCircuitDef@ d = f is null ? null : ai.GetCircuitDef(SpamUnitFor(f.circuitDef));
+        CCircuitDef@ d = f is null ? null : ai.GetCircuitDef(ProductOf(f));
         if (d is null) return valid;
         // the edge lab's lane: its three rally points, already playable and reachable
         if (EdgeLanes::IsEdgeKey(key)) return EdgeLanes::Route(d, from);
@@ -1015,9 +1056,25 @@ namespace Spam {
         IUnitTask@ edge = EdgeLanes::FactoryMakeTask(factory);
         if (edge !is null) return edge;
         if (EdgeLanes::IsEdgeLab(factory)) return null;
-        if (!active) return PausedPumpTask(factory);
+        // owner 2026-12-08: an island hover plant (TechIslandHover) registers its lane on its first ask, so it
+        // pumps like a TECH spam lab: on repeat while spam is on, one from the bank while it is paused
+        if (factory !is null && factory.circuitDef !is null && !hoverLabs.exists("" + factory.id)) {
+            const string hp = HoverProductAt(factory);
+            if (hp.length() > 0) {
+                hoverLabs.set("" + factory.id, hp);
+                if (Global::AISettings::Role == AiRole::TECH) pumpLabs.set("" + factory.id, int(-1));
+                GenericHelpers::LogUtil("[Spam] island hover plant " + factory.id + " pumps " + hp + " down its own lane", 1);
+            }
+        }
+        if (!active) {
+            IUnitTask@ paused = PausedPumpTask(factory);
+            // an island plant makes nothing else (its units could only be hovers sent nowhere)
+            if (paused is null && factory !is null && hoverLabs.exists("" + factory.id) && !Lifecycle::IsRetiring(factory))
+                return aiFactoryMgr.Enqueue(TaskS::Wait(false, 5 * SECOND));
+            return paused;
+        }
         if (factory is null || factory.circuitDef is null) return null;
-        const string unitName = SpamUnitFor(factory.circuitDef);
+        const string unitName = ProductOf(factory);
         if (unitName.length() == 0) {
             // Not a spam factory. Expected for every T2/T3/air/sea factory, so
             // this is the one rejection worth keeping quiet.
@@ -1067,7 +1124,7 @@ namespace Spam {
         // TECH's T1 constructor floor comes first (Tech_FactoryAiMakeTask)
         if (UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT1BotConstructors())
             < Global::RoleSettings::Tech::MinimumT1ConstructorBots) return null;
-        CCircuitDef@ d = ai.GetCircuitDef(SpamUnitFor(factory.circuitDef));
+        CCircuitDef@ d = ai.GetCircuitDef(ProductOf(factory));
         if (d is null) return null;
         if (d.maxThisUnit < d.count + 50) d.maxThisUnit = d.count + 50;
         if (!d.IsAvailable(ai.frame)) return null;
@@ -1125,7 +1182,7 @@ namespace Spam {
         if (FrontOpener::OwnsUnit(u)) return null;
         if (EdgeLanes::IsReleased(u)) return null;   // reached its edge lane's end: normal attacks (owner, 2026-10-17)
         if (IsReleased(u)) return null;              // reached its lane's end: normal attacks (owner, 2026-10-20)
-        if (!IsEnabled() || u is null || !IsSpamDef(u.circuitDef)) return null;
+        if (!IsEnabled() || u is null || !(IsSpamDef(u.circuitDef) || IsHoverLaneUnit(u))) return null;
         if (routeByFactory.getSize() == 0) return null;
         const string ukey = "" + u.id;
         int fid = u.GetProducerId();

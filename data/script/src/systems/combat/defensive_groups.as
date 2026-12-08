@@ -8,6 +8,7 @@
 #include "../../helpers/common/generic_helpers.as"
 #include "../../helpers/units/unit_helpers.as"
 #include "../world/lanes.as"
+#include "../world/land_route.as"
 #include "../team/roster.as"
 #include "air_emergency_defense.as"
 
@@ -44,6 +45,7 @@ namespace DefensiveGroups {
     array<int> army;
     dictionary factoryTurn;
     int nextTick = 0, nextDetect = 0;
+    int lastPruneLog = -100000;
 
     void Log(const string &in s) { GenericHelpers::LogUtil("[DefensiveGroups] " + s, 1); }
     bool Enabled() { return Global::DefensiveGroups::Enabled; }
@@ -85,18 +87,35 @@ namespace DefensiveGroups {
     // One responder group per AI. Roster start seats are the persistent FRONT
     // lanes; the impacted seat and its nearest living neighbour answer.
     // `vehicle` keeps the old vehicle-only Brush Guard when BrushVehicleOnly.
-    array<int> Responders(const AIFloat3 &in site, bool vehicle) {
+    // Owner 2026-12-08 (water/mountain reach): seats rank by land route length from their start (LandRoute,
+    // their start lab's movement class), and a seat cut off by water or cliffs, or whose route takes over
+    // ResponseMaxTravelSeconds, never takes a slot, so the next reachable seat answers instead of a slot that
+    // can never send a unit (Brush Guard refused every recruit from it and waited on its 75% muster for ever).
+    // Every AI computes the same list: starts are whole elmos (the roster's), sites are whole elmos (Call).
+    // `pruned` lists the skipped seats for the log. O(FRONT seats) cached route lookups.
+    array<int> Responders(const AIFloat3 &in site, bool vehicle) { string pruned; return Responders(site,vehicle,pruned); }
+    array<int> Responders(const AIFloat3 &in site, bool vehicle, string &out pruned) {
         array<int> ids; array<float> distances;
+        pruned="";
         vehicle=vehicle && Global::DefensiveGroups::BrushVehicleOnly;
+        const array<string>@ names=@Global::RoleSettings::Front::AirEmergencyDefenseUnits;
+        const int maxSeconds=Global::DefensiveGroups::ResponseMaxTravelSeconds;
+        const float fallback=Global::DefensiveGroups::ResponseFallbackSpeed;
+        float d=0.0f; string why;
         if (Global::AISettings::Role==AiRole::FRONT && !DeadFront(ai.teamId) && (!vehicle || Vehicle(Global::AISettings::StartFactory))) {
-            ids.insertLast(ai.teamId); distances.insertLast(Global::Map::StartPos.SqDistance2D(site));
+            if (LandRoute::Seat(Global::Map::StartPos,Global::AISettings::StartFactory,site,names,maxSeconds,fallback,d,why)) {
+                ids.insertLast(ai.teamId); distances.insertLast(d);
+            } else pruned+=(pruned=="" ? "" : ", ")+ai.teamId+" ("+why+")";
         }
         array<Team::Roster::Entry@>@ entries=Team::Roster::All();
         for (uint i=0; i<entries.length(); ++i) {
             Team::Roster::Entry@ e=entries[i];
             if (e is null || e.teamId==ai.teamId || e.role!=AiRole::FRONT || (vehicle && !Vehicle(e.startFactory))) continue;
             if (DeadFront(e.teamId)) continue;
-            const float d=e.startPos.SqDistance2D(site);
+            if (!LandRoute::Seat(e.startPos,e.startFactory,site,names,maxSeconds,fallback,d,why)) {
+                pruned+=(pruned=="" ? "" : ", ")+e.teamId+" ("+why+")";
+                continue;
+            }
             uint at=0;
             while (at<distances.length() && (distances[at]<d || (distances[at]==d && ids[at]<e.teamId))) ++at;
             distances.insertAt(at,d); ids.insertAt(at,e.teamId);
@@ -104,6 +123,10 @@ namespace DefensiveGroups {
         const uint cap=uint(AiMax(1,vehicle ? Global::DefensiveGroups::BrushLanes : Global::DefensiveGroups::InterceptFronts));
         if (ids.length()>cap) ids.resize(cap);
         return ids;
+    }
+    // A gantry AI (any role) answering an Intercept without a FRONT slot: its start needs a land route to the site.
+    bool GantryReaches(const AIFloat3 &in site) {
+        return LandRoute::Length(Global::Map::StartPos,site,Lanes::BOT)!=LandRoute::NONE;
     }
     void Axes(AIFloat3 &out home,AIFloat3 &out enemy) {
         home=Global::Map::StartPos; int count=1;
@@ -193,7 +216,7 @@ namespace DefensiveGroups {
         if (op !is null) { op.site=site; op.enemyMetal=metal; op.enemyCount=count; op.seen=ai.frame; return op; }
         const array<int> fronts=Responders(site,kind==2);
         const bool mine=fronts.find(ai.teamId)>=0;
-        if (!mine && (kind!=1 || !HasGantry())) return null;
+        if (!mine && (kind!=1 || !HasGantry() || !GantryReaches(site))) return null;
         const string tmpl=kind==1 ? Global::DefensiveGroups::InterceptTemplate : Global::DefensiveGroups::BrushTemplate;
         if (!BattleSquads::Has(tmpl)) return null;
         @op=Operation(); op.kind=kind; op.target=target; op.key=key; op.site=site;
@@ -218,8 +241,16 @@ namespace DefensiveGroups {
         Log("opened "+key+" squad="+op.squad+" members="+op.members.length()+" target="+target);
         return op;
     }
-    void Call(int kind,int target,const AIFloat3 &in site,float metal,int count) {
-        const array<int> fronts=Responders(site,kind==2);
+    void Call(int kind,int target,const AIFloat3 &in siteIn,float metal,int count) {
+        // Whole elmos: the call message carries the same site every AI ranks the responders on.
+        const AIFloat3 site=LandRoute::Whole(siteIn);
+        string pruned;
+        const array<int> fronts=Responders(site,kind==2,pruned);
+        if (pruned!="" && ai.frame-lastPruneLog>=30*SECOND) {
+            lastPruneLog=ai.frame;
+            Log((kind==1 ? "intercept" : "brush")+" at ("+int(site.x)+","+int(site.z)+"): seats skipped: "+pruned
+                +"; responders "+(fronts.length()==0 ? "none" : ""+fronts[0]+(fronts.length()>1 ? ","+fronts[1] : "")));
+        }
         if (fronts.length()==0 || fronts[0]!=ai.teamId) return;
         // A lane-wide Brush Guard remains one operation even as the pressure anchor moves.
         const string key=kind==1 ? "comm-"+target : "brush-"+fronts[0];
