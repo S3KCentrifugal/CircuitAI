@@ -922,6 +922,12 @@ void CMilitaryManager::ReadConfig()
 		artySnipeInfo.spamRetreatQuietFrames = int(std::max(1.f, snipeArtyCfg.get("spam_retreat_quiet_seconds", 4.f).asFloat()) * FRAMES_PER_SEC);
 		artySnipeInfo.volleyRetreatWaitFrames = int(std::max(0.f, snipeArtyCfg.get("spam_retreat_volley_wait_seconds", 6.f).asFloat()) * FRAMES_PER_SEC);
 		artySnipeInfo.holdBeforeMove = snipeArtyCfg.get("hold_before_move", true).asBool();
+		artySnipeInfo.radarDriftPad = snipeArtyCfg.get("radar_drift_pad", true).asBool();
+		artySnipeInfo.radarKeepFrames = int(std::max(0.f, snipeArtyCfg.get("radar_keep_seconds", 3.f).asFloat()) * FRAMES_PER_SEC);
+		artySnipeInfo.targetingFacilityDefs.clear();
+		for (CCircuitDef& tdef : circuit->GetCircuitDefs()) {
+			if (tdef.GetDef()->IsTargetingFacility()) artySnipeInfo.targetingFacilityDefs.push_back(tdef.GetId());
+		}
 		artySnipeInfo.visibleMaxVolleys = std::max(0, snipeArtyCfg.get("visible_max_volleys", 0).asInt());
 		auto seconds = [&](const char* key, float def) {
 			return int(std::max(0.f, snipeArtyCfg.get(key, def).asFloat()) * FRAMES_PER_SEC);

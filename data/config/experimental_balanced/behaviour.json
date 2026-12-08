@@ -716,6 +716,8 @@
 			// identified or unidentified slow (<= 12 elmos/s) radar contact is in range and no ghost structure
 			// in range is still owed its blind volleys (1, heavy porc 3); a skipped ghost is fired on before moving.
 			"hold_before_move": true,
+			"radar_drift_pad": true,      // owner 2026-12-08: a still radar contact is in range within reach + our radar error (96, halved per Pinpointer)
+			"radar_keep_seconds": 3,      // owner 2026-12-08: a picked live target that drops out is kept this long, no stop order
 			"volleys": 3,
 			"visible_max_volleys": 0,     // owner 01:43Z: seen porc until dead (0 = no cap)
 			"confirm_delay_seconds": 3,   // after the 3rd volley, before checking radar/LOS
