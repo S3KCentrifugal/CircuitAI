@@ -9,6 +9,7 @@
 #include "../../helpers/math/spam_math.as"
 #include "../team/roster.as"
 #include "../presentation/widget_link.as"
+#include "../world/land_route.as"
 #include "edge_lanes.as"
 #include "edge_porc.as"
 
@@ -723,9 +724,93 @@ namespace Spam {
             if (end.x < 0.0f) { valid.resize(0); return valid; }
             valid.insertLast(end);
         }
-        if (corner && RimFinish(valid, d, from, key, raw[raw.length() - 1])) return valid;
-        if (corner) AppendEnemyCorner(valid, d, from, key);
+        if (!corner) return valid;
+        int endAt = int(valid.length()) - 1;
+        if (!RimFinish(valid, d, from, key, raw[raw.length() - 1], endAt)) {
+            endAt = int(valid.length()) - 1;
+            AppendEnemyCorner(valid, d, from, key);
+        }
+        PruneLegs(valid, endAt, LaneClass(d, f.circuitDef), key);
         return valid;
+    }
+
+    // ---------------------------------------------------------------- lane legs on land
+    // Owner 2026-12-08 ("C maps": sea maps, Glacial Gap, The Rock Jungle): the legs past a lane's end (the
+    // jackknife turn, the return's middle and home, the enemy corner) are rim points each reachable from the
+    // lab, but not necessarily from the waypoint before them: across a bay or a channel the units walk back
+    // through mid-map (or nowhere) and never sweep the backline. Each such waypoint is walked on land from the
+    // last kept one (LandRoute::LengthBetween, the lane grid of the unit's class); one with no land route, or
+    // longer than Global::Spam::LegMaxCircuity x the straight line and LegSlack over it, is dropped and the
+    // next is tried from the same point. Points up to `endAt` (the way down the lane) are left alone.
+    // Cost: one lane grid Dijkstra per leg on a route rebuild, cached LandRoute::CacheSeconds.
+    dictionary pruneLogged;    // lane key -> the last prune summary logged
+    void PruneLegs(array<AIFloat3>@ route, int endAt, int cls, const string &in key)
+    {
+        if (route is null || endAt < 0 || endAt >= int(route.length()) - 1) return;
+        const string name = key.length() > 0 ? key : "edge";
+        string text = "";
+        array<AIFloat3> kept;
+        for (int i = 0; i <= endAt; ++i) kept.insertLast(route[i]);
+        AIFloat3 prev = route[endAt];
+        int dropped = 0;
+        for (uint i = uint(endAt) + 1; i < route.length(); ++i) {
+            const AIFloat3 q = route[i];
+            const float straight = sqrt(prev.SqDistance2D(q));
+            const float land = LandRoute::LengthBetween(prev, q, cls);
+            string why = "";
+            if (land == LandRoute::NONE) why = "no land route";
+            else if (land > 0.0f && land > straight * Global::Spam::LegMaxCircuity && land > straight + Global::Spam::LegSlack)
+                why = "land " + int(land) + " vs straight " + int(straight);
+            text += " (" + int(q.x) + "," + int(q.z) + ")" + (why.length() > 0 ? "x" : "")
+                + (land >= 0.0f ? (" " + int(land) + "/" + int(straight)) : (land == LandRoute::NONE ? " none" : " ?"));
+            if (why.length() > 0) {
+                ++dropped;
+                GenericHelpers::LogUtil("[Spam] lane " + name + " leg (" + int(prev.x) + "," + int(prev.z) + ") -> (" + int(q.x) + "," + int(q.z) + "): "
+                    + why + (Global::Spam::LegPrune ? ", waypoint dropped" : ", would drop (LegPrune off)"), 2);
+                if (Global::Spam::LegPrune) continue;
+            }
+            kept.insertLast(q);
+            prev = q;
+        }
+        string was = "";
+        const string summary = "class " + cls + ":" + text;
+        if (!pruneLogged.get(name, was) || was != summary) {
+            pruneLogged.set(name, summary);
+            GenericHelpers::LogUtil("[Spam] lane " + name + " legs past its end" + text + " (land/straight; x = past "
+                + Global::Spam::LegMaxCircuity + "x and +" + int(Global::Spam::LegSlack) + ", or no route): "
+                + dropped + " of " + (route.length() - uint(endAt) - 1) + (Global::Spam::LegPrune ? " dropped" : " would drop"), 1);
+        }
+        if (!Global::Spam::LegPrune || dropped == 0) return;
+        route.resize(0);
+        for (uint i = 0; i < kept.length(); ++i) route.insertLast(kept[i]);
+    }
+    // The lane grid class a spam unit walks as: the lab that builds it (vehicle plants LAND, hover plants
+    // HOVER, every other ground lab BOT); without a lab, the first standard plant that can build it.
+    dictionary laneClassByDef;
+    int LaneClass(const CCircuitDef@ d, const CCircuitDef@ lab)
+    {
+        if (lab !is null) {
+            const string n = lab.GetName();
+            if (UnitHelpers::IsT1HoverPlant(n) || n == "armfhp" || n == "corfhp" || n == "legfhp") return Lanes::HOVER;
+            if (UnitHelpers::IsT1VehicleLab(n) || UnitHelpers::IsT2VehicleLab(n)) return Lanes::LAND;
+            return Lanes::BOT;
+        }
+        if (d is null) return Lanes::BOT;
+        int64 c = -1;
+        if (laneClassByDef.get(d.GetName(), c)) return int(c);
+        c = Lanes::BOT;
+        const array<string> hovers = { "armhp", "corhp", "leghp", "armfhp", "corfhp", "legfhp" };
+        const array<string> vehicles = { "armvp", "corvp", "legvp", "armavp", "coravp", "legavp" };
+        for (uint i = 0; i < vehicles.length() && c == Lanes::BOT; ++i) {
+            CCircuitDef@ l = ai.GetCircuitDef(vehicles[i]);
+            if (l !is null && l.CanBuild(d)) c = Lanes::LAND;
+        }
+        for (uint i = 0; i < hovers.length() && c == Lanes::BOT; ++i) {
+            CCircuitDef@ l = ai.GetCircuitDef(hovers[i]);
+            if (l !is null && l.CanBuild(d)) c = Lanes::HOVER;
+        }
+        laneClassByDef.set(d.GetName(), c);
+        return int(c);
     }
 
     // Owner, 2026-10-25: the lane's end moves to where its own line (the sideways
@@ -735,8 +820,9 @@ namespace Spam {
     // rim has no back edge: AppendEnemyCorner's rectangle corners then apply.
     // Cost: O(rim samples) per route rebuild; the rim itself is cached.
     dictionary rimLogged;      // factory id string -> the last end/turn logged
-    bool RimFinish(array<AIFloat3>@ route, CCircuitDef@ d, const AIFloat3 &in from, const string &in key, const AIFloat3 &in lanePoint)
+    bool RimFinish(array<AIFloat3>@ route, CCircuitDef@ d, const AIFloat3 &in from, const string &in key, const AIFloat3 &in lanePoint, int &out endAt)
     {
+        endAt = -1;
         if (!Global::Spam::EnemyCornerEnabled || route is null || route.length() == 0) return false;
         AIFloat3 end, turn, mid, home, s, e;
         if (!EdgeLanes::Ends(s, e) || !EdgeLanes::RimEnds(d, from, lanePoint, 0, key, end, turn, mid, home)) return false;
@@ -749,6 +835,7 @@ namespace Spam {
             route.removeLast();
         }
         route.insertLast(end);
+        endAt = int(route.length()) - 1;
         if (turn.x >= 0.0f) route.insertLast(turn);
         if (mid.x >= 0.0f) route.insertLast(mid);      // owner, 2026-10-26: back along the back edge
         if (home.x >= 0.0f) route.insertLast(home);

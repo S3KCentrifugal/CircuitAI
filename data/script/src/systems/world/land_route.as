@@ -49,7 +49,15 @@ namespace LandRoute {
     // Land route length from `from` to `to` for lane class cls (Lanes::BOT, Lanes::LAND, ...).
     // NONE: no route. UNKNOWN: an endpoint has no passable ground within 384 elmos.
     float Length(const AIFloat3 &in fromIn, const AIFloat3 &in toIn, int cls) {
-        const AIFloat3 from = Whole(fromIn), to = BucketCentre(toIn);
+        return Compute(Whole(fromIn), BucketCentre(toIn), cls);
+    }
+    // Owner 2026-12-08 (spam lane legs): Length between two exact points (both whole elmos, no bucket), for
+    // legs whose ends are already on playable ground: a bucket centre beside a rim point can snap across a
+    // channel onto another island and report a false NONE.
+    float LengthBetween(const AIFloat3 &in fromIn, const AIFloat3 &in toIn, int cls) {
+        return Compute(Whole(fromIn), Whole(toIn), cls);
+    }
+    float Compute(const AIFloat3 &in from, const AIFloat3 &in to, int cls) {
         const string key = "" + cls + ":" + int(from.x) + ":" + int(from.z) + ":" + int(to.x) + ":" + int(to.z);
         int64 at = -1;   // numeric dictionary values are int64 (an int out-argument can read garbage)
         if (frames.get(key, at) && int64(ai.frame) - at < int64(CacheSeconds * SECOND)) {

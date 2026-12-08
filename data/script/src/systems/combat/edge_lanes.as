@@ -455,8 +455,10 @@ namespace EdgeLanes {
     }
     // The rally points of the edge lane on side `side` (-1 left, +1 right) from
     // `from`; also used by GantryFallback for each T3 gantry's nearest lane
+    int rallyEndAt = -1;   // RallyFor's lane end index (the legs after it sweep the back edge); -1 none
     array<AIFloat3> RallyFor(CCircuitDef@ d, const AIFloat3 &in from, int side)
     {
+        rallyEndAt = -1;
         array<AIFloat3> r;
         AIFloat3 s0, e0;
         if (side == 0 || d is null || !Ends(s0, e0)) return r;
@@ -472,6 +474,7 @@ namespace EdgeLanes {
                 if (q.x >= 0.0f && (q.x - s0.x) * ax + (q.z - s0.z) * az < endAlong) r.insertLast(q);
             }
             r.insertLast(end);
+            rallyEndAt = int(r.length()) - 1;
             if (turn.x >= 0.0f) r.insertLast(turn);
             if (mid.x >= 0.0f) r.insertLast(mid);      // owner, 2026-10-26: back along the back edge
             if (home.x >= 0.0f) r.insertLast(home);
@@ -482,6 +485,7 @@ namespace EdgeLanes {
         const AIFloat3 r3 = CornerPoint(d, from, s0, e0, side);
         if (r1.x < 0.0f || r2.x < 0.0f || r3.x < 0.0f) return r;
         r.insertLast(r1); r.insertLast(r2); r.insertLast(r3);
+        rallyEndAt = int(r.length()) - 1;
         Spam::AppendEnemyCorner(r, d, from, "");   // rally 4, when playable (owner, 2026-10-24)
         return r;
     }
@@ -1116,6 +1120,8 @@ namespace EdgeLanes {
     {
         if (rally.length() == 0) {
             rally = Rally(d, from);
+            // owner 2026-12-08: legs past the lane's end that retrace through mid-map, or have no land route, go
+            Spam::PruneLegs(rally, rallyEndAt, Spam::LaneClass(d, null), "edge-" + Name(lane));
             if (rally.length() > 0) GenericHelpers::LogUtil("[EdgeLanes] " + Name(lane) + " lane route from (" + int(from.x) + ","
                 + int(from.z) + "); rally" + Spam::RouteText(rally), 1);
         }
