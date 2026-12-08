@@ -25,6 +25,13 @@ namespace circuit {
 using springai::AIFloat3;
 using defensive::Phase;
 namespace {
+// Owner 2026-12-08 (water commander): a contact fully under the surface (its top below water level, the
+// engine's underwater test). Land weapons cannot target it, so a Commander Intercept never opens on it and a
+// launched one stops chasing it; only commanders out of the water are intercepted. O(1).
+bool Underwater(const CRangedWorld::Contact& c) {
+    CCircuitDef* d=c.def ? c.def : c.seenDef;
+    return c.pos.y+(d ? d->GetHeight() : 20.f)<0.f;
+}
 ranged::Point P(const AIFloat3& p) { return {p.x,p.z}; }
 bool IsHeavy(const CRangedWorld::Contact& c,const std::vector<BattleSquadTemplate>& templates) {
     if(!c.def || c.mobile || !c.armed) return false;
@@ -91,7 +98,7 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
     int emitted=0;
     for(const auto& c:contacts) {
         const auto* commander=c.def ? c.def : c.seenDef;
-        if(c.ghost || !c.mobile || !commander || !commander->IsEnemyRoleAny(CCircuitDef::COMM)
+        if(c.ghost || !c.mobile || !commander || !commander->IsEnemyRoleAny(CCircuitDef::COMM) || Underwater(c)
             || defensive::Progress(P(c.pos),P(home),P(enemy))>boundary) continue;
         world->Nearby(c.pos,radius,nearby);
         int escorts=0,kills=0; float metal=0.f;
@@ -230,6 +237,7 @@ int CBattleSquads::CommanderState(int id,const AIFloat3& home,const AIFloat3& en
     const auto& contacts=world->Contacts();
     for(const auto& c:contacts) if(c.id==id) {
         if(defensive::Progress(P(c.pos),P(home),P(enemy))>boundary) return -1;
+        if(Underwater(c)) return 2;   // not interceptable: the script's lost-sight timer releases the group
         world->Nearby(c.pos,radius,nearby);
         for(int i:nearby) {
             const auto& e=contacts[i];
@@ -580,6 +588,16 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
     const auto& base=ai->GetSetupManager()->GetBasePos();
     if(s.defense==1) {
         if(target) s.goal=target->pos;
+        // An underwater commander: hold the shore patrol (state 6) with no ATTACK or priority target, instead
+        // of every land hull standing at the water's edge firing at what it can never hit.
+        s.focusUnderwater=target && Underwater(*target);
+        if(s.focusUnderwater) {
+            target=nullptr;
+            if(s.unreachableSince<0) {
+                s.unreachableSince=frame;
+                ai->LOG("DEFENSE: intercept patrol squad=%i target=%i underwater frame=%i",s.id,s.focus,frame);
+            }
+        }
         // Reuse raider reachability: actual connected firing stands, height
         // and blocked shot lines. Cached per def/area/approach/target cell,
         // with the existing global per-frame probe budget. UNKNOWN cannot
@@ -588,6 +606,7 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
         const float aim=observedDef ? observedDef->GetHeight()*.5f : 16.f;
         bool accessible=false,unknown=false;
         for(const auto& m:s.members) {
+            if(s.focusUnderwater) break;
             auto u=ai->GetTeamUnit(m.id); if(!u || u->GetTask()!=s.route || m.rank==Rank::UTILITY) continue;
             // Patrol when this hull cannot follow the commander's terrain,
             // even if a downhill gun could reach it from a distant shelf.
@@ -1173,7 +1192,7 @@ void CBattleSquads::PlaceDefense(Squad& s,const BattleSquadTemplate& t,int frame
         firing.resize(s.members.size(),0);
         for(size_t i=0;i<s.members.size();++i) {
             const auto& m=s.members[i]; auto u=ai->GetTeamUnit(m.id);
-            if(!u || u->GetTask()!=route || m.rank==Rank::UTILITY) continue;
+            if(!u || u->GetTask()!=route || m.rank==Rank::UTILITY || s.focusUnderwater) continue;
             const auto& at=target ? *target : s.goal;
             if(!ai->GetTerrainManager()->CanReachAt(u,at,0.f)) continue;
             const auto reach=ai->GetBattle()->CanEverHit(u->GetCircuitDef(),u->GetArea(),u->GetPos(frame),at,interceptAim,t.rangeFraction);

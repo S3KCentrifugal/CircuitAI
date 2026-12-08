@@ -408,6 +408,7 @@ private:
         int defense=0, focus=-1, guarding=-1, phaseFrame=-1, passSize=0, passLost=0;
         int defenseState=0; // 1 heavy porc blocks, 2 repairing, 3 guarding, 4 assault fighting, 5 assault seeking
         int unreachableSince=-1; // Intercept: 6 patrols inaccessible target, 7 timed out
+        bool focusUnderwater=false; // Intercept: the commander is under water (no target, shore patrol)
         defensive::Phase phase=defensive::Phase::GATHER;
         ranged::Point arcBack{1.f,0.f};
         float arcAngle=0.f, arcSign=1.f;
