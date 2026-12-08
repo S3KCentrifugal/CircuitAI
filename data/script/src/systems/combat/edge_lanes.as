@@ -1167,6 +1167,9 @@ namespace EdgeLanes {
         const string unitName = ProductFor(factory.circuitDef);
         CCircuitDef@ d = ai.GetCircuitDef(unitName);
         if (d is null) return null;
+        // a hovercraft edge lab's units carry no spam attribute (D-038): register the lab, so Spam routes its
+        // units onto the lane (Spam::IsHoverLaneUnit) like an island hover plant's
+        if (hoverMode == 1 && !Spam::hoverLabs.exists("" + factory.id)) Spam::hoverLabs.set("" + factory.id, unitName);
         if (d.maxThisUnit < d.count + 50) d.maxThisUnit = d.count + 50;
         if (!d.IsAvailable(ai.frame)) return null;
         if (Spam::RouteFor(factory) is null) return null;
