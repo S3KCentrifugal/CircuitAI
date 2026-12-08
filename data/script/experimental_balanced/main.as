@@ -247,6 +247,7 @@ namespace Main {
     {
         ArtilleryPolicy::Removed(unit);
         LolCannon::Destroyed(unit);   // owner 2026-11-15: losses round a lolcannon site abandon it
+        Economy::MexTracker::UnitDestroyed(unit);   // owner 2026-12-07: lost mexes leave the upgrade list
     }
 
 	void AiUpdate()  // SlowUpdate, every 30 frames with initial offset of skirmishAIId

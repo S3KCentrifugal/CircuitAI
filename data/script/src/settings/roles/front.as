@@ -344,6 +344,10 @@ namespace Front {
             int EcoPadDriveFusionMinute = 12;      // a fusion on the pad while fewer than 2 fusions are built or started
             int EcoPadAfusMinEnergyIncome = 1000;  // owner 12-04: an AFUS needs 2 fusions' worth standing and at least this E/s income
             int EcoPadDriveAfus = 4;
+            // Owner 2026-12-07 (live Cells, AI 14: first T2 plant 21:49, its 4 T2 constructors held by 2 mex upgraders and
+            // 2 commander-group seats, fusion ordered 30:12 by the 5th): until the first fusion stands, 1 dedicated mex
+            // upgrader and no commander-group T2 seat, so the next T2 constructor reaches FrontEcoPad::FirstFusion
+            bool FusionBeforeT2Programs = true;
             int MexUpgradersAllied = 1;   // owner 12-04: at most this many dedicated T2 mex upgraders do allied mexes; the rest go to the eco pad
             float EcoPadDriveBankShare = 0.3f;     // ... when the bank holds this share of the reactor's metal cost
             float EcoPadDriveMetalIncome = 40.0f;  // ... or metal income reaches this
