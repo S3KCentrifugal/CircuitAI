@@ -174,6 +174,9 @@ CBuilderScript::CBuilderScript(CScriptManager* scr, CBuilderManager* mgr)
     r=engine->RegisterObjectMethod("CBuilderManager","int GetCommanderOperation() const",asMETHOD(CBuilderManager,GetCommanderOperation),asCALL_THISCALL); ASSERT(r>=0);
     r=engine->RegisterObjectMethod("CBuilderManager","string DescribeCommanderFront(int) const",asMETHOD(CBuilderManager,DescribeCommanderFront),asCALL_THISCALL); ASSERT(r>=0);
     r=engine->RegisterObjectMethod("CBuilderManager","int FrontCommanderId() const",asMETHOD(CBuilderManager,FrontCommanderId),asCALL_THISCALL);ASSERT(r>=0);
+    // owner 2026-12-07: trapped commander airlift (systems/team/trapped_commander.as)
+    r=engine->RegisterObjectMethod("CBuilderManager","int CommanderMoveFailSeconds(int) const",asMETHOD(CBuilderManager,CommanderMoveFailSeconds),asCALL_THISCALL);ASSERT(r>=0);
+    r=engine->RegisterObjectMethod("CBuilderManager","void CommanderLiftHold(int, int)",asMETHOD(CBuilderManager,CommanderLiftHold),asCALL_THISCALL);ASSERT(r>=0);
     // owner 2026-12-02: the commander group's air-only high-ground asks
     r=engine->RegisterObjectMethod("CBuilderManager","int CommanderAirAskCount() const",asMETHOD(CBuilderManager,CommanderAirAskCount),asCALL_THISCALL);ASSERT(r>=0);
     r=engine->RegisterObjectMethod("CBuilderManager","int CommanderAirAskKey(int) const",asMETHOD(CBuilderManager,CommanderAirAskKey),asCALL_THISCALL);ASSERT(r>=0);

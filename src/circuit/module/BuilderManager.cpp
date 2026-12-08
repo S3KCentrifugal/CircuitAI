@@ -3445,6 +3445,8 @@ void CBuilderManager::Log()
 } // namespace circuit
 
 int circuit::CBuilderManager::FrontCommanderId() const { return circuit->GetCommanderController()->FrontCommanderId(); }
+int circuit::CBuilderManager::CommanderMoveFailSeconds(int id) const { return circuit->GetCommanderController()->MoveFailSeconds(id); }
+void circuit::CBuilderManager::CommanderLiftHold(int id, int frames) { circuit->GetCommanderController()->LiftHold(id, frames); }
 // Owner 2026-12-02: commander group air-only high-ground asks, drained by script (AirBuildRequest)
 int circuit::CBuilderManager::CommanderAirAskCount() const { return circuit->GetCommanderController()->CommanderAirAskCount(); }
 int circuit::CBuilderManager::CommanderAirAskKey(int i) const { return circuit->GetCommanderController()->CommanderAirAskKey(i); }

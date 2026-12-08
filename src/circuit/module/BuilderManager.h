@@ -348,6 +348,9 @@ public:
     int GetCommanderOperation() const;
     std::string DescribeCommanderFront(int id) const;
     int FrontCommanderId() const;
+    // Owner 2026-12-07: trapped commander airlift (script TrappedCommander)
+    int CommanderMoveFailSeconds(int id) const;
+    void CommanderLiftHold(int id, int frames);
     // Owner 2026-12-02: the commander group's air-only high-ground asks (CCommanderController::airAsksNew)
     int CommanderAirAskCount() const;
     int CommanderAirAskKey(int i) const;

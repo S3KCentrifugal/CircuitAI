@@ -2033,6 +2033,8 @@ namespace Builder {
 		if (Team::Ferry::IsGift(u.id)) return Team::Ferry::GiftTask(u);
 		// owner 2026-12-06: a penned-in builder being airlifted keeps its hold until the drop
 		if (Team::TrappedLift::IsCargo(u.id)) return Team::TrappedLift::CargoTask(u);
+		// owner 2026-12-07: a trapped commander being airlifted keeps its hold until the drop
+		if (Team::TrappedCommander::IsCargo(u.id)) return Team::TrappedLift::CargoTask(u);
 		if (Team::Recovery::IsGift(u.id))
 			return aiBuilderMgr.Enqueue(TaskB::Wait(2 * SECOND));
 		// owner, 2026-12-05: an AIR's air constructor traded to this FRONT for a high-ground gun stays on that gun
@@ -2997,6 +2999,7 @@ namespace Builder {
 
 		Team::SeaAssist::OnUnitRemoved(unit);
 		Team::TrappedLift::BuilderRemoved(unit);
+		Team::TrappedCommander::CommanderRemoved(unit);   // owner 2026-12-07: a lifted commander lost
 		IdleReclaim::UnitRemoved(unit); // a lost unit marks a wreck site
 		LolCannon::UnitRemoved(unit);
 		LrpcBlock::UnitRemoved(unit);

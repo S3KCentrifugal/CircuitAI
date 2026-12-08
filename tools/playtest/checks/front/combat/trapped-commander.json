@@ -1,0 +1,18 @@
+{
+  "stop_minute": 12,
+  "expect": [
+    {"key":"cage", "pattern":"\[TrappedCommanderTest\] cage ", "scope":"any", "by_minute":3},
+    {"key":"trapped", "pattern":"\[TrappedCommander\] commander \S+ \d+ trapped at .* its moves failed for", "scope":"any", "by_minute":5},
+    {"key":"asked", "pattern":"\[TrappedCommander\] .*heavy transport requested from AIR team", "scope":"any", "by_minute":5},
+    {"key":"air_queued", "pattern":"\[Ferry\] AIR: queued commander rescue request from team 0", "scope":"any", "by_minute":5},
+    {"key":"received", "pattern":"\[TrappedCommander\] heavy transport \w+ \d+ received for commander", "scope":"any", "by_minute":10},
+    {"key":"lift", "pattern":"\[TrappedCommander\] commander \d+ trapped at .* lifts it to", "scope":"any", "by_minute":11},
+    {"key":"set_down", "pattern":"\[TrappedCommander\] commander \d+ set down at", "scope":"any", "by_minute":12},
+    {"key":"out", "pattern":"\[TrappedCommanderTest\] PASS commander out of the cage", "scope":"any", "by_minute":12}
+  ],
+  "forbid": [
+    {"key":"script", "pattern":": ERR\s+:|SCRIPT CRASH|Lib exception", "scope":"any"},
+    {"key":"fixture", "pattern":"\[TrappedCommanderTest\] ERROR", "scope":"any"},
+    {"key":"gave_up", "pattern":"\[TrappedCommander\] .* gave up after", "scope":"any"}
+  ]
+}

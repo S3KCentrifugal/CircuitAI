@@ -456,6 +456,38 @@ void CCommanderController::DamagedBy(CCircuitUnit* unit,CEnemyInfo* attacker) {
     const float reach=LaserRange(unit->GetCircuitDef())+cfg->doctrine.rangedMargin;
     if(OnMap(at) && at.SqDistance2D(unit->GetPos(frame))>SQUARE(reach)) d.rangedHit=frame;
 }
+// Owner 2026-12-07 (trapped commander airlift): one failure of the commander's
+// movement. O(1); called from the engine's move-failed event and the deploy
+// stall/detour exits, never per tick. `since` dates the failure's start (a
+// deploy stall began stallSeconds earlier).
+namespace {
+constexpr float TRAP_RADIUS=96.f;           // stayed within this of trapPos
+constexpr int TRAP_QUIET_SECONDS=15;        // no failure for this long: clock cleared
+void NoteMoveFailure(CommanderState& s,const springai::AIFloat3& pos,int frame,int since) {
+    if(s.trapSince<0 || s.trapPos.x<0 || pos.SqDistance2D(s.trapPos)>TRAP_RADIUS*TRAP_RADIUS) {
+        s.trapPos=pos; s.trapSince=std::min(frame,std::max(0,since)); s.trapEvents=0;
+    }
+    s.trapLast=frame; ++s.trapEvents;
+}
+}
+int CCommanderController::MoveFailSeconds(int id) const {
+    const State* s=states.Find(id);
+    if(!s || s->trapSince<0) return 0;
+    const int frame=ai->GetLastFrame();
+    if(frame-s->trapLast>TRAP_QUIET_SECONDS*FRAMES_PER_SEC) return 0;
+    return (frame-s->trapSince)/FRAMES_PER_SEC;
+}
+void CCommanderController::LiftHold(int id,int frames) {
+    State* s=states.Find(id); if(!s) return;
+    s->liftHoldUntil=frames>0?ai->GetLastFrame()+frames:-1;
+    if(frames<=0) { s->trapSince=-1; s->trapEvents=0; }   // released: a fresh clock
+}
+void CCommanderController::NoteMoveFailed(CCircuitUnit* unit) {
+    if(unit==nullptr) return;
+    State* s=states.Find(unit->GetId()); if(!s) return;
+    const int frame=ai->GetLastFrame();
+    NoteMoveFailure(*s,unit->GetPos(frame),frame,frame);
+}
 void CCommanderController::MoveFailed(int id) {
     State* s=states.Find(id); if(!s) return;
     s->route.clear(); ++s->failed;
@@ -949,7 +981,10 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
     // construction or stun holds the unit. Order nothing and leave its cloak,
     // fire and move states alone; the support sync re-asserts this
     // controller's cloak once it owns the unit again (KI-689 defect 2).
-    if(control::SuspensionOf(unit,frame)!=control::Suspension::NONE) {
+    // Owner 2026-12-07: the trapped-commander airlift holds the unit; order
+    // nothing (its ferry hold or the transport owns it) until the hold ends.
+    const bool lifted=frame<s.liftHoldUntil;
+    if(lifted || control::SuspensionOf(unit,frame)!=control::Suspension::NONE) {
         s.conceal.known=false;
         s.budget=0; s.fundingBudget=0; s.pending=-1; s.leaseUntil=0;
         EndT3(unit,s,frame,"ownership");
@@ -974,6 +1009,9 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
     }
     if(!task && frame<s.retry && cfg->t3.immediateShot<=0 && !HealthRetreat(unit)) return;
     const AIFloat3 pos=unit->GetPos(frame);
+    // Trapped clock: leaving the trap radius or a quiet spell clears it (O(1)).
+    if(s.trapSince>=0 && (pos.SqDistance2D(s.trapPos)>TRAP_RADIUS*TRAP_RADIUS
+        || frame-s.trapLast>TRAP_QUIET_SECONDS*FRAMES_PER_SEC)) { s.trapSince=-1; s.trapEvents=0; }
     if(pos.y>ai->GetMap()->GetElevationAt(pos.x,pos.z)+unit->GetCircuitDef()->GetRadius()*2.f) {
         // The C AI interface has no transporter query. Suspended ground units
         // are not legal firing origins; the optional adapter adds exact status.
@@ -1554,7 +1592,9 @@ bool CCommanderController::Deploy(CCircuitUnit* unit,State& s,int frame) {
                     // Yield to local work, then retry a fresh reachable front.
                     s.front.yield=frame+2*FRAMES_PER_SEC;
                     s.front.frame=-10000; s.route.clear();
-                    ai->LOG("[CommanderFront] unit=%i stalled yield frame=%i",unit->GetId(),frame);
+                    NoteMoveFailure(s,pos,frame,s.front.progressFrame);
+                    ai->LOG("[CommanderFront] unit=%i stalled yield frame=%i fail=%is",unit->GetId(),frame,
+                        s.trapSince>=0?(frame-s.trapSince)/FRAMES_PER_SEC:0);
                     task->Resume(unit);
                     if(dynamic_cast<CControlledTask*>(unit->GetTask()))
                         ai->LOG("[INVARIANT] INV-219 commander deploy failed to release after stalled movement unit=%i",unit->GetId());
@@ -1622,7 +1662,10 @@ bool CCommanderController::Deploy(CCircuitUnit* unit,State& s,int frame) {
                         ++s.detourFails;
                     }
                 } else {
-                    if(s.detourFails>=3) ai->LOG("[CommanderFront] unit=%i detour gave up after %i tries frame=%i",unit->GetId(),s.detourFails,frame);
+                    if(s.detourFails>=3) {
+                        NoteMoveFailure(s,pos,frame,frame);
+                        ai->LOG("[CommanderFront] unit=%i detour gave up after %i tries frame=%i",unit->GetId(),s.detourFails,frame);
+                    }
                     s.detourFails=0;
                     s.front.yield=frame+2*FRAMES_PER_SEC;
                     s.front.point={-1,0,-1}; s.front.frame=-10000; s.route.clear();
