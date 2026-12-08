@@ -758,7 +758,7 @@ namespace EdgeLanes {
             routeSent = Spam::routesVersion;
         }
         if (repeat !is null) {
-            CCircuitDef@ d = ai.GetCircuitDef(Spam::SpamUnitFor(lab.circuitDef));
+            CCircuitDef@ d = ai.GetCircuitDef(ProductFor(lab.circuitDef));
             if (d !is null && d.maxThisUnit < d.count + 50) d.maxThisUnit = d.count + 50;
         }
         ReleaseArrived(lab);
@@ -832,9 +832,72 @@ namespace EdgeLanes {
 
     // ---------------------------------------------------------------- the cluster
 
+    // Owner 2026-12-08 (Glacial Gap: some spawns' land units reach only part of the enemy team): when the
+    // side's scout hovercraft reaches more enemy starts from our start than the edge lab's land spam unit, the
+    // edge lab is a T1 hovercraft plant on repeat with the scout hovercraft, the same cluster, rallies, legs and
+    // release as the land lane (TechIslandHover's island plant, for FRONT's edge lanes). Decided once, when the
+    // enemy starts are known. hoverMode -1 undecided, 0 land, 1 hover. Cost: 2 x enemy starts movement-area
+    // searches (Spam::ReachableNear, <= 64 cached lookups each), once a game.
+    int hoverMode = -1;
+    CCircuitDef@ LandLabDef()
+    {
+        const string side = Global::AISettings::Side;
+        if (!Global::Spam::EdgeVehicleLab) return ai.GetCircuitDef(UnitHelpers::GetT1BotLabForSide(side));
+        if (side == "cortex") return ai.GetCircuitDef("corvp");
+        if (side == "legion") return ai.GetCircuitDef("legvp");
+        return ai.GetCircuitDef("armvp");
+    }
+    string HoverScout()
+    {
+        string n;
+        if (!Global::RoleSettings::Tech::IslandHoverScout.get(Global::AISettings::Side, n)) n = "";
+        return n;
+    }
+    bool IsHoverLab() { return hoverMode == 1; }
+    void DecideHover()
+    {
+        if (hoverMode >= 0) return;
+        if (!Global::Spam::EdgeHoverWhenCut) { hoverMode = 0; return; }
+        AIFloat3 s0, e0;
+        if (lane == 0 || !Ends(s0, e0)) return;
+        float ax, az, nx, nz;
+        Axis(s0, e0, ax, az, nx, nz);
+        // the enemy starts on this lane's side of the axis (the middle one counts for both lanes)
+        array<AIFloat3> all = Lanes::EnemyStarts(), theirs;
+        for (uint i = 0; i < all.length(); ++i)
+            if (((all[i].x - s0.x) * nx + (all[i].z - s0.z) * nz) * float(lane) >= -400.0f) theirs.insertLast(all[i]);
+        if (theirs.length() == 0) return;
+        CCircuitDef@ lab = LandLabDef();
+        CCircuitDef@ land = lab is null ? null : ai.GetCircuitDef(Spam::SpamUnitFor(lab));
+        CCircuitDef@ hover = ai.GetCircuitDef(HoverScout());
+        CCircuitDef@ plant = ai.GetCircuitDef(UnitHelpers::GetT1HoverPlantForSide(Global::AISettings::Side));
+        hoverMode = 0;
+        if (land is null || hover is null || plant is null) return;
+        const AIFloat3 home = Global::Map::StartPos;
+        int byLand = 0, byHover = 0;
+        for (uint i = 0; i < theirs.length(); ++i) {
+            if (Spam::ReachableNear(land, home, theirs[i]).x >= 0.0f) ++byLand;
+            if (Spam::ReachableNear(hover, home, theirs[i]).x >= 0.0f) ++byHover;
+        }
+        if (byHover > byLand) hoverMode = 1;
+        GenericHelpers::LogUtil("[EdgeLanes] lane lab: " + land.GetName() + " reaches " + byLand + " of " + theirs.length() + " enemy starts on the " + Name(lane) + " side by land, "
+            + hover.GetName() + " " + byHover + ": " + (hoverMode == 1 ? ("hovercraft lane (" + plant.GetName() + ")") : "land lane"), 1);
+    }
+    // The spam unit the edge lab makes: the hover scout from a hovercraft edge lab, else Spam::SpamUnitFor.
+    string ProductFor(const CCircuitDef@ lab)
+    {
+        if (lab !is null && hoverMode == 1 && UnitHelpers::IsT1HoverPlant(lab.GetName())) return HoverScout();
+        return Spam::SpamUnitFor(lab);
+    }
     CCircuitDef@ LabDef()
     {
         const string side = Global::AISettings::Side;
+        DecideHover();
+        if (hoverMode == 1) {
+            CCircuitDef@ plant = ai.GetCircuitDef(UnitHelpers::GetT1HoverPlantForSide(side));
+            if (plant !is null && plant.maxThisUnit <= plant.count) plant.maxThisUnit = plant.count + 1;
+            return plant;
+        }
         if (!Global::Spam::EdgeVehicleLab) return ai.GetCircuitDef(UnitHelpers::GetT1BotLabForSide(side));
         if (side == "cortex") return ai.GetCircuitDef("corvp");
         if (side == "legion") return ai.GetCircuitDef("legvp");
@@ -990,7 +1053,7 @@ namespace EdgeLanes {
         CCircuitDef@ lab = LabDef();
         CCircuitDef@ nano = Nano();
         if (lab is null || nano is null || !u.circuitDef.CanBuild(lab) || !u.circuitDef.CanBuild(nano)) return null;
-        CCircuitDef@ product = ai.GetCircuitDef(Spam::SpamUnitFor(lab));
+        CCircuitDef@ product = ai.GetCircuitDef(ProductFor(lab));
         if (product is null) return null;
         if (site.x < 0.0f && !PlanSite(u, lab, nano, product)) return null;
         // 1. the two turrets, directly behind the lab, before it
@@ -1101,7 +1164,7 @@ namespace EdgeLanes {
         if (labId < 0) Lab();
         if (!IsEdgeLab(factory) || factory.GetBuildProgress() < 1.0f) return null;
         if (repeat !is null && !repeat.IsDead()) return null;
-        const string unitName = Spam::SpamUnitFor(factory.circuitDef);
+        const string unitName = ProductFor(factory.circuitDef);
         CCircuitDef@ d = ai.GetCircuitDef(unitName);
         if (d is null) return null;
         if (d.maxThisUnit < d.count + 50) d.maxThisUnit = d.count + 50;

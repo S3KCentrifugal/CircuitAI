@@ -207,6 +207,7 @@ namespace Spam {
     string ProductOf(CCircuitUnit@ f)
     {
         if (f is null) return "";
+        if (EdgeLanes::IsEdgeLab(f)) return EdgeLanes::ProductFor(f.circuitDef);   // a hovercraft edge lab
         const string s = SpamUnitFor(f.circuitDef);
         if (s.length() > 0) return s;
         string h;

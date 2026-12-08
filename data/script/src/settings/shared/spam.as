@@ -146,6 +146,9 @@ namespace Spam {
         // retrace through mid-map round a bay or channel), is dropped; the next one is tried from
         // the same point. LegPrune false: only logs what it would drop.
         bool LegPrune = true;
+        // Owner 2026-12-08 (Glacial Gap): an edge lane whose land spam unit reaches fewer enemy starts
+        // from our start than the side's scout hovercraft is a hovercraft lane (EdgeLanes::DecideHover).
+        bool EdgeHoverWhenCut = true;
         float LegMaxCircuity = 2.0f;
         float LegSlack = 1000.0f;
         // owner, 2026-10-26 (host lag delays AI orders): every T3 gantry, any role, is
