@@ -1017,6 +1017,24 @@ void CBattleSquads::Decide(Squad& s, int frame)
     // Momentum and the order.
     const int half = int(t.momentumHalfLife * FRAMES_PER_SEC);
     trade::Decay(s.trades, frame, half);
+    // Owner 2026-12-08 (Swirly Rock, AI 8: the t3 rush's 5 Myrmidons lost their screen at 30:00, fell back on
+    // momentum and walked the backline for 14+ min with nothing in sight: both ledger sums halve together, so
+    // m stayed near -0.6 for ~6 half-lives). A momentum fall-back is over once the squad has stood within
+    // home_radius of base, with no hostile near, for withdraw_hold_seconds: the ledger is forgiven and the
+    // squad advances again as one group. O(1).
+    const bool homeHeal = s.order == Order::WITHDRAW && !s.homeward && hostile <= 0.f
+        && trade::FallsBack(trade::Momentum(s.trades, t.momentumPrior), t.momentumFallBack)
+        && centre.SqDistance2D(base) < t.homeRadius * t.homeRadius;
+    if (!homeHeal) {
+        s.homeSince = -1;
+    } else if (s.homeSince < 0) {
+        s.homeSince = frame;
+    } else if (frame - s.homeSince >= int(t.withdrawHoldSeconds * FRAMES_PER_SEC)) {
+        if (t.log > 0.f) ai->LOG("SQUAD: fall-back over squad=%i team=%i label=%s home %is, ledger killed=%.0f lost=%.0f forgiven frame=%i",
+            s.id, ai->GetTeamId(), s.label.c_str(), (frame - s.homeSince) / FRAMES_PER_SEC, s.trades.killed, s.trades.lost, frame);
+        s.trades.killed = 0.f; s.trades.lost = 0.f;
+        s.homeSince = -1;
+    }
     s.momentum = trade::Momentum(s.trades, t.momentumPrior);
     const float entryScale = trade::EntryScale(s.momentum, t.momentumPress, t.momentumCaution);
     const bool fallBack = trade::FallsBack(s.momentum, t.momentumFallBack);
@@ -1087,6 +1105,11 @@ void CBattleSquads::Decide(Squad& s, int frame)
         // Owner 2026-12-05: a bounded leg: the guns' row stands legDist back from where they stood.
         s.anchor = AIFloat3(s.legFrom.x + s.legDir.x * s.legDist, 0.f, s.legFrom.z + s.legDir.z * s.legDist);
         CTerrainManager::CorrectPosition(s.anchor);
+    } else if (s.order == Order::WITHDRAW && !s.homeward && Valid(s.anchor)
+            && centre.SqDistance2D(base) < t.homeRadius * t.homeRadius
+            && s.anchor.SqDistance2D(base) < t.homeRadius * t.homeRadius) {
+        // Owner 2026-12-08: home reached: the anchor stays put (live 12-08: re-aimed at base from a centre
+        // beside it, it swung 400-900 elmos round the base every decision and re-sent every member).
     } else if (s.order == Order::WITHDRAW) {
         // Facing stays toward the threat; the anchor walks back toward base.
         const ranged::Point home = squad_formation::Toward(c2, P(base), {-s.forward.x, -s.forward.z});

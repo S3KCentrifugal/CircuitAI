@@ -398,6 +398,7 @@ private:
         float momentum = 0.f, own = 0.f, hostile = 0.f;
         int created = 0;
         int withdrawStreak = 0;  // consecutive withdraw wishes (Settle)
+        int homeSince = -1;      // owner 2026-12-08: a momentum fall-back reached home_radius at this frame
         // Owner 2026-12-05: the current bounded withdrawal leg (withdraw_max): where the guns stood, the
         // way home and how far.
         springai::AIFloat3 legFrom = springai::AIFloat3(-1.f, 0.f, -1.f);
