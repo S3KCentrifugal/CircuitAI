@@ -22,6 +22,7 @@
 #include "task/static/EnemyReclaimPolicy.h"
 #include "task/static/PatrolTask.h"
 #include "unit/FactoryData.h"
+#include "unit/RangedPolicyParse.h"
 #include "CircuitAI.h"
 #include "util/GameAttribute.h"
 #include "util/Utils.h"
@@ -579,8 +580,10 @@ void CFactoryManager::ReadConfig()
 			}
 		}
 		if (cdef->IsAttrRanged()) {
-			// Invalid containers/types must disable this opt-in controller, not
-			// throw while parsing an otherwise usable profile.
+			// D-430: the legacy attribute path and the ranged controller's presets
+			// share one parser (unit/RangedPolicyParse.cpp). Invalid containers or
+			// types disable this opt-in controller, not throw while parsing an
+			// otherwise usable profile.
 			const Json::Value settings = behaviour["ranged"].isObject() ? behaviour["ranged"] : Json::Value(Json::objectValue);
 			RangedPolicy policy;
 			bool valid = behaviour["ranged"].isObject();
@@ -832,6 +835,7 @@ void CFactoryManager::ReadConfig()
 			else {
 				circuit->LOG("CONFIG %s: %s has invalid ranged policy; ranged disabled", cfgName.c_str(), defName.c_str());
 				cdef->DelAttribute(ATTR_TYPE(RANGED));
+				cdef->ClearRangedPolicy();
 			}
 		}
 
@@ -844,6 +848,12 @@ void CFactoryManager::ReadConfig()
 			|| (behaviour["fire_at_will_always"].isBool() && behaviour["fire_at_will_always"].asBool())) {
 			cdef->SetAlwaysOpenFire(true);
 			if (cdef->GetFireState() < CCircuitDef::FireType::OPEN) cdef->SetFireState(CCircuitDef::FireType::OPEN);
+		}
+		const Json::Value& surfaceFireOnly = behaviour["surface_fire_only"];
+		if (!surfaceFireOnly.isNull()) {
+			if (surfaceFireOnly.isBool()) cdef->SetSurfaceFireOnly(surfaceFireOnly.asBool());
+			else circuit->LOG("CONFIG %s: %s has invalid surface_fire_only",
+				cfgName.c_str(), defName.c_str());
 		}
 
 		const Json::Value& move = behaviour["move_state"];
@@ -1192,9 +1202,12 @@ void CFactoryManager::InitFactory()
 int CFactoryManager::UnitCreated(CCircuitUnit* unit, CCircuitUnit* builder)
 {
 	CCircuitDef* cdef = unit->GetCircuitDef();
+	const AIFloat3& pos = unit->GetPos(circuit->GetLastFrame());
+	const bool holdSurfaceFire = cdef->IsSurfaceFireOnly()
+		&& cdef->IsInWater(circuit->GetMap()->GetElevationAt(pos.x, pos.z), pos.y);
 	// FIXME: Why is it here and not in top level, before module call?
 	TRY_UNIT(circuit, unit,
-		unit->CmdSetFireState(cdef->GetFireState());
+		unit->CmdSetFireState(holdSurfaceFire ? CCircuitDef::FireType::HOLD : cdef->GetFireState());
 		unit->CmdSetMoveState(cdef->GetMoveState());
 	)
 

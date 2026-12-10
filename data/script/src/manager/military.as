@@ -77,9 +77,31 @@ namespace Military {
         if(Global::AISettings::Role==AiRole::FRONT && aiBattle.ArmyFrontLanesEnabled() && aiBattle.GetFrontLaneLength()>0.f) {
             CoverageLanes::Load();
             const float progress=aiBattle.GetFrontLaneProgress(pos);
-            return aiBattle.GetFrontLaneGoal(pos,aiBattle.LimitLaneAdvance(progress,progress+CoverageLanes::advance)-progress);
+            float goal=progress+CoverageLanes::advance;
+            // D-502: the army walks its lane ahead of the commander, never behind
+            // it: at least BattleGroupLeadDistance past the commander's progress.
+            // The lane's own advance limit (enemy defences) still bounds the goal.
+            CCircuitUnit@ commander=Builder::GetCommander();
+            if(commander !is null && Global::Military::BattleGroupLeadDistance>0.f) {
+                const float lead=aiBattle.GetFrontLaneProgress(commander.GetPos(ai.frame))+Global::Military::BattleGroupLeadDistance;
+                if(lead>goal) goal=lead;
+            }
+            // D-505: a battle group pushes the front: its goal is not capped where
+            // the enemy's defences start. What it meets (a static, a wave) is the
+            // cohort's own fight assessment's to take or stand off from.
+            if(!Global::Military::BattleGroupPushPastLimit) goal=aiBattle.LimitLaneAdvance(progress,goal);
+            return aiBattle.GetFrontLaneGoal(pos,goal-progress);
         }
-        const int lane = Lanes::BestLane(Lanes::BOT);
+        const bool tactical=Global::AISettings::Role==AiRole::TACTICAL;
+        const AIFloat3 tacticalTarget=tactical
+            ? Lanes::EnemyStartForRole(AiRole::TACTICAL)
+            : AIFloat3(-1.0f,0.0f,-1.0f);
+        const int lane=tactical
+            ? Lanes::BestLaneTo(
+                UnitHelpers::IsTacticalAmphibiousUnit(u.circuitDef.GetName())
+                    ? Lanes::AMPH : Lanes::HOVER,
+                tacticalTarget)
+            : Lanes::BestLane(Lanes::BOT);
         if (lane >= 0) {
             float nearest = 1e30f;
             int step = 0;
@@ -341,11 +363,16 @@ namespace Military {
 	float g_cachedEnemyAirCostPerPlayer     = 0.f;
 	float g_cachedEnemyWaterCostPerPlayer   = 0.f;
 	int   g_cachedEnemyPlayerCount          = 1;
+	int   g_enemyThreatCacheFrame            = -100000;
+	int   g_enemyCostCacheFrame              = -100000;
+	const int EnemyCacheFrames = 10 * SECOND;
 
 	// Update the cached enemy threat information for roles and layers.
 	// Intended to be called every ~10 seconds from Main::AiUpdate to amortize expensive queries.
 	void UpdateEnemyThreatCache()
 	{
+		if (ai.frame - g_enemyThreatCacheFrame < EnemyCacheFrames) return;
+		g_enemyThreatCacheFrame = ai.frame;
 		g_cachedRoleThreats.deleteAll();
 
 		float mobileThreat = aiEnemyMgr.mobileThreat;
@@ -457,6 +484,8 @@ namespace Military {
 	// Intended to be called every ~10 seconds from Main::AiUpdate to amortize expensive queries.
 	void UpdateEnemyCostCache()
 	{
+		if (ai.frame - g_enemyCostCacheFrame < EnemyCacheFrames) return;
+		g_enemyCostCacheFrame = ai.frame;
 		g_cachedRoleCosts.deleteAll();
 		GenericHelpers::LogUtil("[Military] UpdateEnemyCostCache: start (frame=" + ai.frame + ")", 3);
 

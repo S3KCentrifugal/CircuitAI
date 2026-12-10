@@ -44,10 +44,12 @@ tests+=(job_queue_test double_buffer_test)
 tests+=(owned_definition_index_test)
 tests+=(clearing_corridor_test)
 tests+=(air_pad_test)
+tests+=(ranged_policy_test support_station_test group_cohesion_test disengage_test action_why_test air_defence_test rush_response_test rush_hold_test repair_crew_test squad_recovery_test)  # SEA remediation and smrt-test-sea battle groups (#49, #66)
 extra_sources() {
 	case "$1" in
 		lane_solver_test|terrain_route_test) echo "src/circuit/terrain/LaneSolver.cpp" ;;
 		control_core_test) echo "src/lib/json/jsoncpp.cpp" ;;
+		ranged_policy_test) echo "src/circuit/unit/RangedPolicyParse.cpp src/lib/json/jsoncpp.cpp" ;;
 		field_corridor_helpers_test) echo "src/circuit/terrain/field/FieldCorridors.cpp src/circuit/terrain/field/FieldLandmarks.cpp src/circuit/terrain/field/FieldSettings.cpp src/lib/json/jsoncpp.cpp" ;;
 		field_analysis_test) echo "src/circuit/terrain/field/FieldAnalysis.cpp src/circuit/terrain/field/FieldCorridors.cpp src/circuit/terrain/field/FieldEncode.cpp src/circuit/terrain/field/FieldLandmarks.cpp src/circuit/terrain/field/FieldSettings.cpp src/lib/json/jsoncpp.cpp" ;;
 	esac
@@ -73,6 +75,7 @@ as_suites=(
 	"data/script/src/helpers/math/team_share_math.as tests/team_share_math_tests.as"
 	"data/script/src/systems/team/commander_energy.as tests/commander_energy_tests.as --strings"
 	"data/script/src/helpers/math/sea_math.as tests/sea_math_tests.as"
+	"data/script/src/helpers/math/tactical_math.as tests/tactical_math_tests.as"
 	"data/script/src/systems/team/sea_tech.as tests/sea_tech_tests.as --strings"
 	"data/script/src/helpers/math/recovery_math.as tests/recovery_math_tests.as"
 	"data/script/src/helpers/math/sea_coast_math.as tests/sea_coast_math_tests.as"

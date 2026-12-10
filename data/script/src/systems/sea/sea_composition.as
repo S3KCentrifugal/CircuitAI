@@ -61,9 +61,20 @@ namespace SeaComposition {
             return null;
         }
         CCircuitDef@ selected=null; float best=-1e30f; int frigates=0, cruisers=0;
+        int surfaceShips=0;
+        for (uint i=1;i<names.length();++i) {
+            CCircuitDef@ surface=ai.GetCircuitDef(names[i]);
+            if (surface !is null)
+                surfaceShips+=DictIntOr(localCounts,""+surface.id)
+                    +aiFactoryMgr.GetPendingRecruitCount(surface);
+        }
+        const bool allowBaselineSub=SeaMath::PreT2SubmarineBaseline(advanced,
+            SeaFactories::T2Finished(side),surfaceShips,
+            Global::RoleSettings::Sea::PreT2SurfaceShipsBeforeSubmarine);
         for (uint i=0;i<names.length() && i<ratios.length();++i) {
             CCircuitDef@ definition=ai.GetCircuitDef(names[i]);
             if (definition is null) continue;
+            if (i==0 && !allowBaselineSub) continue;
             const int count=DictIntOr(localCounts,""+definition.id)+aiFactoryMgr.GetPendingRecruitCount(definition);
             // D-301: AA scales with every combat hull, not the screen slot alone.
             frigates+=count;
@@ -99,6 +110,44 @@ namespace SeaComposition {
                 GenericHelpers::LogUtil("[SEA][Capital] battleship "+battleship.GetName()+" cruisers="+cruisers,1);
                 return battleship;
             }
+            array<string> capitalNames;
+            if (side=="armada") capitalNames.insertLast("armepoch");
+            else if (side=="cortex") capitalNames.insertLast("corblackhy");
+            else {
+                capitalNames.insertLast("leganavyflagship");
+                capitalNames.insertLast("leganavyartyship");
+            }
+            CCircuitDef@ flagship=null;
+            const int battleships=battleship is null ? 0
+                : DictIntOr(localCounts,""+battleship.id)+aiFactoryMgr.GetPendingRecruitCount(battleship);
+            int flagships=0, smallestCapital=1000000;
+            for (uint capital=0;capital<capitalNames.length();++capital) {
+                CCircuitDef@ candidate=ai.GetCircuitDef(capitalNames[capital]);
+                if (candidate is null || !candidate.IsAvailable(ai.frame)
+                    || !yard.circuitDef.CanBuild(candidate)) continue;
+                const int count=DictIntOr(localCounts,""+candidate.id)
+                    +aiFactoryMgr.GetPendingRecruitCount(candidate);
+                flagships+=count;
+                if (count<smallestCapital) { smallestCapital=count; @flagship=candidate; }
+            }
+            const bool subSafe=EnemySubMetal()<Global::RoleSettings::Sea::SiegeMaxEnemySubMetal;
+            CCircuitDef@ cruiserDefinition=ai.GetCircuitDef(
+                side=="armada" ? "armcrus" : side=="cortex" ? "corcrus" : "leganavycruiser");
+            const int completedCruisers=cruiserDefinition is null ? 0
+                : AiMax(0,cruiserDefinition.count-aiBuilderMgr.GetUnfinishedCount(cruiserDefinition));
+            const int completedBattleships=AiMax(0,
+                battleship is null ? 0
+                    : battleship.count-aiBuilderMgr.GetUnfinishedCount(battleship));
+            if (flagship !is null && flagship.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(flagship)
+                && SeaMath::FlagshipReady(SeaCombat::fleet,completedCruisers,completedBattleships,flagships,
+                    Global::RoleSettings::Sea::MaxFlagships,
+                    Global::RoleSettings::Sea::FlagshipRequiredCruisers,
+                    Global::RoleSettings::Sea::FlagshipRequiredBattleships,
+                    Global::RoleSettings::Sea::FlagshipFleetMetal,SeaEconomy::HoldingWater(),subSafe)) {
+                GenericHelpers::LogUtil("[SEA][Capital] flagship "+flagship.GetName()+" fleet="+SeaCombat::fleet
+                    +" cruisers="+completedCruisers+" battleships="+completedBattleships,1);
+                return flagship;
+            }
             CCircuitDef@ siege=ai.GetCircuitDef(side=="armada" ? "armmship" : side=="cortex" ? "cormship" : "leganavymissileship");
             const int siegeWanted=SeaCombat::fleet<Global::RoleSettings::Sea::SiegeFleetMetal || !SeaEconomy::HoldingWater()
                 || EnemySubMetal()>=Global::RoleSettings::Sea::SiegeMaxEnemySubMetal ? 0
@@ -116,6 +165,25 @@ namespace SeaComposition {
         if (advanced) {
             CCircuitDef@ frigate=ai.GetCircuitDef(side=="armada" ? "armpship" : side=="cortex" ? "corpship" : "legnavyfrigate");
             if (frigate !is null) frigates+=DictIntOr(localCounts,""+frigate.id)+aiFactoryMgr.GetPendingRecruitCount(frigate);
+        }
+        if (advanced && antiAir !is null) {
+            CCircuitDef@ frigate=ai.GetCircuitDef(side=="armada" ? "armpship"
+                : side=="cortex" ? "corpship" : "legnavyfrigate");
+            CCircuitDef@ t1Destroyer=ai.GetCircuitDef(UnitHelpers::GetNavalDestroyerNameForSide(side));
+            CCircuitDef@ t2Destroyer=ai.GetCircuitDef(UnitHelpers::GetNavalT2DestroyerNameForSide(side));
+            const int screens=frigate is null ? 0
+                : frigate.count+aiFactoryMgr.GetPendingRecruitCount(frigate);
+            const int destroyers=(t1Destroyer is null ? 0
+                : t1Destroyer.count+aiFactoryMgr.GetPendingRecruitCount(t1Destroyer))
+                +(t2Destroyer is null ? 0
+                    : t2Destroyer.count+aiFactoryMgr.GetPendingRecruitCount(t2Destroyer));
+            const int aaTarget=SeaMath::AAProductionTarget(
+                Global::RoleSettings::Sea::RR04MinimumAA,screens,destroyers,perShip,
+                Global::RoleSettings::Sea::RR04MaximumAA);
+            if (antiAir.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(antiAir)
+                && SeaCombat::AACommissioned()+aiFactoryMgr.GetPendingRecruitCount(antiAir)<aaTarget)
+                return antiAir;
+            return selected;
         }
         if (antiAir !is null && antiAir.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(antiAir) && !SeaCombat::SmallBoatFull(antiAir)
             && DictIntOr(localCounts,""+antiAir.id)+aiFactoryMgr.GetPendingRecruitCount(antiAir)<(frigates+perShip-1)/perShip)
