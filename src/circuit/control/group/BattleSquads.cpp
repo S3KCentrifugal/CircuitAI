@@ -123,6 +123,7 @@ const Lever LEVERS[] = {
     {"intercept_dodge_seconds", &BattleSquadTemplate::interceptDodgeSeconds, .5f, 30.f},
     {"intercept_attack_cycle", &BattleSquadTemplate::interceptAttackCycle, 0.f, 60.f},
     {"intercept_attack_seconds", &BattleSquadTemplate::interceptAttackSeconds, .5f, 30.f},
+    {"sea_depth", &BattleSquadTemplate::seaDepth, 0.f, 500.f},  // owner 2026-12-09 sea rule
     // owner 2026-12-06 lane reserve (ReserveSquads.cpp)
     {"listed_artillery_only", &BattleSquadTemplate::listedArtilleryOnly, 0.f, 1.f},
     {"reserve_alert", &BattleSquadTemplate::reserveAlert, 100.f, 4000.f},
@@ -588,6 +589,64 @@ float CBattleSquads::TrueReach(CCircuitDef* def, const AIFloat3& from, const AIF
     return military->GetRangedWorld()->Range(*w, from, to);
 }
 
+// Owner 2026-12-09 sea rule (Glacial Gap: FRONT battlegroups ordered into the sea band and toward the far shore
+// they could not reach stood in the water for 10 minutes). Hulls that float, hover, dive or fly keep the sea.
+bool CBattleSquads::SeaCapable(const CCircuitDef* def)
+{
+    return def == nullptr || def->IsAbleToFly() || def->IsFloater() || def->IsSurfer() || def->IsAbleToDive()
+        || def->IsAmphibious() || def->IsSubmarine();
+}
+
+bool CBattleSquads::InSea(const AIFloat3& p, float depth) const
+{
+    return depth > 0.f && ai->GetTerrainManager()->GetAreaData()->GetElevationAt(p.x, p.z) < -depth;
+}
+
+// The deepest sea_depth any template asks for, for checks with no template (Pressure, CommanderState). O(T).
+float CBattleSquads::SeaDepthAny() const
+{
+    float depth = 0.f;
+    for (const auto& t : templates) depth = std::max(depth, t.seaDepth);
+    return depth;
+}
+
+// Most armed hulls are land-only (ties count as land). O(M).
+bool CBattleSquads::LandBound(const Squad& s) const
+{
+    int land = 0, sea = 0;
+    for (const auto& m : s.members) {
+        if (m.rank == Rank::UTILITY) continue;
+        CCircuitUnit* u = ai->GetTeamUnit(m.id);
+        if (u == nullptr) continue;
+        if (SeaCapable(u->GetCircuitDef())) ++sea; else ++land;
+    }
+    return land > 0 && land >= sea;
+}
+
+// A land-only hull's slot in the sea moves to the first dry ground its own area reaches, walking from the slot
+// toward the hull, then toward base; false: none (keep the last order). O(1) when dry, else up to 128 lookups.
+bool CBattleSquads::DryPoint(CCircuitUnit* unit, AIFloat3& point, float depth)
+{
+    if (depth <= 0.f || unit == nullptr || SeaCapable(unit->GetCircuitDef()) || !InSea(point, depth)) return true;
+    auto terrain = ai->GetTerrainManager();
+    const AIFloat3 here = unit->GetPos(ai->GetLastFrame());
+    const AIFloat3 base = ai->GetSetupManager()->GetBasePos();
+    for (const AIFloat3& toward : {here, base}) {
+        const float dist = std::sqrt(point.SqDistance2D(toward));
+        const int steps = std::clamp(int(dist / 64.f) + 1, 1, 64);
+        for (int k = 1; k <= steps; ++k) {
+            const float f = float(k) / float(steps);
+            AIFloat3 q(point.x + (toward.x - point.x) * f, 0.f, point.z + (toward.z - point.z) * f);
+            CTerrainManager::CorrectPosition(q);
+            if (InSea(q, depth) || !terrain->CanMoveToPos(unit->GetArea(), q)) continue;
+            q.y = terrain->GetAreaData()->GetElevationAt(q.x, q.z);
+            point = q;
+            return true;
+        }
+    }
+    return false;
+}
+
 // The height-aware distance from `target` at which `unit`'s longest ground
 // weapon still reaches, standing along `dir` (target -> squad). O(weapons x 3).
 float CBattleSquads::StandoffFor(CCircuitUnit* unit, const AIFloat3& target, ranged::Point dir, float fraction)
@@ -787,9 +846,12 @@ void CBattleSquads::Decide(Squad& s, int frame)
     // reach them. While it is at least overwhelm_ratio x our value the squad does not seek (no seek,
     // ghost or remembered aim; contacts within engage_radius still apply).
     float pressure = 0.f;
+    // Owner 2026-12-09 sea rule: a land-bound squad neither targets nor counts contacts standing in the sea.
+    const bool landBound = t.seaDepth > 0.f && LandBound(s);
     for (int i : nearby) {
         const auto& c = contacts[i];
         if (c.def == nullptr || c.def->IsAbleToFly() || c.pos.y < -20.f) continue;
+        if (landBound && InSea(c.pos, t.seaDepth)) continue;
         const float d = c.pos.SqDistance2D(centre);
         // Owner 2026-12-05: with static_reach_margin, a structure counts only while it reaches the guns.
         // Owner 2026-12-06 (true_reach, "do not count an enemy unit as a threat unless their guns are within that
@@ -855,6 +917,7 @@ void CBattleSquads::Decide(Squad& s, int frame)
             const auto& c = contacts[i];
             // Map-wide specials (Juno, reach 32000) are not porc to walk into.
             if (c.def == nullptr || c.mobile || c.ghost || !c.armed || c.def->IsAbleToFly() || c.groundRange > MAX_ASSAULT_REACH) continue;
+            if (landBound && InSea(c.pos, t.seaDepth)) continue;   // owner 2026-12-09 sea rule
             // owner 2026-12-06 true_reach: it outranges us when its reach beats range_fraction of our true reach to it
             const float ours = (t.trueReach > 0.f && gunDef != nullptr) ? TrueReach(gunDef, gunCentre, c.pos) : guns;
             if (c.groundRange < ours * t.rangeFraction) continue;
@@ -915,6 +978,7 @@ void CBattleSquads::Decide(Squad& s, int frame)
                 return a.until >= 0 ? frame > a.until : frame - a.since > window + ignore; }), s.ghostAims.end());
             for (const auto& g : world->Ghosts()) {
                 if (g.def == nullptr || !g.armed || g.mobile || g.def->IsAbleToFly()) continue;
+                if (landBound && InSea(g.pos, t.seaDepth)) continue;   // owner 2026-12-09 sea rule
                 const float d = g.pos.SqDistance2D(gunCentre);
                 if (d > t.seekRadius * t.seekRadius || (seekArmed >= 0 && d >= seekArmedD) || (ghost != nullptr && d >= ghostD)) continue;
                 auto a = std::find_if(s.ghostAims.begin(), s.ghostAims.end(), [&](const Squad::GhostAim& x) { return x.id == g.id; });
@@ -1300,6 +1364,7 @@ void CBattleSquads::Place(Squad& s, const BattleSquadTemplate& t, const AIFloat3
                 if (terrain->CanMoveToPos(items[i].unit->GetArea(), led)) { point = led; memberLead = lead; }
             }
             CTerrainManager::CorrectPosition(point);
+            if (!DryPoint(items[i].unit, point, t.seaDepth)) continue;   // owner 2026-12-09 sea rule
             point.y = area->GetElevationAt(point.x, point.z);
             if (!MaySend(s, t, m, items[i].unit, point, forwardStep, frame)) continue;
             if (route->SetUnitRoute(items[i].unit, {point}, rank == Rank::SCREEN ? 32.f : 48.f)) {
@@ -1465,9 +1530,11 @@ void CBattleSquads::DecideEscort(Squad& s, const BattleSquadTemplate& t, const A
     const auto& contacts = world->Contacts();
     int facing = -1, raider = -1; float facingD = 0.f, raiderD = 0.f;
     const float threat2 = t.threatRadius * t.threatRadius, escort2 = t.escortRadius * t.escortRadius;
+    const bool landBound = t.seaDepth > 0.f && LandBound(s);   // owner 2026-12-09 sea rule
     for (int i : nearby) {
         const auto& c = contacts[i];
         if (c.def == nullptr || !c.armed || c.def->IsAbleToFly() || c.pos.y < -20.f) continue;
+        if (landBound && InSea(c.pos, t.seaDepth)) continue;
         const float d = c.pos.SqDistance2D(guns);
         if (d <= threat2 && (facing < 0 || d < facingD)) { facing = i; facingD = d; }
         if (c.mobile && !c.ghost && d <= escort2 && (raider < 0 || d < raiderD)) { raider = i; raiderD = d; }

@@ -223,6 +223,14 @@ struct BattleSquadTemplate {
     // then its MOVE slot is re-sent. 0: off.
     float interceptDodge = 0.f, interceptDodgeSeconds = 3.f;
     float interceptAttackCycle = 0.f, interceptAttackSeconds = 2.5f;
+    // Owner 2026-12-09 (Glacial Gap: FRONT battlegroups stood in the sea band for 10 minutes, ~230 hulls died in
+    // the water): sea_depth > 0 makes ground deeper than this (elmos below sea level) "the sea" for land-only hulls.
+    // Land-bound groups (most armed hulls neither amphibious, hover nor ship) ignore contacts standing in the sea
+    // (targets, threat counts, Brush Guard openings) and never get a slot there: a slot in the sea walks back
+    // toward the hull, then toward base, to the first dry reachable ground, else the hull keeps its last order.
+    // Any group's Commander Intercept treats a commander in the sea like an underwater one. A defensive site no
+    // land member can reach becomes a hold where the group stands. 0: off.
+    float seaDepth = 10.f;
     // Owner 2026-12-06 lane reserve (control/group/ReserveSquads.cpp; script systems/combat/lane_reserve.as):
     //   listed_artillery_only 1: only the template's "artillery" list is the artillery rank (the role-arty fallback
     //                      puts other guns in the screen), so only those guns go to the back on a snipe.
@@ -322,6 +330,11 @@ public:
     springai::AIFloat3 Position(int squad) const;
     int RepairTarget(int squad) const;
     bool HeavyPorc(const springai::AIFloat3& point, float margin);
+    // Owner 2026-12-09 sea rule (sea_depth). O(1) except DryPoint, O(128) elevation lookups when the point is wet.
+    static bool SeaCapable(const CCircuitDef* def);
+    bool InSea(const springai::AIFloat3& point, float depth) const;
+    float SeaDepthAny() const;
+    bool DryPoint(CCircuitUnit* unit, springai::AIFloat3& point, float depth);
     // Owner 2026-12-06 lane reserve (ReserveSquads.cpp): the squad parks at `post` (behind the furthest front porc,
     // inside our jammer), guards the `porc` positions (furthest first) and the post, pushes armed mobiles that come
     // within reserve_alert of them back from 98% of each member's true reach, then returns; with no such threat its
@@ -437,6 +450,7 @@ private:
 
     int TemplateIndex(const std::string& name) const;
     Rank RankOf(const BattleSquadTemplate& t, const CCircuitDef* def) const;
+    bool LandBound(const Squad& s) const;  // owner 2026-12-09 sea rule, O(M)
     CRouteTask* EnsureRoute(Squad& s);
     void Decide(Squad& s, int frame);
     void DecideEscort(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& centre, int frame);

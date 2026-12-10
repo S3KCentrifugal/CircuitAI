@@ -91,7 +91,11 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
     // Owner 2026-12-08: ships and hovers out on the water never open or anchor a land Brush Guard (its
     // tanks cannot reach them). One lane-grid cell lookup per examined contact.
     auto* battle=ai->GetBattle();
+    // Owner 2026-12-09 sea rule: a contact standing deeper than sea_depth is in the sea, not on land, even where
+    // a bot could wade there (Glacial Gap: wading commanders and shore ships pulled Brush Guards into the water).
+    const float seaDepth=SeaDepthAny();
     auto onLand=[&](const AIFloat3& p) {
+        if(InSea(p,seaDepth)) return false;
         return battle==nullptr || battle->IsPassable(p,CBattleAnalysis::L_BOT) || battle->IsPassable(p,CBattleAnalysis::L_LAND);
     };
     std::ostringstream result;
@@ -99,7 +103,7 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
     for(const auto& c:contacts) {
         const auto* commander=c.def ? c.def : c.seenDef;
         if(c.ghost || !c.mobile || !commander || !commander->IsEnemyRoleAny(CCircuitDef::COMM) || Underwater(c)
-            || defensive::Progress(P(c.pos),P(home),P(enemy))>boundary) continue;
+            || InSea(c.pos,seaDepth) || defensive::Progress(P(c.pos),P(home),P(enemy))>boundary) continue;
         world->Nearby(c.pos,radius,nearby);
         int escorts=0,kills=0; float metal=0.f;
         // Probe only this commander and its local escorts, rather than
@@ -237,7 +241,7 @@ int CBattleSquads::CommanderState(int id,const AIFloat3& home,const AIFloat3& en
     const auto& contacts=world->Contacts();
     for(const auto& c:contacts) if(c.id==id) {
         if(defensive::Progress(P(c.pos),P(home),P(enemy))>boundary) return -1;
-        if(Underwater(c)) return 3;   // not interceptable: the script ends the intercept (InterceptUnderwaterSeconds)
+        if(Underwater(c) || InSea(c.pos,SeaDepthAny())) return 3;   // owner 2026-12-09: in the sea counts as underwater   // not interceptable: the script ends the intercept (InterceptUnderwaterSeconds)
         world->Nearby(c.pos,radius,nearby);
         for(int i:nearby) {
             const auto& e=contacts[i];
@@ -276,10 +280,40 @@ bool CBattleSquads::Defense(int id,int mode,int target,const AIFloat3& site) {
         ai->LOG("DEFENSE: converted squad=%i to frontline assault members=%u goal=%.0f,%.0f frame=%i",
             s.id,unsigned(s.members.size()),site.x,site.z,frame);
     }
+    const AIFloat3 previousGoal=s.goal;
     s.defense=mode; s.focus=mode==1 ? target : -1; s.guarding=mode==3 ? target : -1; s.goal=site;
     // Team messages intentionally carry only X/Z. A ground target at Y=0
     // falsely grants downhill range when the actual ground is raised.
     s.goal.y=ai->GetTerrainManager()->GetAreaData()->GetElevationAt(site.x,site.z);
+    // Owner 2026-12-09 sea rule (Glacial Gap: a north-shore Brush Guard sent to a site on the south landmass
+    // was projected onto the nearest shore and stood in the sea band for 10 minutes): for a land-bound group a
+    // Brush Guard / guard / assault site no land hull's own area reaches becomes a hold where the group stands,
+    // and a reachable site in the sea moves to the nearest dry ground toward the group. O(M) + DryPoint.
+    if(mode>1 && templates[s.tmpl].seaDepth>0.f && LandBound(s)) {
+        const float depth=templates[s.tmpl].seaDepth;
+        auto terrain=ai->GetTerrainManager();
+        CCircuitUnit* probe=nullptr; bool reaches=false;
+        for(const auto& m:s.members) {
+            if(m.rank==Rank::UTILITY) continue;
+            auto u=ai->GetTeamUnit(m.id); if(!u || SeaCapable(u->GetCircuitDef()) || u->GetArea()==nullptr) continue;
+            if(!probe) probe=u;
+            auto at=s.goal; CTerrainManager::CorrectPosition(at);
+            if(terrain->CanMoveToPos(u->GetArea(),at)) { probe=u; reaches=true; break; }
+        }
+        if(probe && !reaches) {
+            auto here=s.anchor.x>=0.f ? s.anchor : s.rally;
+            if(previousGoal.SqDistance2D(here)>SQUARE(200.f))   // once per new hold, not every heartbeat
+                ai->LOG("DEFENSE: unreachable site squad=%i mode=%i site=%.0f,%.0f hold=%.0f,%.0f frame=%i",
+                    id,mode,site.x,site.z,here.x,here.z,ai->GetLastFrame());
+            s.goal=here;
+        }
+        if(probe && InSea(s.goal,depth)) {
+            auto dry=s.goal;
+            if(DryPoint(probe,dry,depth)) s.goal=dry;
+        }
+        if(mode==2 && target==-2) s.rally=s.goal;
+        s.goal.y=terrain->GetAreaData()->GetElevationAt(s.goal.x,s.goal.z);
+    }
     // Policy sends this once, after peeling to safety, to actually relocate
     // the formation to an alternate lane rather than only changing its target.
     if(mode==2 && target==-2) { s.rally=s.goal; s.phase=Phase::REPAIR; s.phaseFrame=ai->GetLastFrame(); }
@@ -408,6 +442,7 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
     int armed=0,fired=0,screenFired=0; float health=1.f,speed=1e6f;
     std::vector<std::pair<AIFloat3,float>> armedHealth;
     std::vector<float> armedReach;
+    const bool landBound=t.seaDepth>0.f && LandBound(s);   // owner 2026-12-09 sea rule
     for(auto& m:s.members) {
         auto u=ai->GetTeamUnit(m.id); if(!u || u->GetTask()!=s.route) continue;
         if((s.defense==4 || brushPass) && m.enteredPass==s.passFrame) { cohortCentre+=u->GetPos(frame); ++cohortMembers; }
@@ -517,6 +552,7 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
         const auto& c=contacts[i];
         if(c.pos.SqDistance2D(search)>SQUARE(t.engageRadius)) continue;
         if(s.defense==1 && c.id==s.focus) { target=&c; break; }
+        if(landBound && InSea(c.pos,t.seaDepth)) continue;   // owner 2026-12-09: sea threats fall to other groups
         const auto* known=c.def ? c.def : c.seenDef;
         if(!known && !c.airDot) defendersKnown=false;
         if(known && known->IsMobile() && known->IsAttacker() && !known->IsAbleToFly()) hostile+=known->GetCostM();
@@ -562,6 +598,7 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
             const bool local=c.pos.SqDistance2D(search)<=SQUARE(t.engageRadius);
             if(!local && c.pos.SqDistance2D(centre)>SQUARE(t.seekRadius)) return;
             if(!c.def || c.def->IsAbleToFly() || c.pos.y<-20.f) return;
+            if(landBound && InSea(c.pos,t.seaDepth)) return;   // owner 2026-12-09 sea rule
             if(s.defense!=4 && !c.armed && c.mobile) return;
             if(!hittable(c.pos)) return;
             if(porcRule) {
@@ -590,7 +627,7 @@ void CBattleSquads::DecideDefense(Squad& s,const BattleSquadTemplate& t,const AI
         if(target) s.goal=target->pos;
         // An underwater commander: hold the shore patrol (state 6) with no ATTACK or priority target, instead
         // of every land hull standing at the water's edge firing at what it can never hit.
-        s.focusUnderwater=target && Underwater(*target);
+        s.focusUnderwater=target && (Underwater(*target) || InSea(target->pos,t.seaDepth));   // owner 2026-12-09 sea rule
         if(s.focusUnderwater) {
             target=nullptr;
             if(s.unreachableSince<0) {
@@ -1275,6 +1312,8 @@ void CBattleSquads::PlaceDefense(Squad& s,const BattleSquadTemplate& t,int frame
             CTerrainManager::CorrectPosition(point);
             movable=terrain->CanMoveToPos(u->GetArea(),point);
         }
+        // Owner 2026-12-09 sea rule: a land-only hull's slot in the sea moves to dry ground, else no new order.
+        if(movable && !DryPoint(u,point,t.seaDepth)) continue;
         point.y=terrain->GetAreaData()->GetElevationAt(point.x,point.z);
         if(!movable) continue;
         const auto projectContinuation=[&](AIFloat3& destination) {
@@ -1287,6 +1326,7 @@ void CBattleSquads::PlaceDefense(Squad& s,const BattleSquadTemplate& t,int frame
                 // A terrain detour must not introduce a new heavy-porc dive.
                 if(!(s.defense==3 && target) && HeavyPorc(destination,t.heavyMargin)) return false;
             }
+            if(!SeaCapable(u->GetCircuitDef()) && InSea(destination,t.seaDepth)) return false;   // owner 2026-12-09
             destination.y=terrain->GetAreaData()->GetElevationAt(destination.x,destination.z);
             return true;
         };

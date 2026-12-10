@@ -17,6 +17,10 @@
 // out of a fight within merge_radius merge up to size_max. Unlisted types rank by role
 // (artillery back, support/AA middle, the rest in front). No template: no battle squad.
 // Owner 2026-11-30: the T2 squads are battle squads too (t2_artillery, t2_heavy).
+// Owner 2026-12-09 sea rule (Glacial Gap): every template's "sea_depth" (default 10 elmos, 0 off). Ground deeper than
+// that is the sea for land-only hulls: a land-bound group ignores contacts standing there (targets, threat counts,
+// Brush Guard openings), never gets a slot there (it walks back to dry ground), holds instead of marching to a defensive
+// site no land hull can reach, and Commander Intercept treats a commander in the sea like an underwater one.
 "squad_formations": {
 	// Owner 2026-11-30: the T2 squads (FRONT artillery / bot lab squads -> t2_artillery or t2_heavy,
 	// the FRONT T2 tank wave -> t2_heavy) as battle squads, triggers as coded in front_arty_squad.as / front_wave_escort.as.
@@ -63,11 +67,13 @@
         // owner 2026-12-06 (Forge): a wider fan round the commander, sideways D-gun dodges and real ATTACK windows
         "intercept_fan": 2.2, "intercept_dodge": 90, "intercept_dodge_seconds": 3,
         "intercept_attack_cycle": 6, "intercept_attack_seconds": 2.5,
+        "sea_depth": 10,
         "merge_radius": 0, "break_size": 0, "size_max": 64,
         "ignored_cover": ["armllt", "corllt", "leglht"]
     },
     "brush_guard": {
         "range_fraction": 0.98, "spacing": 56, "row_depth": 56,
+        "sea_depth": 10,
         "pace_tolerance": 140, "repath": 24, "period": 0.5,
         "merge_radius": 0, "break_size": 0, "size_max": 64,
         "engage_radius": 2200, "brush_angle": 0.65, "brush_seconds": 14,
