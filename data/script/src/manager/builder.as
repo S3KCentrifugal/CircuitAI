@@ -2146,6 +2146,8 @@ namespace Builder {
             }
             // owner, 2026-11-02: a constructor on a tactical launcher order (or its frame repair) keeps it (front_tactical.as)
             if (FrontTactical::Owns(u)) return u.task;
+            // owner, 2026-12-09: a constructor on an edge AA order keeps it (front_edge_aa.as; seat work came first and took it off)
+            { IUnitTask@ edgeAA = FrontEdgeAA::Work(u); if (edgeAA !is null) return edgeAA; }
             // owner, 2026-11-13: a Cortex T2 constructor traded to a Legion FRONT builds only Catalysts while wanted
             IUnitTask@ traded = FrontTactical::TradedWork(u);
             if (traded !is null) return traded;
