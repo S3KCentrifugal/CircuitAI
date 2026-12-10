@@ -87,6 +87,18 @@ namespace Global { namespace DefensiveGroups {
     array<string> InterceptVehicleFast = {"armflash", "corgator", "leghelios|leghades"};
     array<string> InterceptVehicleSlow = {"armstump", "corraid", "leggat"};
     float RallyBehind = 1000.0f;
+    // Owner 2026-12-09 (Swirly Rock 12-08, team 11: the rally of a Commander Intercept sat 643 from a Bulwark and
+    // 581 from a Scorpion; 21 members died there before launch, 4 Ambassadors among them): the rally steps
+    // RallyPorcStep further toward our start, up to RallyPorcSteps times, while any known enemy armed
+    // structure (seen or ghost, exact height-aware reach, ground range <= RallyPorcMaxRange so LRPCs and
+    // super weapons do not count) reaches it within RallyPorcMargin. Brush Guard rallies the same way.
+    float RallyPorcMargin = 150.0f;
+    float RallyPorcStep = 200.0f;
+    int RallyPorcSteps = 15;
+    float RallyPorcMaxRange = 1800.0f;
+    // Owner 2026-12-09: long-range launchers keep their siege job; a Commander Intercept never takes a
+    // standing one (Ambassador, Negotiator, Boreas, Arbiter, Thanatos).
+    array<string> InterceptSkip = {"armmerl", "corvroc", "legavroc", "corhrk", "leghrk"};
     // Owner 2026-12-08 (water/mountain reach): a FRONT seat answers a Commander Intercept or Brush Guard only
     // when its start has a land route to the site (lane grid, its start lab's movement class) and that route
     // takes at most ResponseMaxTravelSeconds at the mean speed of the AirEmergencyDefenseUnits its start lab

@@ -152,6 +152,29 @@ namespace DefensiveGroups {
         p.z=AiMax(64.0f,AiMin(float(AiTerrainHeight())-64.0f,p.z));
         return p;
     }
+    // Owner 2026-12-09: the rally RallyBehind behind the site, stepped back toward home while a known enemy
+    // armed structure (seen or ghost) reaches it. O(steps x enemy infos), once per operation.
+    AIFloat3 SafeRally(const AIFloat3 &in site,const AIFloat3 &in home,const string &in key) {
+        AIFloat3 p=Behind(site,home,Global::DefensiveGroups::RallyBehind);
+        const float margin=Global::DefensiveGroups::RallyPorcMargin, maxRange=Global::DefensiveGroups::RallyPorcMaxRange;
+        int porc=aiBattle.EnemyStaticCovering(p,margin,maxRange);
+        if (porc<0) return p;
+        const string first=aiBattle.DescribeEnemy(porc);
+        const float distance=sqrt(site.SqDistance2D(home));
+        float back=sqrt(site.SqDistance2D(p));
+        int steps=0;
+        while (porc>=0 && steps<Global::DefensiveGroups::RallyPorcSteps && back<distance) {
+            back=AiMin(distance,back+Global::DefensiveGroups::RallyPorcStep); ++steps;
+            // straight along the site-home line (Behind caps at 60% of the way)
+            p=AIFloat3(site.x+(home.x-site.x)*back/distance,0.0f,site.z+(home.z-site.z)*back/distance);
+            p.x=AiMax(64.0f,AiMin(float(AiTerrainWidth())-64.0f,p.x));
+            p.z=AiMax(64.0f,AiMin(float(AiTerrainHeight())-64.0f,p.z));
+            porc=aiBattle.EnemyStaticCovering(p,margin,maxRange);
+        }
+        Log(key+" rally pulled back "+steps+" step(s) to ("+int(p.x)+","+int(p.z)+") out of "+first
+            +(porc>=0 ? "; still covered by "+aiBattle.DescribeEnemy(porc) : ""));
+        return p;
+    }
     bool Eligible(CCircuitUnit@ u,bool allowAir) {
         if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || u.circuitDef.IsAbleToFly()
             || u.circuitDef.GetBuildSpeed()>0.0f || u.GetBuildProgress()<1.0f) return false;
@@ -173,6 +196,8 @@ namespace DefensiveGroups {
     void DetachAir(CCircuitUnit@ u) { AirEmergencyDefense::Detach(u); }
     bool Add(Operation@ op,CCircuitUnit@ u,bool factoryRecruit=false) {
         if (!Eligible(u,op.kind==1)) return false;
+        // Owner 2026-12-09: long-range launchers stay on their siege job (Swirly Rock 12-08 Ambassadors).
+        if (op.kind==1 && !factoryRecruit && Global::DefensiveGroups::InterceptSkip.find(u.circuitDef.GetName())>=0) return false;
         const AIFloat3 at=u.GetPos(ai.frame);
         if (op.kind!=1 && !aiTerrainMgr.CanReachAt(u,op.site,250.0f)) return false;
         // Owner 2026-12-08: no unit type over MixMaxShare of the group. A factory recruit was
@@ -223,7 +248,7 @@ namespace DefensiveGroups {
         @op=Operation(); op.kind=kind; op.target=target; op.key=key; op.site=site;
         op.enemyMetal=metal; op.enemyCount=count; op.started=started; op.seen=ai.frame; op.leader=leader; op.front=mine; op.fronts=fronts;
         Axes(op.home,op.enemy);
-        const AIFloat3 rally=Behind(site,Global::Map::StartPos,Global::DefensiveGroups::RallyBehind);
+        const AIFloat3 rally=SafeRally(site,Global::Map::StartPos,key);
         op.squad=aiMilitaryMgr.BattleSquadCreate(tmpl,kind==1 ? "Commander Intercept" : "Brush Guard",rally);
         if (op.squad<0) return null;
         aiMilitaryMgr.BattleSquadDefense(op.squad,kind,target,site);
