@@ -466,6 +466,9 @@ void CEconomyManager::ReadConfig(float& outMinEInc)
 		const Json::Value& rk = econ["rez_porc_keepout"];
 		rezPorcKeepout.enabled = rk.get("enabled", true).asBool();
 		rezPorcKeepout.fraction = std::max(0.f, rk.get("range_fraction", .9f).asFloat());
+		rezPorcKeepout.sight = rk.get("sight", true).asBool();  // owner 2026-12-11: stay out of enemy units' sight
+		rezPorcKeepout.sightMargin = rk.get("sight_margin", 100.f).asFloat();
+		rezPorcKeepout.sightRadar = rk.get("sight_radar", true).asBool();
 		const Json::Value& units = rk["units"];
 		if (units.isArray()) {
 			for (const Json::Value& name : units) {

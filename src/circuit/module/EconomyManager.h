@@ -559,11 +559,16 @@ private:
 		float porcMaxRange = 1800.f; // longer-ranged structures (LRPC) are not counted
 		float threat = 1.f;          // THREAT_MIN; builder's threat layer at the spot above this is unsafe
 	} mexSafety;
-	struct SMexPorc { springai::AIFloat3 pos; float reachSq; float reach; CCircuitDef* def; float range; };
+	struct SMexPorc { springai::AIFloat3 pos; float reachSq; float reach; CCircuitDef* def; float range; float keep = 0.f; };  // keep > 0: a rez bot's sight keep-out around an enemy unit (owner 2026-12-11)
 	float PorcKeepRadius(const CCircuitUnit* unit, const SMexPorc& porc);
 	struct SRezPorcKeepout {
 		bool enabled = true;
 		float fraction = .9f;  // of the porc's weapon range
+		// Owner 2026-12-11: rez bots stay out of armed enemy units' sight (not only
+		// porc reach) and wait outside until the enemy dies or leaves.
+		bool sight = true;
+		float sightMargin = 100.f;  // elmos past max(sight, weapon range)
+		bool sightRadar = true;     // radar blips of known type count too
 		std::unordered_set<std::string> units;
 		std::unordered_map<int, bool> byDef;  // circuit def id -> listed (cache)
 	} rezPorcKeepout;
@@ -579,6 +584,10 @@ private:
 	int mexUnsafeLogFrame = -1000;
 	int mexUnsafeCount = 0;
 	void RefreshMexPorc();
+	// Rez bots: mexPorc plus armed enemy units' sight discs (owner 2026-12-11)
+	std::vector<SMexPorc> rezKeep;
+	int rezKeepFrame = -1000;
+	const std::vector<SMexPorc>& KeepList(const CCircuitUnit* unit);
 	int mexOwnershipUntil = 0;
 	struct SMexStart {
 		springai::AIFloat3 pos;

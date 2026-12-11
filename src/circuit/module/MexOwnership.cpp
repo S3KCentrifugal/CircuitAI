@@ -131,6 +131,40 @@ void CEconomyManager::RefreshMexPorc() {
     }
 }
 
+// Owner 2026-12-11: "rezbots should not wander into the visual range of enemy
+// units to reclaim. They should retreat beyond their range and wait until they
+// are killed or leave." A rez bot's keep-out list = the porc discs plus, for
+// every armed enemy ground/sea unit in LOS (or radar, type known), a disc of
+// max(sight, weapon range) + margin. Aircraft are left out (they cross the map
+// in seconds; a rez bot cannot outrun them).
+const std::vector<CEconomyManager::SMexPorc>& CEconomyManager::KeepList(const CCircuitUnit* unit) {
+    RefreshMexPorc();
+    if (!rezPorcKeepout.sight || !IsRezPorcGuarded(unit)) return mexPorc;
+    const int frame = circuit->GetLastFrame();
+    if (frame - rezKeepFrame < FRAMES_PER_SEC) return rezKeep;
+    rezKeepFrame = frame;
+    rezKeep = mexPorc;
+    for (const auto& kv : circuit->GetEnemyManager()->GetEnemyUnits()) {
+        const CEnemyUnit* e = kv.second;
+        if (e == nullptr) continue;
+        CCircuitDef* edef = e->GetCircuitDef();
+        if (edef == nullptr || !edef->IsMobile() || edef->IsAbleToFly() || !edef->HasSurfToLand()) continue;
+        const auto& g = e->GetData();
+        if (g.losStatus & (SEnemyData::DEAD | SEnemyData::DYING | SEnemyData::NEUTRAL | SEnemyData::HIDDEN)) continue;
+        if (!g.IsInLOS() && !(rezPorcKeepout.sightRadar && g.IsInRadar())) continue;
+        if (e->IsBeingBuilt()) continue;
+        const AIFloat3& p = e->GetPos();
+        if (!std::isfinite(p.x) || !std::isfinite(p.z)) continue;
+        const float range = edef->GetMaxRange(CCircuitDef::RangeType::LAND);
+        const float keep = std::max(edef->GetLosRadius(), std::min(range, mexSafety.porcMaxRange)) + rezPorcKeepout.sightMargin;
+        if (!(keep > 0.f)) continue;
+        SMexPorc m{p, keep * keep, keep, edef, range};
+        m.keep = keep;
+        rezKeep.push_back(m);
+    }
+    return rezKeep;
+}
+
 bool CEconomyManager::IsMexSpotSafe(CCircuitUnit* builder, const AIFloat3& pos, int* why) {
     if (why) *why = 0;
     if (!mexSafety.enabled || builder == nullptr || !ValidMexPosition(pos)) return true;
@@ -215,9 +249,8 @@ float CEconomyManager::EnemyPorcClearance(const CCircuitUnit* unit, const AIFloa
         // Owner 2026-11-15: rez bots keep out of 90% of the weapon range.
         float best = std::numeric_limits<float>::infinity();
         if (!std::isfinite(pos.x) || !std::isfinite(pos.z)) return best;
-        RefreshMexPorc();
-        for (const SMexPorc& porc : mexPorc) {
-            best = std::min(best, std::sqrt(porc.pos.SqDistance2D(pos)) - porc.range * rezPorcKeepout.fraction);
+        for (const SMexPorc& porc : KeepList(unit)) {
+            best = std::min(best, std::sqrt(porc.pos.SqDistance2D(pos)) - PorcKeepRadius(unit, porc));
         }
         return best;
     }
@@ -228,6 +261,7 @@ float CEconomyManager::EnemyPorcClearance(const CCircuitUnit* unit, const AIFloa
 // The keep-out radius of one porc for this unit: 90% of the weapon range for a
 // rez bot, reach (range + porc_margin) for a construction vehicle or T2 con.
 float CEconomyManager::PorcKeepRadius(const CCircuitUnit* unit, const SMexPorc& porc) {
+    if (porc.keep > 0.f) return porc.keep;  // an enemy unit's sight disc (rez bots, owner 2026-12-11)
     return IsRezPorcGuarded(unit) ? porc.range * rezPorcKeepout.fraction : porc.reach;
 }
 
@@ -237,10 +271,9 @@ bool CEconomyManager::IsPorcPathBlocked(const CCircuitUnit* unit, const AIFloat3
     // reach and their wrecks fed the enemy's reclaim and resurrection).
     if (!IsPorcGuarded(unit)) return false;
     if (!std::isfinite(from.x) || !std::isfinite(from.z) || !std::isfinite(to.x) || !std::isfinite(to.z)) return false;
-    RefreshMexPorc();
     const float dx = to.x - from.x, dz = to.z - from.z;
     const float lenSq = dx * dx + dz * dz;
-    for (const SMexPorc& porc : mexPorc) {
+    for (const SMexPorc& porc : KeepList(unit)) {
         const float keep = PorcKeepRadius(unit, porc);
         const float keepSq = keep * keep;
         if (porc.pos.SqDistance2D(from) < keepSq) continue;  // already inside: walking out is allowed
@@ -255,7 +288,7 @@ bool CEconomyManager::IsPorcPathBlocked(const CCircuitUnit* unit, const AIFloat3
 
 bool CEconomyManager::PorcEscapePoint(const CCircuitUnit* unit, const AIFloat3& pos, float extra, AIFloat3& out) {
     if (!std::isfinite(pos.x) || !std::isfinite(pos.z)) return false;
-    RefreshMexPorc();
+    const std::vector<SMexPorc>& keepList = (unit != nullptr) ? KeepList(unit) : (RefreshMexPorc(), mexPorc);
     const AIFloat3 home = circuit->GetSetupManager()->GetBasePos();
     AIFloat3 p = pos;
     bool moved = false;
@@ -264,7 +297,7 @@ bool CEconomyManager::PorcEscapePoint(const CCircuitUnit* unit, const AIFloat3& 
     for (int round = 0; round < 4; ++round) {
         const SMexPorc* deepest = nullptr;
         float worst = 0.f;
-        for (const SMexPorc& porc : mexPorc) {
+        for (const SMexPorc& porc : keepList) {
             const float keep = (unit != nullptr) ? PorcKeepRadius(unit, porc) : porc.reach;
             const float c = std::sqrt(porc.pos.SqDistance2D(p)) - keep;
             if (c < worst) { worst = c; deepest = &porc; }
@@ -294,7 +327,7 @@ bool CEconomyManager::MoveOutOfPorc(CCircuitUnit* unit) {
     TRY_UNIT(circuit, unit,
         unit->CmdMoveTo(to, UNIT_CMD_OPTION, circuit->GetLastFrame() + FRAMES_PER_SEC * 30);
     )
-    LogConPorc(unit, pos, "move out", IsRezPorcGuarded(unit) ? "rez keep-out" : "porc reach");
+    LogConPorc(unit, pos, "move out", IsRezPorcGuarded(unit) ? "rez keep-out (porc reach or enemy sight)" : "porc reach");
     return true;
 }
 
