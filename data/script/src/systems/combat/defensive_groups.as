@@ -35,7 +35,7 @@ namespace DefensiveGroups {
         int lostSince = -1;   // kind 1, launched: first frame the commander was not in sight (-1 seen)
         // Owner 2026-12-11 coalition: FRONT lanes answering (0 = the default cap; the leader widens it), the
         // frame of the last widening (or the open), the last standing-unit pull.
-        int lanes = 0, widenAt = -1, lastPull = -100000, peakAt = -100000;
+        int lanes = 0, widenAt = -1, lastPull = -100000, peakAt = -100000, lastLateGo = -100000;
         int underSince = -1;  // kind 1: first frame the native read the commander as under water (state 3)
         AIFloat3 site, home, enemy;
         float enemyMetal = 0.0f;
@@ -466,6 +466,15 @@ namespace DefensiveGroups {
                 Ready@ ready=Ready(); ready.frame=ai.frame; ready.count=parseInt(p[3]); ready.metal=parseFloat(p[4]);
                 if (p.length()==7) { ready.committed=parseInt(p[5]); ready.committedMetal=parseFloat(p[6]); }
                 op.ready.set(""+from,@ready);
+                // Owner 2026-12-11 (Hera headless: a FRONT opened brush-1 after it had launched, grew it to 45 units
+                // and held them 20 min waiting for a go that had already gone). A responder still mustering after
+                // our clock is set missed the go: repeat it so it joins the fight now.
+                if (Global::DefensiveGroups::Coalition && op.leader==ai.teamId && op.launchAt>=0 && from!=ai.teamId
+                    && ai.frame-op.lastLateGo>=3*SECOND) {
+                    op.lastLateGo=ai.frame;
+                    AiSendMessage(MSG+"|go|"+op.key+"|"+AiMax(ai.frame,op.launchAt));
+                    Log(op.key+" coalition: team "+from+" still musters after the go; sends it in now");
+                }
             } else if (p[1]=="go" && p.length()==4 && from==op.leader && !op.launched) {
                 op.launchAt=AiMax(ai.frame,parseInt(p[3]));
             } else if (p[1]=="launched" && p.length()==3 && Global::DefensiveGroups::Coalition
