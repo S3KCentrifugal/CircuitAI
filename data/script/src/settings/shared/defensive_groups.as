@@ -43,7 +43,10 @@ namespace Global { namespace DefensiveGroups {
         "armham", "armwar", "armrock", "armpw", "armstump", "armflash", "armjanus", "armsam", "armzeus", "armfast",
         "armmav", "armbull", "armlatnk",
         "legkark", "leglob", "legcen", "legbal", "leggat", "leghelios", "leghades", "legrail", "legstr", "legshot",
-        "legaskirmtank" };
+        "legaskirmtank",
+        // Owner 2026-12-11: "add hounds recluse Sheldon's and Arquebus to both battlegroups" (T2 ranged bots;
+        // checked against language/en/units.json: Hound armfido, Recluse armsptk, Sheldon cormort, Arquebus legsrail).
+        "armfido", "armsptk", "cormort", "legsrail" };
     // Owner 2026-12-11: "have the sending FRONTS build fewer grunt/pawm/goblin/blitz/incisor when the enemy is
     // composed of over 33% of centurion + pounder. They are antispam weapons and trade too well against those
     // units. Cap the listed 5 at 25% of battle group composition until centurion and pounder percent diminishes."
