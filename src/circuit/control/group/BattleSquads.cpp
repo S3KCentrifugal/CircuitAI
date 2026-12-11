@@ -113,6 +113,7 @@ const Lever LEVERS[] = {
     {"brush_exchange", &BattleSquadTemplate::brushExchange, 0.f, 1.f},
     {"move_cap_seconds", &BattleSquadTemplate::moveCapSeconds, 0.f, 60.f},
     {"engage_move_seconds", &BattleSquadTemplate::engageMoveSeconds, 0.f, 30.f},
+    {"intercept_move_cap_seconds", &BattleSquadTemplate::interceptMoveCapSeconds, 0.f, 60.f},
     {"retreat_porc_behind", &BattleSquadTemplate::retreatPorcBehind, -1.f, 3000.f},
     {"porc_lane_width", &BattleSquadTemplate::porcLaneWidth, 200.f, 5000.f},
     {"enemy_porc_margin", &BattleSquadTemplate::enemyPorcMargin, -1.f, 1000.f},
@@ -486,6 +487,8 @@ CRouteTask* CBattleSquads::EnsureRoute(Squad& s)
     // Owner 2026-12-07 move cap: a hull idle short of its slot is recovered by the squad's own capped orders.
     if (s.defense > 1 && templates[s.tmpl].moveCapSeconds > 0.f)
         s.route->SetFormationRetryFrames(int(templates[s.tmpl].moveCapSeconds * FRAMES_PER_SEC));
+    else if (s.defense == 1 && templates[s.tmpl].interceptMoveCapSeconds > 0.f)   // owner 2026-12-11
+        s.route->SetFormationRetryFrames(int(templates[s.tmpl].interceptMoveCapSeconds * FRAMES_PER_SEC));
     s.route->SetGhostVolleys(templates[s.tmpl].ghostFire > 0.f);   // owner 2026-12-06: squad guns fire on ghost porc
     s.route->SetRoute({Valid(s.anchor) ? s.anchor : s.rally});
     for (Member& m : s.members) m.sent = NONE_POS;

@@ -119,7 +119,9 @@ std::string CBattleSquads::Pressure(const AIFloat3& home,const AIFloat3& enemy,
         for(int i:nearby) {
             const auto& e=contacts[i];
             const auto* escort=e.def ? e.def : e.seenDef;
-            if(e.id==c.id || !escort || !e.mobile || !escort->IsAttacker() || escort->IsAbleToFly() || e.pos.SqDistance2D(c.pos)>radius*radius) continue;
+            // Owner 2026-12-11: "ignore sea threats": an escort out in the sea is not part of the land fight.
+            if(e.id==c.id || !escort || !e.mobile || !escort->IsAttacker() || escort->IsAbleToFly() || e.pos.SqDistance2D(c.pos)>radius*radius
+                || InSea(e.pos,seaDepth)) continue;
             ++escorts; metal+=escort->GetCostM(); lostTo(e.id);
         }
         if(escorts>0 && kills>0) {
@@ -1355,7 +1357,11 @@ void CBattleSquads::PlaceDefense(Squad& s,const BattleSquadTemplate& t,int frame
             ai->LOG("DEFENSE: move recovery squad=%i id=%i phase=%i pair=%i pos=%.0f,%.0f first=%.0f,%.0f next=%.0f,%.0f micro=%i frame=%i",
                 s.id,m.id,int(s.phase),int(sendPair),here.x,here.z,point.x,point.z,continuation.x,continuation.z,u->GetMicroUntil(),frame);
         }
-        if(t.moveCapSeconds>0.f && s.defense>1) {
+        // Owner 2026-12-11: Commander Intercept spacing moves capped too (intercept_move_cap_seconds); its
+        // engagement orders go at the normal rate (no engage_move_seconds wait).
+        const float moveCap=s.defense==1 ? t.interceptMoveCapSeconds : (s.defense>1 ? t.moveCapSeconds : 0.f);
+        const float engageWait=s.defense==1 ? 0.f : t.engageMoveSeconds;
+        if(moveCap>0.f) {
             // Owner 2026-12-07 move cap. An engagement order brings this hull within its reach of the enemy
             // position; it is re-sent only for a new target, a moved slot or a hull knocked off its slot,
             // at most every engage_move_seconds. Every other order waits move_cap_seconds after this hull's
@@ -1369,10 +1375,10 @@ void CBattleSquads::PlaceDefense(Squad& s,const BattleSquadTemplate& t,int frame
             bool send=false;
             if(engage) {
                 send=(m.sent.x<0.f || !m.sentEngage || m.sentTarget!=s.target || moved || displaced)
-                    && frame-m.lastEngageMove>=int(t.engageMoveSeconds*FRAMES_PER_SEC);
+                    && frame-m.lastEngageMove>=int(engageWait*FRAMES_PER_SEC);
             } else {
                 send=(m.sent.x<0.f || m.sentEngage || moved || displaced)
-                    && frame-m.lastIdleMove>=int(t.moveCapSeconds*FRAMES_PER_SEC);
+                    && frame-m.lastIdleMove>=int(moveCap*FRAMES_PER_SEC);
             }
             if(!attacking && send && route->SetUnitRoute(u,{point},engage ? 32.f : 48.f)) {
                 m.sent=point; m.sentNext=AIFloat3(-1.f,0.f,-1.f); m.sentFrame=frame;

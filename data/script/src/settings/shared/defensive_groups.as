@@ -86,6 +86,27 @@ namespace Global { namespace DefensiveGroups {
     int CoalitionCrewWaitSeconds = 5;
     // Before launch, hold the biggest escort estimate this long when the escort drops out of sight.
     int CoalitionEnemyHoldSeconds = 30;
+    // Owner 2026-12-11 (second pass): "The entirety of the forces should be counted against the minimum 60% units
+    // and 75% enemy metal gates to attack": the gate counts every committed member, wherever it stands. Once it
+    // passes, the coalition waits until CoalitionGatherShare of the committed units stand at the rally, at most
+    // CoalitionGatherSeconds, so the whole force arrives together.
+    float CoalitionGatherShare = 0.75f;
+    int CoalitionGatherSeconds = 20;
+    // Owner 2026-12-11: "The brush guard should be merged into a commander intercept battle group if a commander
+    // is detected among the attackers": a Commander Intercept opening near our Brush Guard moves that battlegroup
+    // whole into a new Commander Intercept battlegroup (its fan, dodge and attack windows), launched if it was.
+    bool InterceptMergesBrush = true;
+    // Owner 2026-12-11: "ignore ... threats from unreachable or long-pathing land bases by land": a FRONT seat
+    // whose land route to the site is over ResponseMaxDetour x the straight line (and the line over
+    // ResponseDetourMinDistance) never answers it; no seat left = the threat is ignored. 0 = off.
+    float ResponseMaxDetour = 2.0f;
+    float ResponseDetourMinDistance = 1500.0f;
+    // Owner 2026-12-11: "Retreats should be at most 300 Elmos behind the front line, so that large mobile units
+    // are not too far away to re-engage": a gathering rally more than RallyMaxBehindFront behind our porc front
+    // line (PorcFrontLine) moves forward toward the site until it is not, but never into known enemy porc reach
+    // and never closer than RallyMinFromSite to the site. < 0 = off; no porc line near the rally = unchanged.
+    float RallyMaxBehindFront = 300.0f;
+    float RallyMinFromSite = 400.0f;
     int InterceptMinGroup = 5;
     int InterceptGatherSeconds = 0;
     int InterceptTimeoutMinGroup = 8;

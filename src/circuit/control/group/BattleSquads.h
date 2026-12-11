@@ -203,6 +203,11 @@ struct BattleSquadTemplate {
     //     guard) is one long MOVE per hull at most every move_cap_seconds; the route task's idle retry waits
     //     as long. 0: the old paced brush pass.
     float moveCapSeconds = 0.f, engageMoveSeconds = 2.f;
+    // Owner 2026-12-11: "the micro movements to space battlegroups should be limited to 1 per 10 seconds,
+    // although the attacking movement orders should go at normal rate". A Commander Intercept (defense 1) hull's
+    // non-engagement order waits intercept_move_cap_seconds after its last one; its engagement orders (fan slots
+    // within reach of the commander, dodges) keep the normal rate. 0: uncapped (the old intercept).
+    float interceptMoveCapSeconds = 0.f;
     // Owner 2026-12-07 (same thread): "make sure their retreat is no further than 300 elmos behind that lane's
     // frontline porc so that they can respond, and continue to seek trading engagements to enemy units that
     // step beyond the enemy's frontline porc protection". With move_cap_seconds:
