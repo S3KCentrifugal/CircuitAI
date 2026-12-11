@@ -565,7 +565,7 @@ namespace DefensiveGroups {
                 // and held them 20 min waiting for a go that had already gone). A responder still mustering after
                 // we launched missed the go: repeat it so it joins the fight now.
                 if (Global::DefensiveGroups::Coalition && op.leader==ai.teamId && op.launched && from!=ai.teamId
-                    && ai.frame-op.lastLateGo>=3*SECOND) {
+                    && ready.committed!=0 && ai.frame-op.lastLateGo>=3*SECOND) {   // an empty squad has nothing to send
                     op.lastLateGo=ai.frame;
                     AiSendMessage(MSG+"|go|"+op.key+"|"+AiMax(ai.frame,op.launchAt));
                     Log(op.key+" coalition: team "+from+" still musters after the go; sends it in now");
