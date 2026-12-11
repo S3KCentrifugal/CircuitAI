@@ -659,7 +659,7 @@ namespace DefensiveGroups {
         if (ai.frame-op.antiSpamAt<Global::DefensiveGroups::AntiSpamSampleSeconds*SECOND) return op.antiSpam;
         const bool first=op.antiSpamAt<0;
         op.antiSpamAt=ai.frame;
-        const AIFloat3 at=(op.enemy.x!=0.0f || op.enemy.z!=0.0f) ? op.enemy : op.site;
+        const AIFloat3 at=op.site;   // the live push position (op.enemy is the enemy start centroid)
         const float r=Global::DefensiveGroups::AntiSpamEnemyRadius, r2=r*r;
         int all=0, anti=0;
         const int contacts=aiBattle.GetGroundContactCount();

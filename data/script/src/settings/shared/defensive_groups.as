@@ -58,7 +58,7 @@ namespace Global { namespace DefensiveGroups {
     array<string> AntiSpamUnits = {"armwar", "corlevlr"};
     float AntiSpamEnemyShare = 0.33f;
     float AntiSpamPreyMaxShare = 0.25f;
-    float AntiSpamEnemyRadius = 2000.0f;
+    float AntiSpamEnemyRadius = 2500.0f;
     int AntiSpamSampleSeconds = 5;
     int MinGroup = 5;                 // same muster as air emergency
     float GroupCostRatio = 0.5f;
