@@ -571,7 +571,10 @@ namespace DefensiveGroups {
                     Log(op.key+" coalition: team "+from+" still musters after the go; sends it in now");
                 }
             } else if (p[1]=="go" && p.length()==4 && from==op.leader && !op.launched) {
-                op.launchAt=AiMax(ai.frame,parseInt(p[3]));
+                // Repeated gos (late-joiner repeats, the intercept heartbeat) never push a set clock later: a
+                // Brush Guard waiting CoalitionCrewWaitSeconds past it would otherwise wait for ever.
+                const int at=AiMax(ai.frame,parseInt(p[3]));
+                if (op.launchAt<0 || at<op.launchAt) op.launchAt=at;
             } else if (p[1]=="launched" && p.length()==3 && Global::DefensiveGroups::Coalition
                 && op.leader==ai.teamId && op.launchAt<0 && from!=ai.teamId) {
                 // Owner 2026-12-11: a coalition partner committed its battlegroup (another leader's go reached the
