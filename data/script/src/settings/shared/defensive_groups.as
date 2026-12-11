@@ -44,6 +44,22 @@ namespace Global { namespace DefensiveGroups {
         "armmav", "armbull", "armlatnk",
         "legkark", "leglob", "legcen", "legbal", "leggat", "leghelios", "leghades", "legrail", "legstr", "legshot",
         "legaskirmtank" };
+    // Owner 2026-12-11: "have the sending FRONTS build fewer grunt/pawm/goblin/blitz/incisor when the enemy is
+    // composed of over 33% of centurion + pounder. They are antispam weapons and trade too well against those
+    // units. Cap the listed 5 at 25% of battle group composition until centurion and pounder percent diminishes."
+    // Both Commander Intercept and Brush Guard: while more than AntiSpamEnemyShare of the armed-looking mobile
+    // ground enemies (no builders, no aircraft) within AntiSpamEnemyRadius of the push are AntiSpamUnits, the
+    // AntiSpamPrey types together may make up at most AntiSpamPreyMaxShare of the group (living members plus
+    // pending recruits, the new one counted). Factories then build the least-represented other MixFill fighter;
+    // allied bot donations switch to a non-prey bot. Re-read every AntiSpamSampleSeconds; with no enemy in
+    // sight the last reading stays. Names checked against language/en/units.json 2026-12-11:
+    // Grunt corak, Pawn armpw, Goblin leggob, Blitz armflash, Incisor corgator; Centurion armwar, Pounder corlevlr.
+    array<string> AntiSpamPrey = {"corak", "armpw", "leggob", "armflash", "corgator"};
+    array<string> AntiSpamUnits = {"armwar", "corlevlr"};
+    float AntiSpamEnemyShare = 0.33f;
+    float AntiSpamPreyMaxShare = 0.25f;
+    float AntiSpamEnemyRadius = 2000.0f;
+    int AntiSpamSampleSeconds = 5;
     int MinGroup = 5;                 // same muster as air emergency
     float GroupCostRatio = 0.5f;
     float BrushCostRatio = 1.1f;       // unused since 2026-12-06: Brush Guard launches on the Intercept ratios below

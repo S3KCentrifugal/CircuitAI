@@ -41,6 +41,8 @@ namespace DefensiveGroups {
         AIFloat3 site, home, enemy;
         float enemyMetal = 0.0f;
         int enemyCount = 0, lastStatus = -100000;
+        bool antiSpam = false;      // owner 2026-12-11: the push is heavy in Centurion + Pounder (AntiSpamHeavy)
+        int antiSpamAt = -100000;
         array<int> fronts, members;
         array<Crew@> crew;
         dictionary ready;
@@ -651,7 +653,40 @@ namespace DefensiveGroups {
     }
     // True when one more n keeps n at or under MixMaxShare of the group (with the new unit counted),
     // or the group would still be under MixMinGroup. O(members + tickets).
+    // Owner 2026-12-11: true while more than AntiSpamEnemyShare of the mobile ground enemies near the push
+    // are Centurions/Pounders. O(ground contacts) once per AntiSpamSampleSeconds per operation, else O(1).
+    bool AntiSpamHeavy(Operation@ op) {
+        if (ai.frame-op.antiSpamAt<Global::DefensiveGroups::AntiSpamSampleSeconds*SECOND) return op.antiSpam;
+        op.antiSpamAt=ai.frame;
+        const AIFloat3 at=(op.enemy.x!=0.0f || op.enemy.z!=0.0f) ? op.enemy : op.site;
+        const float r=Global::DefensiveGroups::AntiSpamEnemyRadius, r2=r*r;
+        int all=0, anti=0;
+        const int contacts=aiBattle.GetGroundContactCount();
+        for (int i=0; i<contacts; ++i) {
+            if (MapHelpers::SqDist(at,aiBattle.GetGroundContactPos(i))>r2) continue;
+            CCircuitDef@ d=ai.GetCircuitDef(aiBattle.GetGroundContactDefId(i));
+            if (d is null || !d.IsMobile() || d.IsAbleToFly() || d.IsRoleAny(Unit::Role::BUILDER.mask)) continue;
+            ++all;
+            if (Global::DefensiveGroups::AntiSpamUnits.find(d.GetName())>=0) ++anti;
+        }
+        if (all==0) return op.antiSpam;   // nothing in sight: keep the last reading
+        const bool heavy=float(anti)>Global::DefensiveGroups::AntiSpamEnemyShare*float(all);
+        if (heavy!=op.antiSpam)
+            Log(op.key+" enemy Centurion+Pounder "+anti+" of "+all+" mobile ground unit(s): prey cap "
+                +(heavy ? "ON (Grunt/Pawn/Goblin/Blitz/Incisor at most "
+                    +int(Global::DefensiveGroups::AntiSpamPreyMaxShare*100.0f+0.5f)+"%)" : "off"));
+        op.antiSpam=heavy;
+        return heavy;
+    }
+    int AntiSpamPreyCount(Operation@ op) {
+        int prey=0;
+        for (uint k=0; k<Global::DefensiveGroups::AntiSpamPrey.length(); ++k) prey+=Count(op,Global::DefensiveGroups::AntiSpamPrey[k]);
+        return prey;
+    }
     bool MixAllows(Operation@ op,const string &in n) {
+        if (Global::DefensiveGroups::AntiSpamPrey.find(n)>=0 && AntiSpamHeavy(op)
+            && float(AntiSpamPreyCount(op)+1)>Global::DefensiveGroups::AntiSpamPreyMaxShare*float(MixTotal(op)+1)+0.001f)
+            return false;
         const float share=Global::DefensiveGroups::MixMaxShare;
         if (share<=0.0f || share>=1.0f) return true;
         const int total=MixTotal(op)+1;
