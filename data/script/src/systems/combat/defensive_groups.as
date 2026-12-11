@@ -468,8 +468,8 @@ namespace DefensiveGroups {
                 op.ready.set(""+from,@ready);
                 // Owner 2026-12-11 (Hera headless: a FRONT opened brush-1 after it had launched, grew it to 45 units
                 // and held them 20 min waiting for a go that had already gone). A responder still mustering after
-                // our clock is set missed the go: repeat it so it joins the fight now.
-                if (Global::DefensiveGroups::Coalition && op.leader==ai.teamId && op.launchAt>=0 && from!=ai.teamId
+                // we launched missed the go: repeat it so it joins the fight now.
+                if (Global::DefensiveGroups::Coalition && op.leader==ai.teamId && op.launched && from!=ai.teamId
                     && ai.frame-op.lastLateGo>=3*SECOND) {
                     op.lastLateGo=ai.frame;
                     AiSendMessage(MSG+"|go|"+op.key+"|"+AiMax(ai.frame,op.launchAt));
