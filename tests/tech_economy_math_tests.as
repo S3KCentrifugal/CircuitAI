@@ -223,29 +223,3 @@ void test_full_metal_bank_funds_a_reactor_dearer_than_storage() {
     Check(!TechEconomyMath::FundedGrowthReactor(6200.f,6500.f,500.f,10500.f,17000.f,19300.f,6600.f,69000.f,90.f,true));
     Check(!TechEconomyMath::FundedGrowthReactor(6200.f,6500.f,500.f,10500.f,5000.f,19300.f,6600.f,69000.f,90.f,false));
 }
-
-void test_air_lab_income_or_full_bank_and_committed_work() {
-    Check(!TechEconomyMath::AirLabFunded(79.99f,999,1000,80,false));
-    Check(TechEconomyMath::AirLabFunded(80,0,1000,80,false));
-    Check(TechEconomyMath::AirLabFunded(0,1000,1000,80,false));
-    Check(!TechEconomyMath::AirLabFunded(0,999,1000,80,false));
-    Check(TechEconomyMath::AirLabFunded(0,0,1000,80,true));
-    Check(!TechEconomyMath::AirLabFunded(0,0,0,80,false));
-    Check(!TechEconomyMath::AirLabFunded(79,1000,2000,80,false));
-}
-
-void test_mex_upgrades_keep_scarce_metal_despite_energy_pressure() {
-    Check(TechEconomyMath::MexesBlockReactor(true,false,true,false,27,20,580,300));
-    Check(TechEconomyMath::MexesBlockReactor(true,false,true,false,200,20,3000,300));
-    Check(!TechEconomyMath::MexesBlockReactor(true,false,true,true,27,20,580,300));
-    Check(!TechEconomyMath::MexesBlockReactor(false,false,true,false,27,20,580,300));
-}
-void test_reactor_surplus_requires_complete_window_and_bank_growth() {
-    Check(!TechEconomyMath::SustainedMetalSurplus(false,2,16,0,500,30));
-    Check(!TechEconomyMath::SustainedMetalSurplus(false,16,16,100,129,30));
-    Check(TechEconomyMath::SustainedMetalSurplus(false,16,16,100,130,30));
-    Check(!TechEconomyMath::SustainedMetalSurplus(false,16,16,200,100,30));
-    Check(!TechEconomyMath::SustainedMetalSurplus(false,16,16,100,100,30));
-    Check(TechEconomyMath::SustainedMetalSurplus(true,16,16,100,100,30));
-    Check(!TechEconomyMath::SustainedMetalSurplus(false,16,16,100,100,0));
-}

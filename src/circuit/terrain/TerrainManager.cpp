@@ -25,7 +25,7 @@
 #include "map/MapManager.h"
 #include "map/InfluenceMap.h"
 #include "module/EconomyManager.h"
-#include "module/BuilderManager.h"  // Only for UpdateAreaUsers
+#include "module/BuilderManager.h"  // UpdateAreaUsers, DescribeBuildIntents
 #include "module/FactoryManager.h"
 #include "resource/MetalManager.h"
 #include "resource/EnergyManager.h"
@@ -49,6 +49,7 @@
 #include "Log.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <cmath>
 #include <chrono>
@@ -4127,6 +4128,9 @@ bool CTerrainManager::PlanEconomyPad(const std::string& name, CCircuitDef* nano,
     SetLayoutInt(name + ".converters", converters);
     SetLayoutInt(name + ".x2", bestAnchor.x2); SetLayoutInt(name + ".z2", bestAnchor.z2);
     SetLayoutInt(name + ".x", bestAnchor.x2 * 8); SetLayoutInt(name + ".z", bestAnchor.z2 * 8);
+    // the blueprint's defs, for the overlay's not-yet-held bays (DescribeLayout)
+    SetLayoutInt(name + ".defS", nano->GetId()); SetLayoutInt(name + ".defR", reactor->GetId());
+    SetLayoutInt(name + ".defC", converter->GetId());
     SetLayoutInt(name + ".minX", bounds.minX); SetLayoutInt(name + ".minZ", bounds.minZ);
     SetLayoutInt(name + ".maxX", bounds.maxX); SetLayoutInt(name + ".maxZ", bounds.maxZ);
     circuit->LOG("[Layout][Pad] %s columns=%i rows=%i facing=%i mirror=%i turrets=%i reactors=%i converters=%i/%i candidates=%i at=(%i,%i)",
@@ -5747,7 +5751,9 @@ bool CTerrainManager::IsExitClear(CCircuitDef* cdef, const AIFloat3& pos, int fa
 			return false;
 		}
 	}
-	return true;
+	// Owner 2026-12-08: a gantry's exit must also be walkable ground for its largest units
+	// (Swirly Rock: gantry 9593's lane dropped off the plateau rim); last, the dearest test
+	return IsExitWalkable(cdef, pos, facing, length);
 }
 
 int CTerrainManager::PickMost(int zone, CCircuitDef* cdef, int nanoGroup, int facing, float reach, float flush, const AIFloat3& seed, AIFloat3& outPos) const
@@ -6038,6 +6044,82 @@ std::string CTerrainManager::DescribeLayout() const
 		snprintf(buf, sizeof(buf), "slot:%s:%i:%i:%i:%i:%i:%c%s;", unitDef->GetName(), int(r.pos.x), int(r.pos.z), r.facing, w, d,
 				state, r.tenant ? "t" : "");
 		out += buf;
+	}
+	// Eco pads (PlanEconomyPad, FRONT's mini TECH pad): blueprint bays not held yet, because the
+	// opening's T1 eco or a unit still stands there (RestoreEconomyPad takes them later), as state
+	// 'q'. Without them the overlay shows a pad with holes. Only the opt-in observer pays:
+	// O(pads x <=84 sites x log R), no engine calls.
+	static const std::string padTag = ".minSupport";
+	for (const auto& kv : layoutInts) {
+		const std::string& key = kv.first;
+		if (key.size() <= padTag.size() || key.compare(key.size() - padTag.size(), padTag.size(), padTag) != 0) {
+			continue;
+		}
+		const std::string name = key.substr(0, key.size() - padTag.size());
+		if (GetLayoutInt(name + ".zone", 0) <= 0) {
+			continue;
+		}
+		CCircuitDef* defs[3] = {circuit->GetCircuitDefSafe(GetLayoutInt(name + ".defS", -1)),
+			circuit->GetCircuitDefSafe(GetLayoutInt(name + ".defR", -1)), circuit->GetCircuitDefSafe(GetLayoutInt(name + ".defC", -1))};
+		if (defs[0] == nullptr || defs[1] == nullptr || defs[2] == nullptr) {
+			continue;
+		}
+		const auto plan = PadPlanFromLayout(*this, name, defs[0], defs[1], defs[2]);
+		for (const auto* s : PadBlueprint(plan, GetLayoutInt(name + ".converters", 0))) {
+			CCircuitDef* def = defs[s->family];
+			const AIFloat3 pos = Pos2BuildPos(def, AIFloat3(s->slot.centre.x2 * 8.f, 0.f, s->slot.centre.z2 * 8.f), s->slot.facing);
+			if (FindSlotAt(def, pos) >= 0) {
+				continue;  // held: listed above
+			}
+			UnitDef* ud = def->GetDef();
+			const int w = (((s->slot.facing & 1) == 0) ? ud->GetXSize() : ud->GetZSize()) / 2 * cell;
+			const int d = (((s->slot.facing & 1) == 1) ? ud->GetXSize() : ud->GetZSize()) / 2 * cell;
+			snprintf(buf, sizeof(buf), "slot:%s:%i:%i:%i:%i:%i:q;", ud->GetName(), int(pos.x), int(pos.z), s->slot.facing, w, d);
+			out += buf;
+		}
+	}
+	return out;
+}
+
+std::string CTerrainManager::DescribeBuildIntents(int maxEntries) const
+{
+	// Build jobs placed when queued (script Enqueue at a chosen spot, native placement) that hold no
+	// registry slot: FRONT's eco ladder, converters, porc, tactical sites, AA and the like. TECH and AIR
+	// plan such sites ahead as registry slots; these only hold the ordinary site claim every job takes
+	// (ReserveBuildSite, shared with allies). State i = claim held, x = claim refused (the ground is
+	// taken by an ally's plan, a corridor or a clearing lease), so the job waits. Only jobs with a
+	// decided spot, not started (a started one stands on the map). Mex/geo spots are listed as
+	// resources already. Only the opt-in observer pays: O(tasks x log R), no engine calls.
+	std::string out;
+	if (maxEntries <= 0) {
+		return out;
+	}
+	char buf[160];
+	const int cell = SQUARE_SIZE * 2;
+	int count = 0;
+	CBuilderManager* builderMgr = circuit->GetBuilderManager();
+	for (int t = static_cast<int>(IBuilderTask::BuildType::FACTORY); t <= static_cast<int>(IBuilderTask::BuildType::CONVERT); ++t) {
+		const IBuilderTask::BuildType type = static_cast<IBuilderTask::BuildType>(t);
+		if (type == IBuilderTask::BuildType::GEO || type == IBuilderTask::BuildType::GEOUP) {
+			continue;
+		}
+		for (const IBuilderTask* task : builderMgr->GetTasks(type)) {
+			CCircuitDef* def = task->GetBuildDef();
+			const AIFloat3& pos = task->GetBuildPos();
+			if (def == nullptr || task->GetTarget() != nullptr || !geom::is_valid(pos) || FindSlotAt(def, pos) >= 0) {
+				continue;
+			}
+			UnitDef* ud = def->GetDef();
+			const int facing = task->GetFacing();
+			const int w = (((facing & 1) == 0) ? ud->GetXSize() : ud->GetZSize()) / 2 * cell;
+			const int d = (((facing & 1) == 1) ? ud->GetXSize() : ud->GetZSize()) / 2 * cell;
+			snprintf(buf, sizeof(buf), "slot:%s:%i:%i:%i:%i:%i:%c;", ud->GetName(), int(pos.x), int(pos.z), facing, w, d,
+					task->HasBuildSiteClaim() ? 'i' : 'x');
+			out += buf;
+			if (++count >= maxEntries) {
+				return out;
+			}
+		}
 	}
 	return out;
 }
@@ -6374,6 +6456,12 @@ const SBlockingMap& CTerrainManager::GetBlockingMap()
 
 bool CTerrainManager::IsZoneAlly(const AIFloat3& pos) const
 {
+	// Forward layout searches can approach or cross the map edge. Invalid
+	// positions are excluded by callers, so never index a negative/coerced
+	// low-resolution ally cell.
+	if (!geom::is_in_map(pos)) {
+		return true;
+	}
 	const int x = int(pos.x) / (GRID_RATIO_ALLY * BUILD_SQUARE_SIZE);
 	const int z = int(pos.z) / (GRID_RATIO_ALLY * BUILD_SQUARE_SIZE);
 	// A position off the map has no ally cell; unchecked, the lookup read outside gridAlly
@@ -7305,6 +7393,7 @@ AIFloat3 CTerrainManager::GetBuildPosition(CCircuitDef* cdef, const AIFloat3& po
 	SImmobileType* immobileType = GetImmobileTypeById(cdef->GetImmobileId());
 	if (mobileType != nullptr) {  // a factory or mobile unit
 		SAreaSector* AS = GetAlternativeSector(nullptr, iS, mobileType);
+		if (AS == nullptr || AS->S == nullptr) return -RgtVector;
 		if (immobileType != nullptr) {  // a factory
 			SSector* sector = GetAlternativeSector(AS->area, iS, immobileType);
 			return (sector == nullptr) ? -RgtVector : sector->position;
@@ -7312,7 +7401,8 @@ AIFloat3 CTerrainManager::GetBuildPosition(CCircuitDef* cdef, const AIFloat3& po
 			return AS->S->position;
 		}
 	} else if (immobileType != nullptr) {  // buildings
-		return GetClosestSector(immobileType, iS)->position;
+		SSector* sector = GetClosestSector(immobileType, iS);
+		return sector == nullptr ? -RgtVector : sector->position;
 	} else {
 		return pos;  // flying units
 	}
@@ -7459,33 +7549,43 @@ SSector* CTerrainManager::GetClosestSector(SImmobileType* sourceIT, const int de
 SAreaSector* CTerrainManager::GetAlternativeSector(SArea* sourceArea, const int sourceSIndex, SMobileType* destinationMT)
 {
 	std::vector<SAreaSector>& TMSectors = GetSectorList(sourceArea);
-	auto iMS = TMSectors[sourceSIndex].sectorAlternativeM.find(destinationMT);
-	if (iMS != TMSectors[sourceSIndex].sectorAlternativeM.end()) {  // It's already been determined
+	if (sourceSIndex < 0 || size_t(sourceSIndex) >= TMSectors.size()) return nullptr;
+	SAreaSector& sourceSector = TMSectors[sourceSIndex];
+	if (sourceSector.S == nullptr) return nullptr;
+	auto iMS = sourceSector.sectorAlternativeM.find(destinationMT);
+	if (iMS != sourceSector.sectorAlternativeM.end()) {  // It's already been determined
 		return iMS->second;
 	}
 
 	if (destinationMT == nullptr) {  // flying unit movetype
-		return &TMSectors[sourceSIndex];
+		return &sourceSector;
 	}
 
-	if ((sourceArea != nullptr) && (sourceArea != TMSectors[sourceSIndex].area)) {
-		return GetAlternativeSector(sourceArea, GetSectorIndex(GetClosestSector(sourceArea, sourceSIndex)->S->position), destinationMT);
+	if ((sourceArea != nullptr) && (sourceArea != sourceSector.area)) {
+		SAreaSector* closest = GetClosestSector(sourceArea, sourceSIndex);
+		return closest == nullptr || closest->S == nullptr ? nullptr
+			: GetAlternativeSector(sourceArea, GetSectorIndex(closest->S->position), destinationMT);
 	}
 
-	const AIFloat3& position = TMSectors[sourceSIndex].S->position;
+	const AIFloat3& position = sourceSector.S->position;
 	SAreaSector* bestAS = nullptr;
 	SArea* largestArea = destinationMT->areaLargest;
 	float bestDistance = -1.0;
 	float bestMidDistance = -1.0;
 	const std::vector<SArea>& TMAreas = destinationMT->area;
 	for (auto& area : TMAreas) {
-		if (area.areaUsable || !largestArea->areaUsable) {
+		if (area.areaUsable || largestArea == nullptr || !largestArea->areaUsable) {
 			SAreaSector* CAS = GetClosestSector(const_cast<SArea*>(&area), sourceSIndex);
+			if (CAS == nullptr || CAS->S == nullptr) continue;
 			float midDistance; // how much of a gap exists between the two areas (source & destination)
-			if ((sourceArea == nullptr) || (sourceArea == TMSectors[GetSectorIndex(CAS->S->position)].area)) {
+			const int closestIndex = GetSectorIndex(CAS->S->position);
+			if (closestIndex < 0 || size_t(closestIndex) >= TMSectors.size()) continue;
+			if ((sourceArea == nullptr) || (sourceArea == TMSectors[closestIndex].area)) {
 				midDistance = 0.0;
 			} else {
-				midDistance = CAS->S->position.distance2D(GetClosestSector(sourceArea, GetSectorIndex(CAS->S->position))->S->position);
+				SAreaSector* sourceClosest = GetClosestSector(sourceArea, closestIndex);
+				if (sourceClosest == nullptr || sourceClosest->S == nullptr) continue;
+				midDistance = CAS->S->position.distance2D(sourceClosest->S->position);
 			}
 			if ((bestMidDistance < 0) || (midDistance < bestMidDistance)) {
 				bestMidDistance = midDistance;
@@ -7502,26 +7602,32 @@ SAreaSector* CTerrainManager::GetAlternativeSector(SArea* sourceArea, const int 
 		}
 	}
 
-	TMSectors[sourceSIndex].sectorAlternativeM[destinationMT] = bestAS;
+	sourceSector.sectorAlternativeM[destinationMT] = bestAS;
 	return bestAS;
 }
 
 SSector* CTerrainManager::GetAlternativeSector(SArea* destinationArea, const int sourceSIndex, SImmobileType* destinationIT)
 {
 	std::vector<SAreaSector>& TMSectors = GetSectorList(destinationArea);
-	auto iMS = TMSectors[sourceSIndex].sectorAlternativeI.find(destinationIT);
-	if (iMS != TMSectors[sourceSIndex].sectorAlternativeI.end()) {  // It's already been determined
+	if (sourceSIndex < 0 || size_t(sourceSIndex) >= TMSectors.size()) return nullptr;
+	SAreaSector& sourceSector = TMSectors[sourceSIndex];
+	auto iMS = sourceSector.sectorAlternativeI.find(destinationIT);
+	if (iMS != sourceSector.sectorAlternativeI.end()) {  // It's already been determined
 		return iMS->second;
 	}
 
 	SSector* closestS = nullptr;
 	if (destinationArea != nullptr) {
-		if (destinationArea != TMSectors[sourceSIndex].area) {
-			closestS = GetAlternativeSector(destinationArea, GetSectorIndex(GetClosestSector(destinationArea, sourceSIndex)->S->position), destinationIT);
+		if (destinationArea != sourceSector.area) {
+			SAreaSector* closest = GetClosestSector(destinationArea, sourceSIndex);
+			closestS = closest == nullptr || closest->S == nullptr ? nullptr
+				: GetAlternativeSector(destinationArea, GetSectorIndex(closest->S->position), destinationIT);
 		} else {
+			if (size_t(sourceSIndex) >= areaData->sector.size()) return nullptr;
 			const AIFloat3& position = areaData->sector[sourceSIndex].position;
 			float closestDistance = std::numeric_limits<float>::max();
 			for (auto& iS : destinationArea->sector) {
+				if (iS.second == nullptr || iS.second->S == nullptr) continue;
 				float sqDist = iS.second->S->position.SqDistance2D(position);  // TODO: Consider SqDistance() instead of 2D
 				if (sqDist < closestDistance) {
 					closestS = iS.second->S;
@@ -7531,7 +7637,7 @@ SSector* CTerrainManager::GetAlternativeSector(SArea* destinationArea, const int
 		}
 	}
 
-	TMSectors[sourceSIndex].sectorAlternativeI[destinationIT] = closestS;
+	sourceSector.sectorAlternativeI[destinationIT] = closestS;
 	return closestS;
 }
 
@@ -7993,6 +8099,190 @@ bool CTerrainManager::CanStandAt(const CCircuitDef* cdef, const AIFloat3& pos) c
 	const SMobileType* mt = GetMobileTypeById(cdef->GetMobileId());
 	if ((mt == nullptr) || terrainData->GetSlopeMap().empty()) return true;
 	return GroundCellOk(mt, int(pos.x) / GR_CELL, int(pos.z) / GR_CELL);
+}
+
+/*
+ * Owner 2026-12-08 (Swirly Rock, TECH AI 8's Legion gantry 9593 at (10032,4368) facing west):
+ * the near pass took a site on the plateau rim whose exit drops ~80 elmos to the lowland inside
+ * its 320-elmo lane. IsExitClear saw no structure or spot there and ReachableBattlefield only
+ * asked the 128-elmo area map whether the probe point ahead connects to the front (it does,
+ * from the lowland), so nothing asked whether the pad itself reaches that point. Its mechs and
+ * heavy tanks stood at the lip for minutes (T3Unstick rounds at (9840..9890, 4300..4440)).
+ *
+ * Here: the largest ground units the gantry builds (every move type at the biggest footprint
+ * among its build options, e.g. Legion's HBOT7 mech and HTANK7 tank) must walk from the door
+ * row to `length` ahead on the engine's 16-elmo slope map (GroundCellOk: the engine checks only
+ * a unit's centre square for slope and depth), through cells whose whole neighbourhood within
+ * the unit's half width passes too (a ramp at least as wide as the unit, not a 16-elmo sliver).
+ * The search stays in front of the door: the lane plus `length` to each side, never behind it.
+ *
+ * Cost: building defs and move types are fixed, so the walker list is a scan of the build
+ * options (~10). Fast path O(lane cells, ~20x8) when every lane cell passes; otherwise one
+ * flood per walker over (len/16) x ((width + 2 len)/16) cells (~1,000 for 320 elmos), into
+ * reused member buffers. Called only for techlevel >= 3 factories, from IsExitClear.
+ */
+bool CTerrainManager::IsExitWalkable(CCircuitDef* cdef, const AIFloat3& pos, int facing, float length) const
+{
+	if ((cdef == nullptr) || (cdef->GetDef() == nullptr) || cdef->IsMobile() || (cdef->GetTechLevel() < 3.f)) {
+		return true;
+	}
+	const FloatVec& slope = terrainData->GetSlopeMap();
+	const int mapX = terrainData->GetSlopeMapXSize();
+	if ((mapX <= 0) || slope.empty()) {
+		return true;
+	}
+	const int mapZ = int(slope.size()) / mapX;
+
+	// the largest ground units it builds: every move type at the biggest footprint
+	struct SWalker { const SMobileType* mt; CCircuitDef* def; };
+	std::array<SWalker, 8> walkers;
+	int nWalkers = 0, bigFoot = 0;
+	for (const CCircuitDef::Id id : cdef->GetBuildOptions()) {
+		CCircuitDef* b = circuit->GetCircuitDef(id);
+		if ((b == nullptr) || (b->GetDef() == nullptr) || !b->IsMobile() || b->IsAbleToFly()) {
+			continue;
+		}
+		const SMobileType* mt = GetMobileTypeById(b->GetMobileId());
+		if (mt == nullptr) {
+			continue;
+		}
+		const int foot = std::max(b->GetDef()->GetXSize(), b->GetDef()->GetZSize());
+		if (foot > bigFoot) {
+			bigFoot = foot;
+			nWalkers = 0;
+		}
+		if (foot < bigFoot) {
+			continue;
+		}
+		bool seen = false;
+		for (int i = 0; i < nWalkers; ++i) {
+			seen = seen || (walkers[i].mt == mt);
+		}
+		if (!seen && (nWalkers < int(walkers.size()))) {
+			walkers[nWalkers++] = SWalker{mt, b};
+		}
+	}
+	if (nWalkers == 0) {
+		return true;
+	}
+
+	if ((facing < 0) || (facing > 3)) {
+		facing = UNIT_FACING_SOUTH;
+	}
+	UnitDef* unitDef = cdef->GetDef();
+	// ExitLaneCells' footprint halves
+	const float halfW = float(unitDef->GetXSize() / 2) * SQUARE_SIZE;
+	const float halfD = float(unitDef->GetZSize() / 2) * SQUARE_SIZE;
+	const layout_rank::Pt f = layout_rank::FacingForward(facing);
+	const float fx = f.x, fz = f.z, sx = -fz, sz = fx;
+	const float len = std::max(length, 4.f * GR_CELL);
+	const float sideRoom = len;  // a ramp may turn aside as far as the lane is long
+	const float halfSpan = halfW + sideRoom;
+	const float doorX = pos.x + fx * halfD, doorZ = pos.z + fz * halfD;
+	// cardinal facing: the window is an axis-aligned rectangle
+	const float wx0 = std::min(doorX, doorX + fx * len) - std::fabs(sx) * halfSpan;
+	const float wx1 = std::max(doorX, doorX + fx * len) + std::fabs(sx) * halfSpan;
+	const float wz0 = std::min(doorZ, doorZ + fz * len) - std::fabs(sz) * halfSpan;
+	const float wz1 = std::max(doorZ, doorZ + fz * len) + std::fabs(sz) * halfSpan;
+	const int x0 = std::max(0, int(wx0) / GR_CELL), x1 = std::min(mapX - 1, int(wx1) / GR_CELL);
+	const int z0 = std::max(0, int(wz0) / GR_CELL), z1 = std::min(mapZ - 1, int(wz1) / GR_CELL);
+	if ((x1 < x0) || (z1 < z0)) {
+		return false;  // the lane leaves the map
+	}
+	const int w = x1 - x0 + 1, h = z1 - z0 + 1;
+	// erosion: a cell counts when every cell within the unit's half width (less half a square) passes
+	const int ero = std::max(0, (bigFoot * SQUARE_SIZE / 2 - SQUARE_SIZE) / GR_CELL);
+	const int rw = w + 2 * ero, rh = h + 2 * ero;
+	if (int(exitWalkRaw.size()) < rw * rh) exitWalkRaw.resize(rw * rh);
+	if (int(exitWalkCell.size()) < w * h) exitWalkCell.resize(w * h);
+
+	auto along = [&](int cx, int cz, float& u, float& v) {
+		const float px = float(cx * GR_CELL + GR_CELL / 2) - doorX, pz = float(cz * GR_CELL + GR_CELL / 2) - doorZ;
+		u = px * fx + pz * fz;
+		v = px * sx + pz * sz;
+	};
+	for (int k = 0; k < nWalkers; ++k) {
+		const SMobileType* mt = walkers[k].mt;
+		for (int rz = 0; rz < rh; ++rz) {
+			for (int rx = 0; rx < rw; ++rx) {
+				exitWalkRaw[rz * rw + rx] = GroundCellOk(mt, x0 - ero + rx, z0 - ero + rz) ? 1 : 0;
+			}
+		}
+		bool laneAll = true;
+		for (int cz = z0; cz <= z1; ++cz) {
+			for (int cx = x0; cx <= x1; ++cx) {
+				float u, v;
+				along(cx, cz, u, v);
+				std::uint8_t& c = exitWalkCell[(cz - z0) * w + (cx - x0)];
+				if ((u < 0.f) || (u > len) || (std::fabs(v) > halfSpan)) {
+					c = 0;
+					continue;
+				}
+				bool ok = true;
+				for (int dz = -ero; ok && (dz <= ero); ++dz) {
+					for (int dx = -ero; ok && (dx <= ero); ++dx) {
+						ok = exitWalkRaw[(cz - z0 + ero + dz) * rw + (cx - x0 + ero + dx)] != 0;
+					}
+				}
+				c = ok ? 1 : 2;
+				if (!ok && (std::fabs(v) <= halfW)) {
+					laneAll = false;
+				}
+			}
+		}
+		if (laneAll) {
+			continue;  // straight out: every lane cell walkable
+		}
+		// flood from the door row (the first two cells ahead, across the door's width)
+		exitWalkQueue.clear();
+		for (int cz = z0; cz <= z1; ++cz) {
+			for (int cx = x0; cx <= x1; ++cx) {
+				const int i = (cz - z0) * w + (cx - x0);
+				if (exitWalkCell[i] != 1) continue;
+				float u, v;
+				along(cx, cz, u, v);
+				if ((u < 2.f * GR_CELL) && (std::fabs(v) <= halfW)) {
+					exitWalkCell[i] = 3;
+					exitWalkQueue.push_back(i);
+				}
+			}
+		}
+		const char* why = exitWalkQueue.empty() ? "no walkable ground at its door" : "no way from its door to the lane end";
+		bool out = false;
+		for (size_t q = 0; (q < exitWalkQueue.size()) && !out; ++q) {
+			const int i = exitWalkQueue[q];
+			const int cx = x0 + i % w, cz = z0 + i / w;
+			float u, v;
+			along(cx, cz, u, v);
+			if (u >= len - GR_CELL) {
+				out = true;
+				break;
+			}
+			auto push = [&](int nx, int nz) {
+				if ((nx < x0) || (nx > x1) || (nz < z0) || (nz > z1)) return;
+				const int j = (nz - z0) * w + (nx - x0);
+				if (exitWalkCell[j] != 1) return;
+				exitWalkCell[j] = 3;
+				exitWalkQueue.push_back(j);
+			};
+			push(cx - 1, cz);
+			push(cx + 1, cz);
+			push(cx, cz - 1);
+			push(cx, cz + 1);
+		}
+		if (!out) {
+			++exitWalkRejects;
+			const int frame = circuit->GetLastFrame();
+			if ((exitWalkLogFrame < 0) || (frame - exitWalkLogFrame >= FRAMES_PER_SEC * 2)) {
+				exitWalkLogFrame = frame;
+				circuit->LOG("EXITWALK: %s at (%.0f, %.0f) facing %i refused: %s (max slope %.2f, footprint %i) has %s, %.0f elmos ahead (%i refused so far)",
+						unitDef->GetName(), pos.x, pos.z, facing, walkers[k].def->GetDef()->GetName(), mt->maxSlope, bigFoot,
+						why, len, exitWalkRejects);
+			}
+			return false;
+		}
+	}
+	return true;
 }
 
 bool CTerrainManager::GroundFlood(const CCircuitDef* cdef, const AIFloat3& from, const AIFloat3& centre, float radius)

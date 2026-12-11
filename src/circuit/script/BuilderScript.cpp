@@ -124,6 +124,7 @@ CBuilderScript::CBuilderScript(CScriptManager* scr, CBuilderManager* mgr)
 	r = engine->RegisterObjectMethod("CBuilderManager", "void ClearReclaimProtected()", asMETHOD(CBuilderManager, ClearReclaimProtected), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "float GetRecoveryMetal(CCircuitUnit@, float)", asMETHOD(CBuilderManager, GetRecoveryMetal), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "IUnitTask@+ FindRecoveryTask(CCircuitUnit@, int, float, const CCircuitDef@, int groupLimit = 1, bool highestValue = false, float combatClearance = 0)", asMETHOD(CBuilderManager, FindRecoveryTask), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CBuilderManager", "bool SetRepairArea(IUnitTask@, const AIFloat3& in, float)", asMETHOD(CBuilderManager, SetRepairArea), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "IUnitTask@+ DefaultMakeTask(CCircuitUnit@)", asMETHOD(CBuilderManager, DefaultMakeTask), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "void AbortTask(IUnitTask@)", asMETHODPR(CBuilderManager, AbortTask, (IUnitTask*), void), asCALL_THISCALL); ASSERT(r >= 0);  // D-108: a builder handed a dedicated role drops its other job
 	r = engine->RegisterObjectMethod("CBuilderManager", "bool RequestRestore(const AIFloat3& in, float)", asMETHOD(CBuilderManager, RequestRestore), asCALL_THISCALL); ASSERT(r >= 0);  // terrain restore: restore this site on the next scan if it is damaged
@@ -135,6 +136,7 @@ CBuilderScript::CBuilderScript(CScriptManager* scr, CBuilderManager* mgr)
 	r = engine->RegisterObjectMethod("CBuilderManager", "IUnitTask@+ Enqueue(const SServBTask& in)", asMETHODPR(CBuilderManager, Enqueue, (const TaskB::SServBTask&), IUnitTask*), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "IUnitTask@+ FindMatchingGuard(CCircuitUnit@, const SServBTask& in)", asMETHOD(CBuilderManager, FindMatchingGuard), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "IUnitTask@+ EnqueueRetreat()", asMETHOD(CBuilderManager, EnqueueRetreat), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CBuilderManager", "IUnitTask@+ EnqueueGroupFollow(int, float, bool, const AIFloat3& in)", asMETHOD(CBuilderManager, EnqueueGroupFollow), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "uint GetWorkerCount() const", asMETHOD(CBuilderManager, GetWorkerCount), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "float GetBuildPowerNear(const AIFloat3& in, float) const", asMETHOD(CBuilderManager, GetBuildPowerNear), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CBuilderManager", "float GetStaticBuildPowerNear(const AIFloat3& in, float) const", asMETHOD(CBuilderManager, GetStaticBuildPowerNear), asCALL_THISCALL); ASSERT(r >= 0);
@@ -173,6 +175,9 @@ CBuilderScript::CBuilderScript(CScriptManager* scr, CBuilderManager* mgr)
     r=engine->RegisterObjectMethod("CBuilderManager","int GetCommanderOperation() const",asMETHOD(CBuilderManager,GetCommanderOperation),asCALL_THISCALL); ASSERT(r>=0);
     r=engine->RegisterObjectMethod("CBuilderManager","string DescribeCommanderFront(int) const",asMETHOD(CBuilderManager,DescribeCommanderFront),asCALL_THISCALL); ASSERT(r>=0);
     r=engine->RegisterObjectMethod("CBuilderManager","int FrontCommanderId() const",asMETHOD(CBuilderManager,FrontCommanderId),asCALL_THISCALL);ASSERT(r>=0);
+    // owner 2026-12-07: trapped commander airlift (systems/team/trapped_commander.as)
+    r=engine->RegisterObjectMethod("CBuilderManager","int CommanderMoveFailSeconds(int) const",asMETHOD(CBuilderManager,CommanderMoveFailSeconds),asCALL_THISCALL);ASSERT(r>=0);
+    r=engine->RegisterObjectMethod("CBuilderManager","void CommanderLiftHold(int, int)",asMETHOD(CBuilderManager,CommanderLiftHold),asCALL_THISCALL);ASSERT(r>=0);
     // owner 2026-12-02: the commander group's air-only high-ground asks
     r=engine->RegisterObjectMethod("CBuilderManager","int CommanderAirAskCount() const",asMETHOD(CBuilderManager,CommanderAirAskCount),asCALL_THISCALL);ASSERT(r>=0);
     r=engine->RegisterObjectMethod("CBuilderManager","int CommanderAirAskKey(int) const",asMETHOD(CBuilderManager,CommanderAirAskKey),asCALL_THISCALL);ASSERT(r>=0);

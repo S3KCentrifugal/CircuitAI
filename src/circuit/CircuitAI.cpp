@@ -1330,6 +1330,11 @@ int CCircuitAI::UnitMoveFailed(CCircuitUnit* unit)
 		return 0;  // signaling: OK
 	}
 
+	// Owner 2026-12-07: every move failure of a commander, whatever task it is
+	// on, runs its trapped clock (script TrappedCommander). O(1) state lookup.
+	if (commanderController != nullptr) {
+		commanderController->NoteMoveFailed(unit);
+	}
 	if (unit->IsMoveFailed(lastFrame)) {
 		TRY_UNIT(this, unit,
 			unit->CmdStop();
@@ -1353,6 +1358,9 @@ int CCircuitAI::UnitDamaged(CCircuitUnit* unit, ICoreUnit::Id attackerId, int we
 	damageAttackerId = attackerId;
 	damageWeaponId = weaponId; damageDir = dir;
 	CEnemyInfo* attacker = GetEnemyInfo(attackerId);
+    if (militaryManager && militaryManager->GetBattleSquads()) {
+        militaryManager->GetBattleSquads()->PressureHit(unit, attacker, false);
+    }
 	if (battle != nullptr) {
 		battle->OnOwnDamaged(unit->GetPos(lastFrame));  // D-126: combat heat
 	}
@@ -1374,6 +1382,9 @@ int CCircuitAI::UnitDamaged(CCircuitUnit* unit, ICoreUnit::Id attackerId, int we
 
 int CCircuitAI::UnitDestroyed(CCircuitUnit* unit, CEnemyInfo* attacker)
 {
+    if (militaryManager && militaryManager->GetBattleSquads()) {
+        militaryManager->GetBattleSquads()->PressureHit(unit, attacker, true);
+    }
 	// Mobile losses must not mutate the shared layout revision.
 	if (!unit->GetCircuitDef()->IsMobile()) terrainManager->ForgetBuildStructure(unit->GetId());
 	unit->MarkDestroying();
@@ -1516,6 +1527,9 @@ int CCircuitAI::EnemyDamaged(CEnemyInfo* enemy)
 
 int CCircuitAI::EnemyDestroyed(CEnemyInfo* enemy)
 {
+    if (militaryManager && militaryManager->GetBattleSquads()) {
+        militaryManager->GetBattleSquads()->PressureDead(enemy->GetId());
+    }
 	if (battle != nullptr) {
 		battle->OnEnemyLost(enemy->GetPos(), enemy->GetCost());  // D-126
 	}
@@ -1702,7 +1716,6 @@ CCircuitUnit* CCircuitAI::RegisterTeamUnit(ICoreUnit::Id unitId, Unit* u)
 
 	teamUnits[unitId] = unit;
 	ownedUnits.insert(unit);
-    if (controllers) controllers->UnitAdded(unit);
     ownedDefinitions.Insert(cdef->GetId(), unitId);
     ++ownedUnitRevision;
     if (controllers) controllers->UnitAdded(unit);
@@ -1714,6 +1727,36 @@ CCircuitUnit* CCircuitAI::RegisterTeamUnit(ICoreUnit::Id unitId, Unit* u)
 //		Garbage(unit, "useless");
 //	}
 	return unit;
+}
+
+int CCircuitAI::ReconcileTeamUnits()
+{
+	int adopted = 0;
+	auto units = callback->GetTeamUnits();
+	for (Unit* u : units) {
+		const ICoreUnit::Id unitId = u->GetUnitId();
+		if (GetTeamUnit(unitId) != nullptr) {
+			delete u;
+			continue;
+		}
+		CCircuitDef* cdef = GetCircuitDef(GetCallback()->Unit_GetDefId(unitId));
+		if (cdef == nullptr || !cdef->IsMobile() || cdef->GetBuildSpeed() > 0.f
+			|| (!cdef->IsFloater() && !cdef->IsSurfer())) {
+			delete u;
+			continue;
+		}
+		CCircuitUnit* unit = RegisterTeamUnit(unitId, u);
+		if (unit == nullptr) {
+			delete u;
+			continue;
+		}
+		UnitCreated(unit, nullptr);
+		if (!unit->GetUnit()->IsBeingBuilt()) UnitFinished(unit);
+		LOG("[SEA][Fleet] reconciled missing surface unit=%i def=%s",
+			unitId, cdef->GetDef()->GetName());
+		++adopted;
+	}
+	return adopted;
 }
 
 void CCircuitAI::UnregisterTeamUnit(CCircuitUnit* unit)

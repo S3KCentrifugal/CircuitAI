@@ -442,6 +442,13 @@ public:
 	// standing structures and of planned slots? A factory is never placed
 	// where anything stands or will stand in its exit.
 	bool IsExitClear(CCircuitDef* cdef, const springai::AIFloat3& pos, int facing, float length, float margin) const;
+	// Owner 2026-12-08 (Swirly Rock, TECH AI 8's gantry 9593 faced down a cliff): for a gantry
+	// (techlevel >= 3), can its largest ground units (every move type at the biggest footprint
+	// among its build options) walk from the door to `length` ahead on the 16-elmo slope map,
+	// a ramp at least the unit's width, without going round behind it? Other factories: true.
+	// IsExitClear calls it. O(lane cells) when the lane is all walkable, else one bounded flood
+	// per move type over the lane plus `length` to each side (~1,000 cells for 320 elmos).
+	bool IsExitWalkable(CCircuitDef* cdef, const springai::AIFloat3& pos, int facing, float length) const;
 	// D-096: the cells a factory's exit lane covers (IsExitClear's rectangle)
 	bool ExitLaneCells(CCircuitDef* cdef, const springai::AIFloat3& pos, int facing, float length, float margin, int2& c1, int2& c2) const;
 	// D-096: the exit lanes of every planned and standing factory of the layout;
@@ -493,6 +500,9 @@ public:
 	int NextSlotConnected(int group, const springai::AIFloat3& centre) const;
 	// "kind:def:x:z:facing:w:d:state;..." for the widget overlay (cells of 16 elmos).
 	std::string DescribeLayout() const;
+	// Overlay only: queued build jobs that hold no reservation (state i), so the Blueprints tab
+	// shows every site a role is trying to take, not only its registry slots. Capped at maxEntries.
+	std::string DescribeBuildIntents(int maxEntries) const;
 	// Everything of the layout goes: reservations, zones, marks, the flag (a role switch).
 	void ResetLayout();
 	// Save/load of the whole layout state (CR-003); called by CBuilderManager
@@ -781,10 +791,6 @@ public:
 	std::pair<terrain::SArea*, bool> GetCurrentMapArea(CCircuitDef* cdef, const int indexSector);
 	int GetSectorIndex(const springai::AIFloat3& position) const { return terrainData->GetSectorIndex(position); }
 	bool CanMoveToPos(terrain::SArea* area, const springai::AIFloat3& destination);
-	// D-501: every sector on the straight line from `from` to `to` belongs to
-	// `area` (no obstacle on the way, so a unit walks there directly rather than
-	// round a mountain). Half-sector steps, O(length / 32) sector reads.
-	bool IsDirectPassable(terrain::SArea* area, const springai::AIFloat3& from, const springai::AIFloat3& to);
 	// Owner 2026-11-23 (Pawn Retreat, AI 13 Boreas pushing into a cliff face): fine
 	// ground reach on the engine's 16-elmo slope map with the unit's own move type
 	// (the area map above is 128-elmo coarse). STEEP = the goal cell is too steep / deep
@@ -849,7 +855,17 @@ private:
 	int groundBudgetFrame = -1;
 	int groundBudgetUsed = 0;
 	int groundPurgeFrame = -1;
+	// IsExitWalkable: flood buffers (reused, window-sized) and the rejection log's rate limit
+	mutable std::vector<std::uint8_t> exitWalkRaw;    // the move type's own cell test, window plus the erosion rim
+	mutable std::vector<std::uint8_t> exitWalkCell;   // 0 outside, 1 walkable (eroded), 2 not, 3 reached
+	mutable std::vector<int> exitWalkQueue;
+	mutable int exitWalkLogFrame = -1;
+	mutable int exitWalkRejects = 0;
 public:
+	// D-501: every sector on the straight line from `from` to `to` belongs to
+	// `area` (no obstacle on the way, so a unit walks there directly rather than
+	// round a mountain). Half-sector steps, O(length / 32) sector reads.
+	bool IsDirectPassable(terrain::SArea* area, const springai::AIFloat3& from, const springai::AIFloat3& to);
 	bool IsMovementDestinationFree(CCircuitDef* def, const springai::AIFloat3& destination) const;
 	springai::AIFloat3 GetBuildPosition(CCircuitDef* cdef, const springai::AIFloat3& position);
 	springai::AIFloat3 GetMovePosition(terrain::SArea* sourceArea, const springai::AIFloat3& position);

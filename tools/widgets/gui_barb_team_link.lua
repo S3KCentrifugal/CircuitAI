@@ -44,7 +44,10 @@
 --                  a second. Each record carries the old "barb|<topic>|<team>|<allyTeam>|<payload>"
 --                  line. BAR's user-widget sandbox (BAR PRs #9547/#9658/#9660) no longer
 --                  lets a user widget receive RecvSkirmishAIMessage (KI-617).
---   widget -> AI   Spring.SendSkirmishAIMessage(teamId, "barb|<command>|<teamId>|...")
+--   widget -> AI   Spring.SendSkirmishAIMessage(teamId, "barb|<command>|<teamId>|..."). BAR PR #10241
+--                  (2026-11-30) blocks that for user widgets, so the hub then writes the line to
+--                  <writeDir>/LuaUI/Config/BARb/cmd/team<N>.txt instead (cmdOutbox below); the AI
+--                  polls it 4 times a second. Companions send through WG.barb.SendAI.
 -- Commands carry the target team id and the AI ignores any other; the widget
 -- never broadcasts, so hosting two ally teams locally cannot cross-steer them.
 -- Wire formats: data/script/src/systems/presentation/widget_link.as and commands.as.
@@ -144,6 +147,63 @@ local function mayCommand(teamId)
 	if not hostedHere(teamId) then return false end
 	if isSpectator() then return true end
 	return spAreTeamsAllied(teamId, spGetMyTeamID()) == true
+end
+
+-- Widget -> AI commands. BAR PR #10241 (2026-11-30) makes Spring.SendSkirmishAIMessage
+-- return false for user widgets, so a command for an AI hosted here falls back to its
+-- command file LuaUI/Config/BARb/cmd/team<N>.txt (the sandbox lets user widgets write
+-- under LuaUI/Config). The AI reads it about every 250 ms of wall time and hands each new
+-- line to the same handler (src/circuit/util/WidgetState.cpp, PollCommands):
+--   barbcmd|1|<team>|<token>|<seq>   then   c|<id>|<message> ...   then   end|<seq>
+-- <token> is new for every LuaUI load, so the AI restarts its id count with it.
+-- Cost: lines are queued and each changed team's file is rewritten once per Update or
+-- GameFrame, at most 128 short lines per file. The companion BARb widgets send through
+-- WG.barb.SendAI, so this is the only writer.
+local cmdOutbox = { teams = {}, dirty = {}, made = false,
+	token = tostring(os.time()) .. "-" .. tostring(mathFloor((os.clock() % 100000) * 1000)) }
+function cmdOutbox.Queue(teamId, msg)
+	local t = cmdOutbox.teams[teamId]
+	if not t then t = { lines = {}, msgs = {}, id = 0, seq = 0 }; cmdOutbox.teams[teamId] = t end
+	msg = (string.gsub(msg, "[\r\n]", " "))
+	-- A repeat (resurrection claims resend every second) replaces its older copy: the AI
+	-- still gets it once, and repeats cannot push other commands out of the 128-line file.
+	-- Cost: one scan of at most 160 short strings per queued command.
+	for i = #t.msgs, 1, -1 do
+		if t.msgs[i] == msg then table.remove(t.msgs, i); table.remove(t.lines, i); break end
+	end
+	t.id = t.id + 1
+	t.lines[#t.lines + 1] = "c|" .. t.id .. "|" .. msg
+	t.msgs[#t.msgs + 1] = msg
+	if #t.lines > 160 then
+		local keep, keepMsgs = {}, {}
+		for i = #t.lines - 127, #t.lines do keep[#keep + 1] = t.lines[i]; keepMsgs[#keepMsgs + 1] = t.msgs[i] end
+		t.lines, t.msgs = keep, keepMsgs
+	end
+	cmdOutbox.dirty[teamId] = true
+end
+function cmdOutbox.Flush()
+	if next(cmdOutbox.dirty) == nil then return end
+	if not cmdOutbox.made then Spring.CreateDir("LuaUI/Config/BARb/cmd"); cmdOutbox.made = true end
+	for teamId in pairs(cmdOutbox.dirty) do
+		local t = cmdOutbox.teams[teamId]
+		t.seq = t.seq + 1
+		local f = io.open("LuaUI/Config/BARb/cmd/team" .. teamId .. ".txt", "w")
+		if f then
+			f:write(string.format("barbcmd|1|%d|%s|%d\n", teamId, cmdOutbox.token, t.seq))
+			for i = mathMax(1, #t.lines - 127), #t.lines do f:write(t.lines[i], "\n") end
+			f:write("end|", t.seq, "\n")
+			f:close()
+		end
+	end
+	cmdOutbox.dirty = {}
+end
+local spSendSkirmishAIMessageEngine = spSendSkirmishAIMessage
+spSendSkirmishAIMessage = function(teamId, msg)
+	local ok = spSendSkirmishAIMessageEngine(teamId, msg)
+	if ok then return ok end
+	if type(msg) ~= "string" or not hostedHere(teamId) then return ok end
+	cmdOutbox.Queue(teamId, msg)
+	return true
 end
 
 -- ---------------------------------------------------------------- state
@@ -548,19 +608,24 @@ end
 
 -- Counted leases: the first holder sends "on", renewals go out every `renew`
 -- seconds while anyone holds it, the last release sends "off".
-function svc.lease(owner, team, topic, renew)
+function svc.lease(owner, team, topic, renew, simulationClock)
 	if not mayCommand(team) then return false end
 	local key = team .. "|" .. topic
 	local l = svc.leases[key]
 	if not l then
-		l = { owners = {}, renew = renew or 15, team = team, topic = topic }
+		l = { owners = {}, renew = renew or 15, team = team, topic = topic, simulationClock = simulationClock == true }
 		svc.leases[key] = l
+	end
+	if l.simulationClock ~= (simulationClock == true) then
+		spEcho("[BARb link] incompatible lease clock for " .. key)
+		return false
 	end
 	local first = next(l.owners) == nil
 	l.owners[owner] = true
 	if first then
 		spSendSkirmishAIMessage(team, "barb|" .. topic .. "|" .. team .. "|on")
 		l.last = Spring.GetTimer()
+		if l.simulationClock then l.lastFrame = Spring.GetGameFrame() end
 	end
 	return true
 end
@@ -578,10 +643,19 @@ end
 
 function svc.renewLeases()
 	local now = Spring.GetTimer()
+	local frame
 	for _, l in pairs(svc.leases) do
-		if Spring.DiffTimers(now, l.last) >= l.renew and mayCommand(l.team) then
+		local due
+		if l.simulationClock then
+			frame = frame or Spring.GetGameFrame()
+			due = frame - l.lastFrame >= l.renew * 30
+		else
+			due = Spring.DiffTimers(now, l.last) >= l.renew
+		end
+		if due and mayCommand(l.team) then
 			spSendSkirmishAIMessage(l.team, "barb|" .. l.topic .. "|" .. l.team .. "|on")
 			l.last = now
+			if l.simulationClock then l.lastFrame = frame end
 		end
 	end
 end
@@ -940,7 +1014,9 @@ local function publishServices()
 			if not mayCommand(team) then return false end
 			return spSendSkirmishAIMessage(team, message)
 		end,
-		Lease = function(owner, team, topic, renew) return svc.lease(owner, team, topic, renew) end,
+		Lease = function(owner, team, topic, renew, simulationClock) return svc.lease(owner, team, topic, renew, simulationClock) end,
+		-- any message for an AI hosted here, also from the companion widgets (no role check)
+		SendAI = function(team, message) return spSendSkirmishAIMessage(team, message) end,
 		Release = function(owner, team, topic) svc.release(owner, team, topic) end,
 		-- dock, panels, look
 		NewPanel = kit.New,
@@ -1185,9 +1261,11 @@ end
 function widget:Update()
 	if stateFiles.Poll then stateFiles.Poll() end
 	svc.renewLeases()
+	cmdOutbox.Flush()
 end
 
 function widget:GameFrame(n)
+	cmdOutbox.Flush()
 	if n < 90 then return end
 	if lastQueryFrame < 0 or n % QUERY_INTERVAL_FRAMES == 0 then
 		local missing = false
@@ -1227,6 +1305,13 @@ local function onAIMessage(aiTeam, dataStr)
         local delta, automatic=tonumber(p[5]),tonumber(p[6])
         if delta and delta>=-1 and delta<=1 and automatic and automatic>=-1 and automatic<=1 then
             e.aggression, e.automaticAggression=delta,automatic
+        end
+    elseif topic == "seastats" and e then
+        local version=tonumber(p[5])
+        local stats={frame=tonumber(p[6]),army=tonumber(p[7]),fleet=tonumber(p[8]),
+            seen=tonumber(p[9]),ownSubs=tonumber(p[10]),enemySubs=tonumber(p[11])}
+        if version==1 and stats.army and stats.fleet and stats.seen and stats.ownSubs and stats.enemySubs then
+            e.seaStats=stats
         end
 	elseif topic == "debug" and e then
 		e.debugNuke, e.debugLol, e.debugGoal = p[5] or "off", p[6] or "off", p[7] or "off"
@@ -1718,6 +1803,16 @@ local function drawWindow()
 			"Fly the camera to this AI's commander (else its factory nearest its start); double-click a row does the same", false, ">")
 		text(font, fitText(font, line, px(8.5), w - 2 * qs - px(6)), left, cy - px(10), px(8.5), "o", C.onSurfaceVariant)
 		cy = cy - px(18)
+        if r and r.role=="SEA" and e.seaStats then
+            local s=e.seaStats
+            local army=s.army>=1000 and string.format("%.1fk",s.army/1000) or string.format("%d",s.army)
+            local fleet=s.fleet>=1000 and string.format("%.1fk",s.fleet/1000) or string.format("%d",s.fleet)
+            local seen=s.seen>=1000 and string.format("%.1fk",s.seen/1000) or string.format("%d",s.seen)
+            local color=s.army>=s.seen and C.ok or C.warn
+            text(font,string.format("SEA army %s / seen enemy %s  ·  fleet %s  ·  subs %d / %d",
+                army,seen,fleet,s.ownSubs,s.enemySubs),left,cy-px(10),px(8.2),"o",color)
+            cy=cy-px(17)
+        end
 
 		local segH = px(22)
 		local sgap = px(3)

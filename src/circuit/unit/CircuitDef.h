@@ -203,6 +203,14 @@ public:
 	void ClearRangedPolicy() { rangedPolicy = RangedPolicy(); rangedControlled = false; }
 	const AssaultPolicy& GetAssaultPolicy() const { return assaultPolicy; }
 	void SetAssaultPolicy(const AssaultPolicy& value) { assaultPolicy = value; }
+	// Owner 2026-12-07 (Juggernaut corkorg, Titan armbanth): behaviour "engage_weapon" {"rank": 2,
+	// "range_fraction": 0.98}. The hull engages at `rank`-th longest distinct ground weapon reach
+	// (rank 2 = their beam laser, not the longer rockets), standing at range_fraction of that
+	// weapon's true height-aware reach (CRangedWorld::EngageWeapon, CEngageMicro, CBattleSquads).
+	// Rank 0 (default) = off.
+	int GetEngageRank() const { return engageRank; }
+	float GetEngageFraction() const { return engageFraction; }
+	void SetEngage(int rank, float fraction) { engageRank = rank; engageFraction = fraction; }
 
 	bool IsHoldFire()   const { return fireState == FireType::HOLD; }
 	bool IsReturnFire() const { return fireState == FireType::RETURN; }
@@ -307,6 +315,8 @@ public:
 	// this def below fire at will (hold or return fire); see CCircuitUnit::CmdSetFireState.
 	void SetAlwaysOpenFire(bool v) { alwaysOpenFire = v; }
 	bool IsAlwaysOpenFire() const { return alwaysOpenFire; }
+	void SetSurfaceFireOnly(bool v) { surfaceFireOnly = v; }
+	bool IsSurfaceFireOnly() const { return surfaceFireOnly; }
 	void SetMoveState(MoveT mt) { moveState = mt; }
 	void SetReloadTime(int time) { reloadTime = time; }
 
@@ -421,8 +431,10 @@ public:
 
 private:
 	RangedPolicy rangedPolicy;
-	bool rangedControlled = false;  // D-430: a policy was installed (attribute or controller preset)
 	AssaultPolicy assaultPolicy;
+	int engageRank = 0;
+	float engageFraction = .98f;
+	bool rangedControlled = false;  // D-430: a policy was installed (attribute or controller preset)
 	static RoleName* roleNames;
 	static AttrName* attrNames;
 
@@ -473,6 +485,7 @@ private:
 	float maxShield;
 	FireT fireState;
 	bool alwaysOpenFire = false;
+	bool surfaceFireOnly = false;
 	MoveT moveState;
 	int reloadTime;  // frames in ticks
 	int category;

@@ -104,6 +104,11 @@ const CRangedWorld::Capabilities& CRangedWorld::CapabilitiesFor(CCircuitDef* def
         w.burst=std::max(wd->GetBeamTime(),wd->GetSalvoDelay()*std::max(0,wd->GetSalvoSize()-1));
         w.alphaScale=float(std::max(1,wd->GetSalvoSize())*std::max(1,wd->GetProjectilesPerShot()));
         w.splash=wd->GetAreaOfEffect(); w.heightMod=wd->GetHeightMod(); w.cylinder=wd->GetCylinderTargetting();
+        // Engine Weapon::GetLeadVec can predict anywhere from boost to
+        //2-boost times actual velocity. Cache definition metadata once, not
+        // live weapon state or hidden enemy data in the formation loop.
+        w.leadScale=2.f-std::clamp(wd->GetPredictBoost(),0.f,1.f);
+        w.targetMoveError=std::max(0.f,wd->GetTargetMoveError());
         const std::string weaponType=wd->GetType();
         w.ballistic=weaponType=="Cannon";
         w.instant=weaponType=="BeamLaser" || weaponType=="LightningCannon" || weaponType=="Melee";
@@ -122,9 +127,42 @@ const CRangedWorld::Capabilities& CRangedWorld::CapabilitiesFor(CCircuitDef* def
         w.gravity=wd->GetMyGravity()>0.f ? wd->GetMyGravity() : -circuit->GetMap()->GetGravity();
         w.heightBoost=wd->GetHeightBoostFactor();
         w.starburst=weaponType=="StarburstLauncher";
+        if(weaponType=="MissileLauncher" && wd->GetTrajectoryHeight()>0.f) {
+            w.pursuit.height=wd->GetTrajectoryHeight(); w.pursuit.maxSpeed=w.speed;
+            w.pursuit.startSpeed=wd->GetStartVelocity(); w.pursuit.accel=wd->GetWeaponAcceleration();
+            w.pursuit.aoe=wd->GetAreaOfEffect();
+        }
+        w.highFixed=w.ballistic && w.high && wd->GetHighTrajectory()==1;
         c.weapons.push_back(std::move(w));
     }
     return c;
+}
+
+// Owner 2026-12-07: see RangedWorld.h. Distinct ranges, so two mounts of the same rocket count once.
+const CRangedWorld::Weapon* CRangedWorld::EngageWeapon(CCircuitDef* def, int landCategory)
+{
+    if (def == nullptr || def->GetEngageRank() < 2) return nullptr;
+    const auto& caps = CapabilitiesFor(def);
+    auto [it, fresh] = engageIndex.try_emplace(def->GetId(), -1);
+    if (fresh) {
+        std::vector<std::pair<float, int>> ground;   // (range, index)
+        for (int i = 0; i < int(caps.weapons.size()); ++i) {
+            const Weapon& w = caps.weapons[i];
+            if (w.fake || w.range <= 0.f || (w.category & landCategory) == 0) continue;
+            if (w.damage.empty() || w.damage[0] <= 0.f) continue;
+            ground.emplace_back(w.range, i);
+        }
+        std::sort(ground.begin(), ground.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        int rank = 0; float last = -1.f;
+        for (const auto& [range, index] : ground) {
+            if (std::fabs(range - last) > .5f) { ++rank; last = range; }
+            if (rank == def->GetEngageRank()) { it->second = index; break; }
+        }
+        circuit->LOG("[EngageWeapon] %s rank %i -> %s", def->GetDef()->GetName(), def->GetEngageRank(),
+            it->second >= 0 ? ("weapon " + std::to_string(caps.weapons[it->second].index) + " range "
+                + std::to_string(int(caps.weapons[it->second].range))).c_str() : "none (too few ground weapons)");
+    }
+    return (it->second >= 0 && it->second < int(caps.weapons.size())) ? &caps.weapons[it->second] : nullptr;
 }
 
 void CRangedWorld::Refresh()
@@ -818,7 +856,19 @@ float CRangedWorld::StandoffRange(const Weapon& w,const AIFloat3& to,const AIFlo
 }
 bool CRangedWorld::Trajectory(const Weapon& w,const AIFloat3& from,const AIFloat3& to) const
 {
-    if(w.fake || w.high) return true; // starburst/carrier requires actual firing fixture
+    if(w.fake) return true; // carrier requires actual firing fixture
+    const auto* area=circuit->GetTerrainManager()->GetAreaData();
+    // Owner 2026-12-05 (Darkside 34:00, a Catapult held T1 targets behind a small cliff and
+    // never fired): a trajectoryHeight missile was "high", so always clear. Test its pursuit
+    // curve as the engine does; a close target falls back to the straight ray below.
+    bool line=false;
+    if(w.pursuit.height>0.f) {
+        const auto shot=weapon_reach::PursuitClear(w.pursuit,from.x,from.y+24.f,from.z,to.x,to.y+16.f,to.z,
+            [area](float x,float z){ return area->GetElevationAt(x,z); });
+        if(shot!=weapon_reach::PursuitShot::LINE) return shot==weapon_reach::PursuitShot::CLEAR;
+        line=true;
+    }
+    if(w.high && !w.highFixed && !line) return true; // starburst, switchable arcs: range only
     const float distance=std::sqrt(from.SqDistance2D(to));
     // Owner 2026-11-24 (cliff-top Persecutor: the engine refused shots this called clear): 16-elmo
     // samples (32 stepped over cliff lips); as the engine, a cannon's last 1/16 is not tested and a
@@ -830,9 +880,9 @@ bool CRangedWorld::Trajectory(const Weapon& w,const AIFloat3& from,const AIFloat
         const float v2=w.speed*w.speed;
         const float disc=v2*v2-w.gravity*(w.gravity*distance*distance+2.f*(to.y-from.y)*v2);
         if(disc<0.f) return false;
-        tangent=(v2-std::sqrt(disc))/std::max(1.f,w.gravity*distance);
+        // a fixed highTrajectory=1 cannon takes the high root (CCannon::CalcWantedDir)
+        tangent=((w.highFixed ? v2+std::sqrt(disc) : v2-std::sqrt(disc)))/std::max(1.f,w.gravity*distance);
     }
-    const auto* area=circuit->GetTerrainManager()->GetAreaData();
     for(int i=1;i<last;++i) {
         const float t=float(i)/steps, x=distance*t;
         const float y=w.ballistic && w.speed>0.f ? from.y+24.f+x*tangent-w.gravity*x*x*(1.f+tangent*tangent)/(2.f*w.speed*w.speed)

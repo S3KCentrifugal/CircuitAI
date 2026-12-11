@@ -16,9 +16,11 @@
 #include "../combat/front_radar.as"
 #include "../combat/anti_spam.as"
 #include "../combat/air_emergency_defense.as"
+#include "../combat/defensive_groups.as"
 #include "../combat/heavy_air_escort.as"
 #include "../world/coverage_lanes.as"
 #include "../production/rez_replenish.as"
+#include "../construction/eco_recovery.as"
 #include "engineering_lanes.as"
 #include "catalyst_trade.as"
 #include "../combat/mobile_antinuke.as"
@@ -64,6 +66,7 @@ namespace Team {
             GenericHelpers::LogUtil("[Team] Ignored message from non-allied team " + fromTeamId + ": " + msg, 2);
             return;
         }
+        if (DefensiveGroups::Handle(msg, fromTeamId)) return;
         if (SeaTech::Handle(msg, fromTeamId)) return;
         if (NukeRecon::Handle(msg, fromTeamId)) return;
         if (SiloAntiNukes::Handle(msg, fromTeamId)) return;   // owner, 2026-11-18: allied antinuke interceptions
@@ -88,6 +91,7 @@ namespace Team {
         if (AllyClear::HandleMessage(msg, fromTeamId)) return;
         if (Ferry::HandleMessage(msg, fromTeamId)) return;
         if (Donation::HandleMessage(msg, fromTeamId)) return;
+        if (EcoRecovery::HandleMessage(msg, fromTeamId)) return;    // owner 2026-12-10: rez bots for an ally's wiped base
         if (RezReplenish::HandleMessage(msg, fromTeamId)) return;   // rez bot sharing (owner, 2026-10-26)
         if (SeaAssist::HandleMessage(msg, fromTeamId)) return;
         if (AllyClear::HandleMessage(msg, fromTeamId)) return;

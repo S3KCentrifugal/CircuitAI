@@ -18,6 +18,9 @@
 #include "../systems/production/squad_utility.as"
 #include "../systems/production/t1_veh_arty_group.as"
 #include "../systems/production/rocket_arty_escort.as"
+#include "../systems/production/fatboy_group.as"
+#include "../systems/combat/lane_reserve.as"
+#include "../systems/production/t3_shift.as"   // owner 2026-12-06: T2 -> T3 once Brush Guard / lane reserve is stocked
 
 namespace Military {
 
@@ -89,7 +92,16 @@ namespace Military {
             if(!Global::Military::BattleGroupPushPastLimit) goal=aiBattle.LimitLaneAdvance(progress,goal);
             return aiBattle.GetFrontLaneGoal(pos,goal-progress);
         }
-        const int lane = Lanes::BestLane(Lanes::BOT);
+        const bool tactical=Global::AISettings::Role==AiRole::TACTICAL;
+        const AIFloat3 tacticalTarget=tactical
+            ? Lanes::EnemyStartForRole(AiRole::TACTICAL)
+            : AIFloat3(-1.0f,0.0f,-1.0f);
+        const int lane=tactical
+            ? Lanes::BestLaneTo(
+                UnitHelpers::IsTacticalAmphibiousUnit(u.circuitDef.GetName())
+                    ? Lanes::AMPH : Lanes::HOVER,
+                tacticalTarget)
+            : Lanes::BestLane(Lanes::BOT);
         if (lane >= 0) {
             float nearest = 1e30f;
             int step = 0;
@@ -114,7 +126,11 @@ namespace Military {
 
 	IUnitTask@ AiMakeTask(CCircuitUnit@ u)
 	{
+        IUnitTask@ reservedDefense=DefensiveGroups::RecruitTask(u);
+        if (reservedDefense !is null) return reservedDefense;
         if(u !is null && CommanderGroup::Owns(u.id)) return CommanderGroup::Work(u);
+        IUnitTask@ defensive = DefensiveGroups::MilitaryTask(u);
+        if (defensive !is null) return defensive;
         IUnitTask@ mabm = MobileAntiNuke::MilitaryMakeTask(u);   // owner, 2026-11-24: FRONT mobile antinukes cover our artillery behind our porc
         if (mabm !is null) return mabm;
         IUnitTask@ emergency = AirEmergencyDefense::MilitaryMakeTask(u);   // owner, 2026-11-12: FRONT air-emergency squads
@@ -213,7 +229,9 @@ namespace Military {
 
 	void AiUnitAdded(CCircuitUnit@ unit, Unit::UseAs usage)
 	{
-        if(CommanderGroup::OnAdded(unit)) return;
+        if (DefensiveGroups::RecruitTask(unit) !is null) return;
+        // an artillery group's own radar/jammer recruit stays with that group (owner 2026-12-07)
+        if(!FatboyGroup::Wants(unit) && !RocketArtyEscort::Wants(unit) && CommanderGroup::OnAdded(unit)) return;
 		Team::Ferry::OnUnitAdded(unit);   // claim a transport, ours or a gift
 		T3Unstick::UnitAdded(unit);       // watch T3 units for getting penned in (owner 2026-10-20)
 		GremlinEcoFire::UnitAdded(unit);  // Gremlins fire only at enemy economy
@@ -221,9 +239,13 @@ namespace Military {
 		HeavyWave::UnitAdded(unit);       // owner 2026-11-16: counts our gantry heavies, admits held wave members
 		T1VehArtyGroup::UnitAdded(unit);  // owner 2026-12-02: T1 vehicle artillery index + group recruits
 		RocketArtyEscort::UnitAdded(unit);   // owner 2026-12-05: Ambassador/Negotiator/Boreas index + escort tanks
+		FatboyGroup::UnitAdded(unit);        // owner 2026-12-07: Fatboy index + group recruits
 		TechRushSquad::UnitAdded(unit);   // owner 2026-11-24: the t3rush opening's battle squad
 		SquadUtility::UnitAdded(unit);    // owner 2026-11-29: T3 squad radar / jammer / flak (and the ones we build for an ally)
 		AirEmergencyDefense::UnitAdded(unit);   // owner 2026-11-24: TECH heavy T3s an air emergency can send
+        DefensiveGroups::UnitAdded(unit);
+        LaneReserve::UnitAdded(unit);     // owner 2026-12-06: judged a few seconds later for the lane reserve
+        if (DefensiveGroups::Owns(unit.id)) return; // later production owners cannot consume this recruit
 		HeavyAirEscort::UnitAdded(unit);        // owner 2026-11-30: T3 heavies that can call AIR fighters
 		MobileAntiNuke::UnitAdded(unit);        // owner 2026-11-24: the FRONT mobile antinuke we ordered (ours or an ally's)
 
@@ -242,6 +264,7 @@ namespace Military {
         HeavyWave::UnitRemoved(unit);
         T1VehArtyGroup::UnitRemoved(unit);
         RocketArtyEscort::UnitRemoved(unit);
+        FatboyGroup::UnitRemoved(unit);
         TechRushSquad::UnitRemoved(unit);
         TechCapitalRush::Removed(unit);
 		Team::Ferry::OnUnitRemoved(unit);
@@ -251,6 +274,8 @@ namespace Military {
         ScoutRaid::UnitRemoved(unit);
         StealthScout::UnitRemoved(unit);
         AirEmergencyDefense::UnitRemoved(unit);
+        DefensiveGroups::UnitRemoved(unit);
+        LaneReserve::UnitRemoved(unit);
         HeavyAirEscort::UnitRemoved(unit);
 
 		// Delegate to role-specific handler if registered
@@ -262,6 +287,7 @@ namespace Military {
 
 	void AiLoad(IStream& istream)
 	{
+        DefensiveGroups::Load();
         TechBaseResponse::Reset();
         AmphibiousOps::Reset(); // ephemeral routes are rebuilt through Military::AiMakeTask
         AmphibiousOps::lastTick = -100000; // a loaded frame may precede the last live update
@@ -270,6 +296,9 @@ namespace Military {
         BattleSquads::Load(); // owner 2026-11-24: native squads keep their last lane goal
         T1VehArtyGroup::Load();
         RocketArtyEscort::Load();
+        FatboyGroup::Load();
+        LaneReserve::Load();   // owner 2026-12-06: a new reserve opens with the next recruit
+        T3Shift::Load();
         TechRushSquad::Load();
         SquadUtility::Load();
         FrontWaveEscort::Load(); // T2 wave escorts back to ordinary military policy
@@ -334,11 +363,16 @@ namespace Military {
 	float g_cachedEnemyAirCostPerPlayer     = 0.f;
 	float g_cachedEnemyWaterCostPerPlayer   = 0.f;
 	int   g_cachedEnemyPlayerCount          = 1;
+	int   g_enemyThreatCacheFrame            = -100000;
+	int   g_enemyCostCacheFrame              = -100000;
+	const int EnemyCacheFrames = 10 * SECOND;
 
 	// Update the cached enemy threat information for roles and layers.
 	// Intended to be called every ~10 seconds from Main::AiUpdate to amortize expensive queries.
 	void UpdateEnemyThreatCache()
 	{
+		if (ai.frame - g_enemyThreatCacheFrame < EnemyCacheFrames) return;
+		g_enemyThreatCacheFrame = ai.frame;
 		g_cachedRoleThreats.deleteAll();
 
 		float mobileThreat = aiEnemyMgr.mobileThreat;
@@ -450,6 +484,8 @@ namespace Military {
 	// Intended to be called every ~10 seconds from Main::AiUpdate to amortize expensive queries.
 	void UpdateEnemyCostCache()
 	{
+		if (ai.frame - g_enemyCostCacheFrame < EnemyCacheFrames) return;
+		g_enemyCostCacheFrame = ai.frame;
 		g_cachedRoleCosts.deleteAll();
 		GenericHelpers::LogUtil("[Military] UpdateEnemyCostCache: start (frame=" + ai.frame + ")", 3);
 

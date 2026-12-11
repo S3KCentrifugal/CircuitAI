@@ -32,6 +32,7 @@ namespace BattleSquads {
     // the D-127 lane fallback (lanes[]).
     array<int> homeTeams;    // parallel: the lane (team id) the squad belongs to
     array<int> laneTeams;    // parallel: the lane it walks now (homeTeams unless switched)
+    array<bool> committedPush; // Brush conversion: clear its lane, then reuse the lane/corridor chain
     // Owner 2026-12-03: lane chaining (Chain*, settings/shared/battle_squads.as)
     const int CHAIN_NONE = -1, CHAIN_LANE = 0, CHAIN_CORRIDOR = 1;
     array<int> chainKind;              // parallel: CHAIN_NONE, or what the chained lane is
@@ -41,6 +42,9 @@ namespace BattleSquads {
     array<int> chainRetry;             // parallel: holding: frame of the next look; -1 not holding
     array<int> chainHeldSince;         // parallel: frame it began holding at its last end
     array<array<AIFloat3>> reached;    // parallel: lane ends it reached
+    // Owner 2026-12-06 (live 12-05: the lane switch walked T1 artillery squads off their front lane onto
+    // lanes with no enemy at all): squads that keep their lane, never switched. Not parallel; O(kept).
+    array<int> keepLane;
     const int SAMPLES = 20;
 
     bool Has(const string &in tmpl) { return aiMilitaryMgr.BattleSquadTemplate(tmpl); }
@@ -60,14 +64,51 @@ namespace BattleSquads {
         homeTeams.insertLast(home); laneTeams.insertLast(home);
         GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " walks " + (home < 0 ? "the D-127 lane (no FRONT lane published)"
             : (home == ai.teamId ? "our own lane" : "team " + home + "'s lane")), 1);
+        committedPush.insertLast(false);
         chainKind.insertLast(CHAIN_NONE); chainId.insertLast(-1); chainReverse.insertLast(false);
         chainEnd.insertLast(first); chainRetry.insertLast(-1); chainHeldSince.insertLast(-1);
         reached.insertLast(array<AIFloat3>());
         aiMilitaryMgr.BattleSquadGoal(squad, first);
     }
+    // The squad keeps its lane: no lane switch (chaining at the lane's end still applies).
+    void KeepLane(int squad) {
+        if (squad >= 0 && keepLane.find(squad) < 0) keepLane.insertLast(squad);
+    }
+    void TrackAssault(int squad,const AIFloat3 &in first,int lane) {
+        Track(squad,first);
+        const int i=ids.find(squad);
+        if (i>=0) { committedPush[uint(i)]=true; lanes[uint(i)]=lane; }
+    }
+
+    // Owner 2026-12-06: the FRONT lane passing nearest `pos`, whoever's seat it is; -1 none. O(lanes x points).
+    int NearestLaneTeam(const AIFloat3 &in pos) {
+        const array<int>@ teams = CoverageLanes::LaneTeams();
+        int best = -1; float nearest = 1e30f;
+        for (uint t = 0; t < teams.length(); ++t) {
+            array<AIFloat3>@ path = CoverageLanes::LaneOf(teams[t]);
+            if (path is null) continue;
+            float d;
+            CoverageLanes::Progress(path, pos, d);
+            if (d < nearest) { nearest = d; best = teams[t]; }
+        }
+        return best;
+    }
+    // Owner 2026-12-06: a squad that moves as one down the lane it stands nearest, and keeps it.
+    void TrackNearestLane(int squad, const AIFloat3 &in pos) {
+        Track(squad, pos);
+        const int i = ids.find(squad);
+        if (i < 0) return;
+        const int team = NearestLaneTeam(pos);
+        if (team >= 0) { homeTeams[uint(i)] = team; laneTeams[uint(i)] = team; }
+        KeepLane(squad);
+        GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " keeps the lane nearest it: " + (team < 0 ? "none (objective fallback)" : "team " + team + "'s lane"), 1);
+    }
 
     void Untrack(uint i) {
+        const int kept = keepLane.find(ids[i]);
+        if (kept >= 0) keepLane.removeAt(uint(kept));
         ids.removeAt(i); goals.removeAt(i); lanes.removeAt(i); switchedAt.removeAt(i); nextCheck.removeAt(i);
+        committedPush.removeAt(i);
         chainKind.removeAt(i); chainId.removeAt(i); chainReverse.removeAt(i); chainEnd.removeAt(i);
         chainRetry.removeAt(i); chainHeldSince.removeAt(i); reached.removeAt(i);
         homeTeams.removeAt(i); laneTeams.removeAt(i);
@@ -83,11 +124,11 @@ namespace BattleSquads {
             }
             CCircuitUnit@ m = ai.GetTeamUnit(aiMilitaryMgr.BattleSquadMember(squad));
             if (m is null) continue;
-            const bool dive = aiMilitaryMgr.BattleSquadDive(squad) == 1;
+            const bool dive = committedPush[i] || aiMilitaryMgr.BattleSquadDive(squad) == 1;
             // owner 2026-12-03: every squad chains, a diving one too once it reaches its backline start
             if (Global::BattleSquads::Chain) Chain(uint(i), m.GetPos(ai.frame), dive);
             const bool chained = chainKind[i] != CHAIN_NONE || chainRetry[i] >= 0;
-            if (!dive && !chained && Global::BattleSquads::LaneSwitch && ai.frame >= nextCheck[i]) {
+            if (!dive && !chained && Global::BattleSquads::LaneSwitch && ai.frame >= nextCheck[i] && keepLane.find(squad) < 0) {
                 nextCheck[i] = ai.frame + AiMax(1, Global::BattleSquads::LaneCheckSeconds) * SECOND;
                 if (homeTeams[i] >= 0) CheckCorridor(uint(i), m); else CheckLane(uint(i), m);
             }
@@ -96,7 +137,10 @@ namespace BattleSquads {
             if (!dive && !chained && laneTeams[i] >= 0) @path = CoverageLanes::LaneOf(laneTeams[i]);
             if (dive && !chained) {
                 // Owner 2026-11-25: a diving heavy squad heads through the front for the enemy's backline.
-                goal = Backline(m.GetPos(ai.frame), goals[i]);
+                if (committedPush[i] && lanes[i]>=0) {
+                    const int k=NearestSample(lanes[i],m.GetPos(ai.frame));
+                    goal=aiBattle.GetLanePoint(lanes[i],float(AiMin(SAMPLES,k+2))/float(SAMPLES));
+                } else goal = Backline(m.GetPos(ai.frame), goals[i]);
             } else if (chainKind[i] != CHAIN_NONE) {
                 // owner 2026-12-03: down the chained lane toward its end, two samples ahead
                 const int k = ChainSample(chainKind[i], chainId[i], chainReverse[i], m.GetPos(ai.frame));
@@ -330,6 +374,7 @@ namespace BattleSquads {
     // the best bot lane), else the enemy start it heads for. O(1) (BestLane: O(lanes)).
     bool CurrentEnd(uint i, bool dive, AIFloat3 &out end) {
         if (dive) {
+            if (committedPush[i] && lanes[i]>=0) { end=aiBattle.GetLanePoint(lanes[i],1.0f); return end.x>=0.0f; }
             // its backline start (Backline), from where the squad is now: on its first update goals[i] is
             // still the rally, which would read as an arrival
             CCircuitUnit@ lead = ai.GetTeamUnit(aiMilitaryMgr.BattleSquadMember(ids[i]));
@@ -494,6 +539,7 @@ namespace BattleSquads {
     void Load() {
         ids.resize(0); goals.resize(0); lanes.resize(0); switchedAt.resize(0); nextCheck.resize(0);
         homeTeams.resize(0); laneTeams.resize(0);
+        committedPush.resize(0);
         chainKind.resize(0); chainId.resize(0); chainReverse.resize(0); chainEnd.resize(0);
         chainRetry.resize(0); chainHeldSince.resize(0); reached.resize(0);
     }

@@ -35,13 +35,11 @@ namespace circuit {
 namespace {
 constexpr float POKE_DIRECTION_MIN_LENGTH_SQ = .5f;
 constexpr float PRESSED_STATIC_TARGET_MULTIPLIER = 2.f;
+constexpr float REFUSED_POCKET = 256.f;   // owner 2026-12-05: refused-shot pocket radius
+constexpr float REFUSED_STAND = 128.f;    // the stand a pocket was refused from
 // Owner 2026-11-07 (priority_min_tech): far above any value/HP score (those are
 // ~0.01-1000 even with commander_priority 100), so the tier always wins.
 constexpr float PRIORITY_TIER_OFFSET = 1.e6f;
-// D-507: a besieging hull just outside its reach of the tower steps in to
-// this many elmos inside that reach, if it is no more than the window out.
-constexpr float SIEGE_STEP_INSIDE = 8.f;
-constexpr float SIEGE_STEP_WINDOW = 96.f;
 // Owner 2026-11-15 (structures_over_slow, Wolverine/Shellshocker): structures and quickly moving
 // units sit one tier above slow or parked units (commanders included) when both are in range; inside
 // a tier the normal score decides. Below PRIORITY_TIER_OFFSET, above any score.
@@ -64,6 +62,10 @@ template<class C> bool SlowMobile(const C& c, float cap) {
     const float limit=std::min(c.def->GetSpeed()*.25f,cap);
     return c.velocity.x*c.velocity.x+c.velocity.z*c.velocity.z<=limit*limit;
 }
+// D-507: a besieging hull just outside its reach of the tower steps in to
+// this many elmos inside that reach, if it is no more than the window out.
+constexpr float SIEGE_STEP_INSIDE = 8.f;
+constexpr float SIEGE_STEP_WINDOW = 96.f;
 }
 using springai::AIFloat3;
 static ranged::Point P(const AIFloat3& p) { return {p.x,p.z}; }
@@ -601,7 +603,7 @@ void CRangedEngagement::UpdateOutrangeAssault(CCircuitUnit* unit,const AIFloat3&
     const auto& p=unit->GetCircuitDef()->GetRangedPolicy();
     float maxRange=0.f;
     for(const auto& w:caps.weapons) maxRange=std::max(maxRange,w.range);
-    const float ring=maxRange*p.rangeFraction;
+    const float flatRing=maxRange*p.rangeFraction;
     int bestId=-1; float best=std::numeric_limits<float>::max(); AIFloat3 bestPos;
     {
         // Hz without the current exemption: the target must still outrange us to stay the target.
@@ -610,7 +612,11 @@ void CRangedEngagement::UpdateOutrangeAssault(CCircuitUnit* unit,const AIFloat3&
             if(c.def==nullptr || c.mobile || c.ghost || !c.armed || c.def->IsAbleToFly()) continue;
             if(p.porcHazardList && p.porcHazardDefs.count(c.def->GetId())==0) continue;
             const float hz=world.Hz(c,p.pressStatic)+StaticMargin(p);
-            if(hz<ring) continue;   // we outrange it: the normal firing ring works
+            if(hz<flatRing*1.4f) {
+                // owner 2026-12-06: our ring is range_fraction of the true reach from here to it (uphill shorter)
+                const float ring=TrueReach(pos,c.pos)*p.rangeFraction;
+                if(hz<ring) continue;   // we outrange it: the normal firing ring works
+            }
             if(c.groundRange>3000.f) continue;   // map-wide specials (Juno) are not porc to walk into
             const float d2=pos.SqDistance2D(c.pos);
             const float reach=hz+600.f;
@@ -649,7 +655,7 @@ void CRangedEngagement::UpdateScreenPoke(CCircuitUnit* unit,const AIFloat3& pos,
     const auto& p=unit->GetCircuitDef()->GetRangedPolicy();
     float maxRange=0.f;
     for(const auto& w:caps.weapons) maxRange=std::max(maxRange,w.range);
-    const float ring=maxRange*p.rangeFraction;
+    const float flatRing=maxRange*p.rangeFraction;
     world.Nearby(pos,maxRange+600.f,pokeNearby);
     const auto& contacts=world.Contacts();
     float best=std::numeric_limits<float>::max();
@@ -657,7 +663,9 @@ void CRangedEngagement::UpdateScreenPoke(CCircuitUnit* unit,const AIFloat3& pos,
         const auto& c=contacts[i];
         if(c.def==nullptr || c.mobile || c.ghost || !c.armed || c.def->IsAbleToFly()) continue;
         if(p.porcHazardList && p.porcHazardDefs.count(c.def->GetId())==0) continue;
-        if(world.Hz(c,p.pressStatic)+StaticMargin(p)<ring) continue;   // we outrange it: the normal firing ring works
+        const float hz=world.Hz(c,p.pressStatic)+StaticMargin(p);
+        // owner 2026-12-06: our ring is range_fraction of the true reach from here to it (uphill shorter)
+        if(hz<flatRing*1.4f && hz<TrueReach(pos,c.pos)*p.rangeFraction) continue;   // we outrange it: the normal firing ring works
         const float d2=pos.SqDistance2D(c.pos);
         if(d2>=best || !world.HasScreen(id,pos,c.pos)) continue;
         best=d2; pokePorc=c.id; pokePos=c.pos;
@@ -691,6 +699,16 @@ bool CRangedEngagement::GhostStructure(const AIFloat3& pos,AIFloat3& goal,const 
     }
     return best<std::numeric_limits<float>::max();
 }
+float CRangedEngagement::TrueReach(const AIFloat3& from,const AIFloat3& to) const
+{
+    float maxRange=0.f;
+    for(const auto& w:caps.weapons) if(!w.fake) maxRange=std::max(maxRange,w.range);
+    AIFloat3 ground=to;
+    ground.y=ai->GetTerrainManager()->GetAreaData()->GetElevationAt(to.x,to.z);
+    float real=0.f;
+    for(const auto& w:caps.weapons) if(!w.fake && w.range>=maxRange*0.9f) real=std::max(real,world.Range(w,from,ground));
+    return real>0.f ? real : maxRange;
+}
 bool CRangedEngagement::March(CCircuitUnit* unit,const AIFloat3& pos,const AIFloat3* objective,float maxRange)
 {
     if(noMarch) return false;
@@ -700,6 +718,8 @@ bool CRangedEngagement::March(CCircuitUnit* unit,const AIFloat3& pos,const AIFlo
     AIFloat3 goal;
     if(objective) goal=*objective; else if(!MarchGoal(pos,goal)) return false;
     goal.y=ai->GetTerrainManager()->GetAreaData()->GetElevationAt(goal.x,goal.z);
+    // Owner 2026-12-06: the stop is range_fraction of the true (height-aware) reach from here to the goal.
+    if(objective) maxRange=TrueReach(pos,goal);
     const float stop=std::max(maxRange*policy.rangeFraction,float(ai->GetPathfinder()->GetSquareSize()));
     if(pos.SqDistance2D(goal)<=stop*stop) { marching=false; return false; }
     // Keep a live, still-legal march towards the same goal.
@@ -1308,11 +1328,6 @@ void CRangedEngagement::UpdateCohort(CCircuitUnit* unit)
             }
         }
     }
-    // D-433: overkill split: a covered target is skipped for the best open
-    // one of the same tier (cohort::OverkillPick); the damping stands otherwise.
-    if(cohort::OverkillPick(policy.overkillSkip && openCommander==bestCommander,best,open)!=best) {
-        best=open; weapon=openWeapon; damage=openDamage; score=openScore;
-    }
     // Owner 2026-11-07 (Sector 318C): ghost porc and blind hazards are static
     // danger for opted-in cohorts, unless the committed cohort already
     // approved that ghost as its assault target. Same reach as live porc.
@@ -1331,6 +1346,11 @@ void CRangedEngagement::UpdateCohort(CCircuitUnit* unit)
         const auto* blind=world.BlindDanger(pos,policy.safetyMargin,depth);
         if(blind && depth>penetration) { danger=blind; penetration=depth; }
     }
+    // D-433: overkill split: a covered target is skipped for the best open
+    // one of the same tier (cohort::OverkillPick); the damping stands otherwise.
+    if(cohort::OverkillPick(policy.overkillSkip && openCommander==bestCommander,best,open)!=best) {
+        best=open; weapon=openWeapon; damage=openDamage; score=openScore;
+    }
     if(policy.fireInRange) {
         // Open only once the existing shot geometry admits an in-range target.
         // Engine auto-acquisition includes target radius and can fire earlier,
@@ -1341,7 +1361,6 @@ void CRangedEngagement::UpdateCohort(CCircuitUnit* unit)
     }
     // D-503: a laid-out group keeps its rows at rest here too (the D-502 rest
     // rule above skipped only the first dispersal); a protected hold stands.
-    // pending-all (owner 2026-11-07): a statically exposed cohort kites out below.
     if(group.target<0 && group.mode==cohort::Mode::HOLD && !(staticExposed && danger && !danger->mobile)
         && (!rowsAtRest || (policy.engagementSeconds>0.f && group.protectedTarget>=0))) {
         // Keep the old idle dispersion/movement; only permit defensive fire
@@ -1484,15 +1503,6 @@ void CRangedEngagement::UpdateCohort(CCircuitUnit* unit)
         }
     }
     if(group.sustainedRush) { danger=nullptr; incoming=nullptr; withdrawalUntil=0; }
-    // D-505: inside our jammer cover a member escapes only a commander or a
-    // reclaimer; a mobile or a tower is fought, not fled.
-    if(group.jammerCover && danger && !danger->def->IsEnemyRoleAny(CCircuitDef::COMM) && !danger->def->IsAbleToReclaim()) {
-        danger=nullptr; incoming=nullptr;
-    }
-    // D-433: the fallback station (no screen left) is held like a tuck: the
-    // kite away from the hunter would otherwise walk the hull into nothing.
-    if(rear && rear->noScreen && rear->stationSet) { danger=nullptr; incoming=nullptr; note.Add(wu::NO_SCREEN); }
-    if(rear && rear->siege && rear->stationSet) note.Add(wu::SIEGE_STATION);
     // Owner 2026-11-03: the danger kite had no leash, so a pursuing enemy walked
     // Thugs straight past their own base. At home (inside home_hold_radius of the
     // base) or already behind it (on the far side from the threat), hold and
@@ -1511,6 +1521,15 @@ void CRangedEngagement::UpdateCohort(CCircuitUnit* unit)
             danger=nullptr; withdrawalUntil=0;
         }
     }
+    // D-505: inside our jammer cover a member escapes only a commander or a
+    // reclaimer; a mobile or a tower is fought, not fled.
+    if(group.jammerCover && danger && !danger->def->IsEnemyRoleAny(CCircuitDef::COMM) && !danger->def->IsAbleToReclaim()) {
+        danger=nullptr; incoming=nullptr;
+    }
+    // D-433: the fallback station (no screen left) is held like a tuck: the
+    // kite away from the hunter would otherwise walk the hull into nothing.
+    if(rear && rear->noScreen && rear->stationSet) { danger=nullptr; incoming=nullptr; note.Add(wu::NO_SCREEN); }
+    if(rear && rear->siege && rear->stationSet) note.Add(wu::SIEGE_STATION);
     if(danger) {
         note.Add(wu::ESCAPE);
         AIFloat3 away=pos-danger->pos; away.Normalize2D();
@@ -2020,6 +2039,8 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
         const bool counted=inMax(c); if(counted) ++inReach;
         if(Spam(policy,c)) { if(counted) ++skSpam; continue; } // owner 2026-10-19: never a priority target
         if(!shunned.empty() && Shunned(c.id)) continue;         // owner 2026-11-23: refused shot / no firing site
+        if(frame<pocketUntil && c.pos.SqDistance2D(pocketPos)<SQUARE(REFUSED_POCKET)
+            && pos.SqDistance2D(pocketFrom)<SQUARE(REFUSED_STAND)) continue;   // owner 2026-12-05: refused pocket from this stand
         if(!c.los && !policy.allowRadar) { if(counted) ++skLos; continue; }
         if((c.mobile && !policy.allowMobile)||(!c.mobile && !policy.allowStatic)) { if(counted) ++skKind; continue; }
         // D-294 (owner correction): artillery and radar are a pairing, so a
@@ -2218,10 +2239,19 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
             // range and trajectory tests pass (cliff lip). After shun_refusals stalls
             // on the same target, leave it and take the next target or objective.
             if(policy.shunSeconds>0.f) {
-                if(refusedTarget!=c.id) { refusedTarget=c.id; refusedCount=0; }
+                // Owner 2026-12-05 (Darkside 34:00): T1 units behind a small cliff took turns as
+                // the target, so the per-id count never reached shun_refusals and the Catapult
+                // held for minutes. Another target in the same pocket from the same stand counts.
+                const bool samePocket=refusedTarget>=0 && refusedPos.SqDistance2D(c.pos)<SQUARE(REFUSED_POCKET)
+                    && refusedFrom.SqDistance2D(pos)<SQUARE(REFUSED_STAND);
+                if(refusedTarget!=c.id && !samePocket) { refusedCount=0; refusedFrom=pos; }
+                refusedTarget=c.id; refusedPos=c.pos;
                 if(++refusedCount>=policy.shunRefusals) {
                     const int refused=c.id;
                     refusedTarget=-1; refusedCount=0;
+                    pocketPos=c.pos; pocketFrom=pos; pocketUntil=frame+int(policy.shunSeconds*FRAMES_PER_SEC);
+                    ai->LOG("RANGED: no-shot pocket unit=%d def=%s at=%.0f,%.0f from=%.0f,%.0f target=%d (%s) seconds=%.0f",
+                        id,def->GetDef()->GetName(),c.pos.x,c.pos.z,pos.x,pos.z,refused,c.def ? c.def->GetDef()->GetName() : "dot",policy.shunSeconds);
                     Shun(refused,"no shot");
                     SelectTarget(unit,-1,-1,0.f);
                     return;

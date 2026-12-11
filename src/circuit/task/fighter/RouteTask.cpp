@@ -95,6 +95,7 @@ void CRouteTask::RemoveAssignee(CCircuitUnit* unit)
 	IFighterTask::RemoveAssignee(unit);
 	ghostFire.erase(unit->GetId());
 	sniping.erase(unit);
+	held.erase(unit);
 	lanes.erase(unit);
     rows.erase(unit);
     const auto slot = formationSlots.find(unit);
@@ -114,6 +115,8 @@ void CRouteTask::RemoveAssignee(CCircuitUnit* unit)
     windowEnd.erase(unit);
     echoPending.erase(unit);
     issueTrace.erase(unit);
+    stalls.erase(unit);
+    lastSkip.erase(unit);
     if (holdPosition) unit->TrySetMoveState(unit->GetCircuitDef()->GetMoveState());
     if (ManagedControl() && hadAssignee && units.empty()) manager->AbortTask(this);
 }
@@ -135,6 +138,93 @@ void CRouteTask::SetTraversal(bool preserve, float radius, bool fight)
 	preserveWaypoints = preserve;
 	arriveRadius = std::isfinite(radius) ? std::clamp(radius, 16.f, 512.f) : 48.f;
 	fightAtEnd = fight;
+}
+
+// Owner 2026-12-07 (Glacial Gap cliff walkers): see RouteTask.h.
+static constexpr float STALL_PROGRESS = SQUARE_SIZE * 6;  // 48 elmos closer resets the clock
+static constexpr int STALL_SKIP_GAP = FRAMES_PER_SEC * 3;   // move-failed skips at most this often
+
+void CRouteTask::SetStallSkip(float seconds)
+{
+	stallFrames = (std::isfinite(seconds) && seconds > 0.f) ? int(std::clamp(seconds, 3.f, 120.f) * FRAMES_PER_SEC) : 0;
+	if (stallFrames == 0) { stalls.clear(); lastSkip.clear(); }
+}
+
+bool CRouteTask::IsBlockedPoint(const AIFloat3& p) const
+{
+	const auto it = blockedPoints.find({int(p.x) / 32, int(p.z) / 32});
+	return (it != blockedPoints.end()) && (it->second >= 2);
+}
+
+bool CRouteTask::StallStep(CCircuitUnit* unit, int frame)
+{
+	if ((unit == nullptr) || (stallFrames <= 0) || !preserveWaypoints || patrol || ManagedControl()) return false;
+	if ((unit->GetTask() != this) || unit->IsDead() || (issuing.count(unit) != 0) || (unitRoutes.count(unit) != 0)) return false;
+	CCircuitAI* circuit = manager->GetCircuit();
+	if ((circuit == nullptr) || (circuit->GetUnitAPI() == nullptr)) return false;
+	float hx = 0.f, hz = 0.f;
+	if (!circuit->GetUnitAPI()->HeadMove(unit->GetId(), hx, hz)) { stalls.erase(unit); return false; }
+	const AIFloat3& pos = unit->GetPos(frame);
+	const float d = std::sqrt(SQUARE(pos.x - hx) + SQUARE(pos.z - hz));
+	auto& s = stalls[unit];
+	if ((s.since < 0) || (SQUARE(s.x - hx) + SQUARE(s.z - hz) > SQUARE(SQUARE_SIZE * 2))) {
+		s.x = hx; s.z = hz; s.best = d; s.since = frame;  // a new head order: new clock
+		return false;
+	}
+	if (d < s.best - STALL_PROGRESS) { s.best = d; s.since = frame; return false; }
+	if (frame - s.since < stallFrames) return false;
+	return SkipHead(unit, frame, "no progress");
+}
+
+bool CRouteTask::SkipHead(CCircuitUnit* unit, int frame, const char* why)
+{
+	if ((unit == nullptr) || (why == nullptr) || route.size() < 2 || (unitRoutes.count(unit) != 0)) return false;
+	CCircuitAI* circuit = manager->GetCircuit();
+	if ((circuit == nullptr) || (circuit->GetUnitAPI() == nullptr)) return false;
+	// The head order's route index: the nearest lane point (GroundGoal may have moved it up to 160).
+	unsigned int head = NearestAheadIndex(unit);
+	float hx = 0.f, hz = 0.f;
+	if (circuit->GetUnitAPI()->HeadMove(unit->GetId(), hx, hz)) {
+		float bestSq = SQUARE(ROUTE_ECHO_TOLERANCE);
+		for (unsigned int i = 0; i < route.size(); ++i) {
+			const AIFloat3 p = LanePoint(unit, i);
+			const float sq = SQUARE(p.x - hx) + SQUARE(p.z - hz);
+			if (sq < bestSq) { bestSq = sq; head = i; }
+		}
+	}
+	if (head + 1 >= route.size()) { stalls.erase(unit); return false; }  // the end: arrival/fight handles it
+	const AIFloat3 blocked = LanePoint(unit, head);
+	const int skips = ++blockedPoints[{int(route[head].x) / 32, int(route[head].z) / 32}];
+	const AIFloat3& pos = unit->GetPos(frame);
+	const auto st = stalls.find(unit);
+	const float waited = (st != stalls.end() && st->second.since >= 0) ? float(frame - st->second.since) / FRAMES_PER_SEC : 0.f;
+	unsigned int next = head + 1;
+	while ((next + 1 < route.size()) && IsBlockedPoint(route[next])) ++next;  // known-blocked points too
+	circuit->LOG("[RouteStall] %s(%i) %s %.0f s at (%.0f, %.0f): waypoint %u/%u (%.0f, %.0f) dist %.0f; sent on from %u (point skipped by %i unit(s))",
+			unit->GetCircuitDef()->GetDef()->GetName(), unit->GetId(), why, waited, pos.x, pos.z,
+			head, unsigned(route.size()), blocked.x, blocked.z, std::sqrt(pos.SqDistance2D(blocked)), next, skips);
+	stalls.erase(unit);
+	lastSkip[unit] = frame;
+	retryUnits.erase(unit);
+	IssueRoute(unit, next);
+	return true;
+}
+
+void CRouteTask::OnUnitMoveFailed(CCircuitUnit* unit)
+{
+	// Owner 2026-12-07: with SetStallSkip a failed move goes on from the next waypoint, not a
+	// 1 s sideways move followed by the same waypoint again. At most once per 3 s per unit;
+	// otherwise (and without SetStallSkip) the usual handling.
+	if ((unit != nullptr) && (stallFrames > 0) && preserveWaypoints && !patrol && !ManagedControl()
+		&& (held.count(unit) == 0) && (engaging.count(unit) == 0) && (sniping.count(unit) == 0)
+		&& (unit->GetTask() == this) && !unit->IsDead())
+	{
+		CCircuitAI* circuit = manager->GetCircuit();
+		const int frame = circuit->GetLastFrame();
+		const auto last = lastSkip.find(unit);
+		if ((last == lastSkip.end() || frame - last->second >= STALL_SKIP_GAP) && SkipHead(unit, frame, "move failed")) return;
+	}
+	IFighterTask::OnUnitMoveFailed(unit);
 }
 
 int CRouteTask::LaneOf(CCircuitUnit* unit) const
@@ -198,6 +288,19 @@ void CRouteTask::Update()
 		CCircuitAI* circuit = manager->GetCircuit();
 		CCircuitDef* def = unit->GetCircuitDef();
 		ObserveProgress(unit);  // spam lanes: which waypoint the live queue is on
+		if (held.count(unit) != 0) continue;  // owner 2026-12-06: its squad holds it to fire (SetHeld)
+        // A defensive formation deliberately replaces individual commander avoidance,
+        // artillery snipe and range micro. Its own controller supplies all movement.
+        if (formationControl) {
+            if (!changed && IsAtEnd(unit)) { retryUnits.erase(unit); continue; }
+            if (!changed && TopUp(unit)) continue;
+            // Arrival leaves an empty queue deliberately. Only a displaced/
+            // failed route requests recovery; reuse the normal route's bounded
+            // idle retry rather than issuing the same MOVE every update.
+            const bool retry=retryUnits.count(unit) && circuit->GetLastFrame()-lastIssue[unit]>=formationRetryFrames;
+            if (changed || retry) { retryUnits.erase(unit); IssueRoute(unit,NearestAheadIndex(unit)); }
+            continue;
+        }
 		// Owner 2026-11-03: the artillery snipe comes before range micro and
 		// ghost fire; the route resumes (below) once it lets go.
 		if (ArtySpamRetreatStep(circuit, unit, circuit->GetLastFrame())) {
@@ -254,7 +357,9 @@ void CRouteTask::Update()
 			engaging.insert(unit);  // owner 2026-11-04 20:03Z: unidentified radar dot in range
 			continue;
 		} else if (GhostFireStep(circuit, unit, unit->GetPos(circuit->GetLastFrame()), circuit->GetLastFrame(),
-				ghostFire[unit->GetId()], ghostSupport)) {
+				ghostFire[unit->GetId()], ghostSupport,
+				ghostVolleys ? def->GetRangedPolicy().ghostVolleys : 0, true,
+				ghostVolleys ? def->GetRangedPolicy().ghostVolleysHeavy : 0)) {
 			// Owner 2026-11-02: a ghost volley pauses the route like range micro;
 			// the route resumes on the next update once it has fired.
 			engaging.insert(unit);
@@ -262,11 +367,15 @@ void CRouteTask::Update()
 		}
 		const bool resume = engaging.erase(unit) != 0;
 		if (resume) circuit->LOG("RANGE: %s(%i) resumes specialist route", def->GetDef()->GetName(), unit->GetId());
+		if (resume) stalls.erase(unit);  // owner 2026-12-07: range micro time is not a stall
+		// Owner 2026-12-07 (SetStallSkip): a head waypoint it cannot reach is skipped.
+		if (!changed && !resume && StallStep(unit, circuit->GetLastFrame())) continue;
         // Owner 2026-11-30: the next 2 route points once the unit is on its
         // last queued leg (MAX_MOVE_WAYPOINTS).
         if (!changed && !resume && TopUp(unit)) continue;
         bool retry=retryUnits.count(unit) && circuit->GetLastFrame()-lastIssue[unit]>=FRAMES_PER_SEC;
-        if (ManagedControl() && retry && circuit->GetCallback()->Unit_HasCommands(unit->GetId())) {
+        if ((ManagedControl() || maxDispatchWaypoints > 0) && retry
+            && circuit->GetCallback()->Unit_HasCommands(unit->GetId())) {
             // Idle events can describe an order just replaced by another
             // callback. Preserve that live queue; only repair an empty one.
             retryUnits.erase(unit);
@@ -290,6 +399,11 @@ void CRouteTask::Update()
 void CRouteTask::OnUnitIdle(CCircuitUnit* unit)
 {
 	if (issuing.count(unit) != 0) return;
+	if (held.count(unit) != 0) return;  // owner 2026-12-06: its squad holds it to fire (SetHeld)
+    if (formationControl) {
+        if (!IsAtEnd(unit)) retryUnits.insert(unit);
+        return;
+    }
     // Idle notifications can arrive after an earlier callback installed the
     // same route. Only an exact live suffix owned by this task may absorb it;
     // STOP, expiry, foreign orders and changed intent still recover at once.
@@ -319,6 +433,7 @@ void CRouteTask::OnUnitIdle(CCircuitUnit* unit)
 
 void CRouteTask::OnUnitDamaged(CCircuitUnit* unit, CEnemyInfo* attacker)
 {
+    if (formationControl) return;
     ArtySpamRetreatDamaged(manager->GetCircuit(), unit, attacker);  // 2026-11-06
     if (seaControl && !combatRetreat) return;
     if (seaControl && repairThreshold > 0.f && unit->GetHealthPercent() < repairThreshold) {
@@ -339,6 +454,33 @@ void CRouteTask::SetRepairThreshold(float value)
 
 bool CRouteTask::SetSeaTarget(int id) { return SetPriorityTarget(id, false); }
 bool CRouteTask::SetNavalTarget(int id) { return SetPriorityTarget(id, true); }
+bool CRouteTask::SetNavalAttack(int id)
+{
+    if (!seaControl || id < 0) return false;
+    CCircuitAI* circuit = manager->GetCircuit();
+    CEnemyInfo* enemy = circuit->GetEnemyInfo(id);
+    if (enemy == nullptr || enemy->GetCircuitDef() == nullptr || !enemy->IsInRadarOrLOS()
+        || enemy->GetCircuitDef()->IsAbleToFly() || enemy->GetUnit() == nullptr) return false;
+    const auto data = enemy->GetData()->GetData();
+    if (data.losStatus & (SEnemyData::LosMask::HIDDEN | SEnemyData::LosMask::NEUTRAL
+        | SEnemyData::LosMask::DYING | SEnemyData::LosMask::DEAD)) return false;
+
+    if (seaTarget >= 0) {
+        for (CCircuitUnit* unit : units) IssuePriorityTarget(unit, -1, navalTarget, landTarget);
+        seaTarget = -1;
+        landTarget = false;
+    }
+    const int timeout = circuit->GetLastFrame() + FRAMES_PER_SEC * 60;
+    for (CCircuitUnit* unit : units) {
+        if (!unit->GetCircuitDef()->HasSubToWater() && !unit->GetCircuitDef()->HasSurfToWater()
+            && !unit->GetCircuitDef()->HasSurfToLand() && !unit->GetCircuitDef()->HasSubToLand()) continue;
+        TRY_UNIT(circuit, unit,
+            unit->GetUnit()->Attack(enemy->GetUnit(),
+                UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);
+        )
+    }
+    return true;
+}
 
 void CRouteTask::IssuePriorityTarget(CCircuitUnit* unit, int id, bool naval, bool land)
 {
@@ -380,6 +522,7 @@ bool CRouteTask::SetPriorityTarget(int id, bool naval)
         if (data.losStatus & (SEnemyData::LosMask::HIDDEN | SEnemyData::LosMask::NEUTRAL
             | SEnemyData::LosMask::DYING | SEnemyData::LosMask::DEAD)) return false;
         if (data.IsIgnore() && (!enemy->GetCircuitDef()->IsIgnore()
+            || enemy->GetUnit() == nullptr
             || enemy->GetUnit()->GetRulesParamFloat("ignoredByAI", 0.f) > 0.f)) return false;
     }
     if (id == seaTarget && naval == navalTarget && !landTarget) return true;
@@ -409,6 +552,7 @@ bool CRouteTask::SetLandTarget(int id)
         if (data.losStatus & (SEnemyData::LosMask::HIDDEN | SEnemyData::LosMask::NEUTRAL
             | SEnemyData::LosMask::DYING | SEnemyData::LosMask::DEAD)) return false;
         if (data.IsIgnore() && (!enemy->GetCircuitDef()->IsIgnore()
+            || enemy->GetUnit() == nullptr
             || enemy->GetUnit()->GetRulesParamFloat("ignoredByAI", 0.f) > 0.f)) return false;
     }
     if (id == seaTarget && (id < 0 || landTarget)) return true;
@@ -558,7 +702,7 @@ bool CRouteTask::TopUp(CCircuitUnit* unit)
 {
     if (issuing.count(unit)!=0 || unit->GetTask()!=this || !WindowOpen(unit)) return false;
     if (airControl && airTarget>=0) return false;  // attacking its air target, not routing
-    if ((sniping.count(unit)!=0) || ArtySnipeOwns(manager->GetCircuit(), unit)) return false;
+    if (!formationControl && ((sniping.count(unit)!=0) || ArtySnipeOwns(manager->GetCircuit(), unit))) return false;
     auto* circuit=manager->GetCircuit();
     const int frame=circuit->GetLastFrame();
     const auto last=lastIssue.find(unit);
@@ -668,7 +812,7 @@ unsigned int CRouteTask::AheadIndex(CCircuitUnit* unit) const
 
 void CRouteTask::IssueDirect(CCircuitUnit* unit)
 {
-	if ((sniping.count(unit) != 0) || ArtySnipeOwns(manager->GetCircuit(), unit)) return;  // ArtySnipeStep owns it (also right after a transfer); resumes after
+	if (!formationControl && ((sniping.count(unit) != 0) || ArtySnipeOwns(manager->GetCircuit(), unit))) return;  // ArtySnipeStep owns it (also right after a transfer); resumes after
 	const auto& route = RouteFor(unit);
 	if (route.empty()) {
 		return;
@@ -697,7 +841,8 @@ void CRouteTask::IssueDirect(CCircuitUnit* unit)
 
 void CRouteTask::IssueRoute(CCircuitUnit* unit, unsigned int fromIdx)
 {
-	if ((sniping.count(unit) != 0) || ArtySnipeOwns(manager->GetCircuit(), unit)) return;  // ArtySnipeStep owns it (also right after a transfer); resumes after
+	if (!formationControl && ((sniping.count(unit) != 0) || ArtySnipeOwns(manager->GetCircuit(), unit))) return;  // ArtySnipeStep owns it (also right after a transfer); resumes after
+	if (held.count(unit) != 0) return;  // owner 2026-12-06: its squad holds it to fire (SetHeld)
     if (airControl && airTarget >= 0) {
         auto* circuit = manager->GetCircuit();
         auto* enemy = circuit->GetEnemyInfo(airTarget);
@@ -722,15 +867,18 @@ void CRouteTask::IssueRoute(CCircuitUnit* unit, unsigned int fromIdx)
     // Only ordinary MOVE legs participate; joining endpoints, reversals and
     // all PATROL/FIGHT transitions retain their original dispatch path.
     if (!patrol && !fightAtEnd && fromIdx < route.size()) {
+        const auto& points = RouteFor(unit);
+        const size_t dispatchEnd = routecommand::DispatchWindowEnd(
+            fromIdx, points.size(), maxDispatchWaypoints);
         std::vector<AIFloat3> projected;
-        projected.reserve(route.size()-fromIdx);
-        for (unsigned int i=fromIdx; i<route.size(); ++i) projected.push_back(LanePoint(unit,i));
+        projected.reserve(dispatchEnd-fromIdx);
+        for (size_t i=fromIdx; i<dispatchEnd; ++i) projected.push_back(LanePoint(unit,i));
         const std::vector<AIFloat3> original = (seaControl && compactMoves) ? projected : std::vector<AIFloat3>{};
         if (seaControl && compactMoves) CompactNavalPolyline(unit, projected);
         // Owner 2026-11-30: at most MAX_MOVE_WAYPOINTS points per dispatch;
         // TopUp sends the next ones. windowEnd maps the last point sent back
         // to its route index (compaction keeps original points, so nearest).
-        unsigned int end = unsigned(route.size());
+        unsigned int end = unsigned(dispatchEnd);
         if (!CapExempt(unit) && projected.size() > MAX_MOVE_WAYPOINTS) {  // air, all-terrain, spam lanes: full route
             projected.resize(MAX_MOVE_WAYPOINTS);
             if (original.empty()) {
@@ -824,15 +972,23 @@ void CRouteTask::IssueRoute(CCircuitUnit* unit, unsigned int fromIdx)
 		if (ManagedControl()) issuedVersion[unit] = version;
 		return;
 	}
-	// A short patrol loops whole; other routes send 2 points (MAX_MOVE_WAYPOINTS).
-	const unsigned int end = (patrol || exempt) ? n : std::min(n, fromIdx + MAX_MOVE_WAYPOINTS);
+	// A short patrol loops whole; other routes retain the legacy 2-point cap
+	// unless script explicitly supplies a dispatch window (TECH flanks).
+	const auto& points = RouteFor(unit);
+	const size_t dispatchLimit = (patrol || exempt) ? 0
+		: (maxDispatchWaypoints > 0 ? maxDispatchWaypoints : MAX_MOVE_WAYPOINTS);
+	const unsigned int end = unsigned(routecommand::DispatchWindowEnd(
+		fromIdx, points.size(), dispatchLimit));
 	windowEnd[unit] = end;
 	TRY_UNIT(circuit, unit,
 		unit->CmdWantedSpeed(NO_SPEED_LIMIT);
-		for (unsigned int i = fromIdx; i < end; ++i) {
+		for (size_t i = fromIdx; i < end; ++i) {
+			// Owner 2026-12-07 (SetStallSkip): a point two units could not reach is left out
+			// (never the first order sent, never the route's end).
+			if ((stallFrames > 0) && (i != fromIdx) && (i + 1 < n) && IsBlockedPoint(route[i])) continue;
 			const short options = (i == fromIdx) ? 0 : UNIT_COMMAND_OPTION_SHIFT_KEY;
 			if (patrol && i > fromIdx) unit->CmdPatrolTo(LanePoint(unit, i), options, timeout);
-			else if (fightAtEnd && i + 1 == route.size()) unit->CmdFightTo(LanePoint(unit, i), options, timeout);
+			else if (fightAtEnd && i + 1 == points.size()) unit->CmdFightTo(LanePoint(unit, i), options, timeout);
 			else unit->CmdMoveTo(LanePoint(unit, i), options, timeout);
 		}
 	)

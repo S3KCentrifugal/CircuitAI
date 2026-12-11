@@ -1,11 +1,13 @@
 #include "control/group/BattleSquads.h"
 #include "module/MilitaryManager.h"
 #include "setup/SetupManager.h"
+#include "spring/SpringUnit.h"
 #include "task/fighter/RangedWorld.h"
 #include "task/fighter/RouteTask.h"
 #include "terrain/TerrainManager.h"
 #include "unit/CircuitDef.h"
 #include "unit/CircuitUnit.h"
+#include "unit/enemy/EnemyUnit.h"
 #include "CircuitAI.h"
 #include "util/Utils.h"
 #include "json/json.h"
@@ -13,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace circuit {
 
@@ -82,6 +85,61 @@ const Lever LEVERS[] = {
     {"screen_leash", &BattleSquadTemplate::screenLeash, -1.f, 2000.f},
     {"withdraw_min", &BattleSquadTemplate::withdrawMin, -1.f, 4000.f},
     {"withdraw_max", &BattleSquadTemplate::withdrawMax, -1.f, 4000.f},
+    {"seek_radius", &BattleSquadTemplate::seekRadius, 0.f, 6000.f},
+    {"target_memory_seconds", &BattleSquadTemplate::targetMemorySeconds, 0.f, 120.f},
+    {"ghost_target_seconds", &BattleSquadTemplate::ghostTargetSeconds, 0.f, 600.f},
+    {"ghost_ignore_seconds", &BattleSquadTemplate::ghostIgnoreSeconds, 0.f, 1800.f},
+    {"ghost_fire", &BattleSquadTemplate::ghostFire, 0.f, 1.f},
+    {"mobile_reach_margin", &BattleSquadTemplate::mobileReachMargin, -1.f, 2000.f},
+    {"stall_seconds", &BattleSquadTemplate::stallSeconds, 0.f, 600.f},
+    {"true_reach", &BattleSquadTemplate::trueReach, 0.f, 1.f},
+    {"fire_first", &BattleSquadTemplate::fireFirst, 0.f, 1.f},
+    {"fire_approach", &BattleSquadTemplate::fireApproach, 0.f, 1000.f},
+    {"fire_hold_seconds", &BattleSquadTemplate::fireHoldSeconds, 2.f, 120.f},
+    {"correction_seconds", &BattleSquadTemplate::correctionSeconds, 0.f, 120.f},
+    {"move_lead", &BattleSquadTemplate::moveLead, 0.f, 3000.f},
+    {"group_step", &BattleSquadTemplate::groupStep, 0.f, 2000.f},
+    {"brush_angle", &BattleSquadTemplate::brushAngle, .1f, 1.4f},
+    {"brush_seconds", &BattleSquadTemplate::brushSeconds, 2.f, 60.f},
+    {"brush_loss", &BattleSquadTemplate::brushLoss, .01f, .2f},
+    {"brush_hurt", &BattleSquadTemplate::brushHurt, .3f, .95f},
+    {"repair_done", &BattleSquadTemplate::repairDone, .9f, 1.f},
+    {"repair_behind", &BattleSquadTemplate::repairBehind, 200.f, 2000.f},
+    {"heavy_margin", &BattleSquadTemplate::heavyMargin, 0.f, 1000.f},
+    {"guard_radius", &BattleSquadTemplate::guardRadius, 100.f, 1000.f},
+    {"breakthrough_ratio", &BattleSquadTemplate::breakthroughRatio, 1.f, 100.f},
+    {"commander_priority", &BattleSquadTemplate::commanderPriority, .01f, 1.f},
+    {"brush_any_tier", &BattleSquadTemplate::brushAnyTier, 0.f, 1.f},
+    {"brush_exchange", &BattleSquadTemplate::brushExchange, 0.f, 1.f},
+    {"move_cap_seconds", &BattleSquadTemplate::moveCapSeconds, 0.f, 60.f},
+    {"engage_move_seconds", &BattleSquadTemplate::engageMoveSeconds, 0.f, 30.f},
+    {"retreat_porc_behind", &BattleSquadTemplate::retreatPorcBehind, -1.f, 3000.f},
+    {"porc_lane_width", &BattleSquadTemplate::porcLaneWidth, 200.f, 5000.f},
+    {"enemy_porc_margin", &BattleSquadTemplate::enemyPorcMargin, -1.f, 1000.f},
+    {"intercept_patrol_seconds", &BattleSquadTemplate::interceptPatrolSeconds, 1.f, 3600.f},
+    {"intercept_patrol_radius", &BattleSquadTemplate::interceptPatrolRadius, 16.f, 500.f},
+    {"intercept_fan", &BattleSquadTemplate::interceptFan, .1f, 2.6f},
+    {"intercept_dodge", &BattleSquadTemplate::interceptDodge, 0.f, 300.f},
+    {"intercept_dodge_seconds", &BattleSquadTemplate::interceptDodgeSeconds, .5f, 30.f},
+    {"intercept_attack_cycle", &BattleSquadTemplate::interceptAttackCycle, 0.f, 60.f},
+    {"intercept_attack_seconds", &BattleSquadTemplate::interceptAttackSeconds, .5f, 30.f},
+    {"sea_depth", &BattleSquadTemplate::seaDepth, 0.f, 500.f},  // owner 2026-12-09 sea rule
+    // owner 2026-12-06 lane reserve (ReserveSquads.cpp)
+    {"listed_artillery_only", &BattleSquadTemplate::listedArtilleryOnly, 0.f, 1.f},
+    {"reserve_alert", &BattleSquadTemplate::reserveAlert, 100.f, 4000.f},
+    {"reserve_leash", &BattleSquadTemplate::reserveLeash, 100.f, 5000.f},
+    {"reserve_calm_seconds", &BattleSquadTemplate::reserveCalmSeconds, 0.f, 60.f},
+    {"snipe_radius", &BattleSquadTemplate::snipeRadius, 0.f, 5000.f},
+    {"snipe_leash", &BattleSquadTemplate::snipeLeash, 0.f, 4000.f},
+    {"snipe_min_range", &BattleSquadTemplate::snipeMinRange, 0.f, 3000.f},
+    {"collapse_size", &BattleSquadTemplate::collapseSize, 0.f, 200.f},
+    {"collapse_band", &BattleSquadTemplate::collapseBand, 100.f, 5000.f},
+    {"collapse_check_seconds", &BattleSquadTemplate::collapseCheckSeconds, 1.f, 60.f},
+    {"collapse_resist", &BattleSquadTemplate::collapseResist, .05f, 10.f},
+    {"collapse_scan", &BattleSquadTemplate::collapseScan, 200.f, 5000.f},
+    {"collapse_step", &BattleSquadTemplate::collapseStep, 100.f, 3000.f},
+    {"collapse_cooldown_seconds", &BattleSquadTemplate::collapseCooldownSeconds, 0.f, 900.f},
+    {"collapse_base_skip", &BattleSquadTemplate::collapseBaseSkip, 0.f, 6000.f},
     {"period", &BattleSquadTemplate::period, 0.5f, 30.f},
     {"log", &BattleSquadTemplate::log, 0.f, 1.f},
 };
@@ -101,8 +159,9 @@ void CBattleSquads::ReadConfig(const Json::Value& root)
         t.name = name;
         for (const std::string& key : j.getMemberNames()) {
             const Json::Value& v = j[key];
-            if (key == "screen" || key == "utility" || key == "artillery") {
-                std::vector<int>& list = key == "screen" ? t.screen : (key == "utility" ? t.utility : t.artillery);
+            if (key == "screen" || key == "utility" || key == "artillery" || key == "heavy_porc" || key == "ignored_cover") {
+                std::vector<int>& list = key == "screen" ? t.screen : (key == "utility" ? t.utility :
+                    (key == "heavy_porc" ? t.heavyPorc : (key == "ignored_cover" ? t.ignoredCover : t.artillery)));
                 if (!v.isArray()) { ai->LOG("SQUAD: %s.%s: not an array", name.c_str(), key.c_str()); continue; }
                 for (const auto& unit : v) {
                     // Another faction's file may list types this game lacks: skipped quietly.
@@ -144,7 +203,8 @@ CBattleSquads::Rank CBattleSquads::RankOf(const BattleSquadTemplate& t, const CC
     if (std::binary_search(t.artillery.begin(), t.artillery.end(), id)) return Rank::ARTILLERY;
     if (std::binary_search(t.utility.begin(), t.utility.end(), id)) return Rank::UTILITY;
     if (std::binary_search(t.screen.begin(), t.screen.end(), id)) return Rank::SCREEN;
-    if (def->IsRoleArty()) return Rank::ARTILLERY;
+    // owner 2026-12-06 lane reserve: listed_artillery_only keeps unlisted guns out of the back row
+    if (def->IsRoleArty() && t.listedArtilleryOnly <= 0.f) return Rank::ARTILLERY;
     if (def->IsRoleSupport() || def->IsRoleAA()) return Rank::UTILITY;
     return Rank::SCREEN;
 }
@@ -176,7 +236,30 @@ bool CBattleSquads::Add(int squad, CCircuitUnit* unit)
     m.id = id; m.rank = RankOf(templates[s.tmpl], unit->GetCircuitDef()); m.joined = ai->GetLastFrame();
     s.members.push_back(m);
     squadOf[id] = squad;
+    if(s.defense) {
+        unit->ClearPriorityTarget();
+        unit->SetMicroUntil(-1);
+        unit->SetCommanderTarget(-1,ai->GetLastFrame());
+    }
     return true;
+}
+
+bool CBattleSquads::ControlsDefensiveFire(const CCircuitUnit* unit) const
+{
+    if(!unit) return false;
+    const auto member=squadOf.find(unit->GetId());
+    if(member==squadOf.end()) return false;
+    const auto squad=squads.find(member->second);
+    return squad!=squads.end() && squad->second.defense!=0 && unit->GetTask()==squad->second.route;
+}
+
+bool CBattleSquads::Owns(const CCircuitUnit* unit) const
+{
+    if (unit == nullptr) return false;
+    const auto member = squadOf.find(unit->GetId());
+    if (member == squadOf.end()) return false;
+    const auto squad = squads.find(member->second);
+    return squad != squads.end() && squad->second.route != nullptr && unit->GetTask() == squad->second.route;
 }
 
 bool CBattleSquads::Launch(int squad)
@@ -241,6 +324,29 @@ bool CBattleSquads::Release(int squad, const char* why)
     return true;
 }
 
+bool CBattleSquads::Remove(int squad, int unitId)
+{
+    const auto owner = squadOf.find(unitId);
+    if (owner == squadOf.end() || owner->second != squad) return false;
+    squadOf.erase(owner);
+    const auto it = squads.find(squad);
+    if (it == squads.end()) return true;
+    Squad& s = it->second;
+    for (auto m = s.members.begin(); m != s.members.end(); ++m) {
+        if (m->id != unitId) continue;
+        if (s.defense != 0) {
+            CCircuitUnit* unit = ai->GetTeamUnit(unitId);
+            if (unit != nullptr && unit->GetTask() == s.route) unit->ClearPriorityTarget();
+        }
+        if (updating) m->id = -1;   // pruned by the next decision (GetTeamUnit(-1) is null)
+        else s.members.erase(m);
+        break;
+    }
+    if (templates[s.tmpl].log > 0.f)
+        ai->LOG("SQUAD: remove squad=%i unit=%i members=%u frame=%i", squad, unitId, unsigned(s.members.size()), ai->GetLastFrame());
+    return true;
+}
+
 // The squad's members go back to their ordinary tasks: the route ends, its
 // units go idle and MakeTask finds them in no squad.
 void CBattleSquads::Drop(int squadId, const char* why)
@@ -248,6 +354,10 @@ void CBattleSquads::Drop(int squadId, const char* why)
     const auto it = squads.find(squadId);
     if (it == squads.end()) return;
     CRouteTask* route = it->second.route;
+    if (it->second.defense) for (const Member& m : it->second.members) {
+        auto u = ai->GetTeamUnit(m.id);
+        if (u && u->GetTask() == route) u->ClearPriorityTarget();
+    }
     for (const Member& m : it->second.members) squadOf.erase(m.id);
     ai->LOG("SQUAD: release squad=%i label=%s members=%u why=%s killed=%.0f lost=%.0f frame=%i",
         squadId, it->second.label.c_str(), unsigned(it->second.members.size()), why,
@@ -357,7 +467,7 @@ float CBattleSquads::PathFriends(const std::vector<AIFloat3>& path, float width,
     float total = 0.f;
     const float w2 = width * width;
     for (const auto& [id, s] : squads) {
-        if (id == exceptSquad || !s.launched || s.homeward || !Valid(s.anchor)) continue;
+        if (id == exceptSquad || !s.launched || s.homeward || s.reserve || !Valid(s.anchor)) continue;   // a reserve stays home
         for (const AIFloat3& p : path) {
             if (s.anchor.SqDistance2D(p) <= w2) { total += s.own; break; }
         }
@@ -372,6 +482,11 @@ CRouteTask* CBattleSquads::EnsureRoute(Squad& s)
     s.route = static_cast<CRouteTask*>(task);
     s.route->SetTraversal(false, 96.f, false);
     s.route->SetHoldPosition(true);   // they stand on their slots and fire at will; no chasing
+    s.route->SetFormationControl(s.defense != 0);
+    // Owner 2026-12-07 move cap: a hull idle short of its slot is recovered by the squad's own capped orders.
+    if (s.defense > 1 && templates[s.tmpl].moveCapSeconds > 0.f)
+        s.route->SetFormationRetryFrames(int(templates[s.tmpl].moveCapSeconds * FRAMES_PER_SEC));
+    s.route->SetGhostVolleys(templates[s.tmpl].ghostFire > 0.f);   // owner 2026-12-06: squad guns fire on ghost porc
     s.route->SetRoute({Valid(s.anchor) ? s.anchor : s.rally});
     for (Member& m : s.members) m.sent = NONE_POS;
     return s.route;
@@ -396,6 +511,11 @@ void CBattleSquads::UnitDestroyed(CCircuitUnit* unit, int frame)
     const auto gone = std::find_if(q.members.begin(), q.members.end(), [&](const Member& m) { return m.id == unit->GetId(); });
     if (gone == q.members.end()) return;
     if (gone->rank != Rank::ARTILLERY) q.frontDeaths += unit->GetCircuitDef()->GetHealth();  // the collapse rate counts deaths
+    // Sensors and flak count as losses too. Keep the combat cohort as the
+    // denominator: utility deaths then make the retreat budget conservative,
+    // while non-ground weapons never inflate the required firing majority.
+    if (q.defense > 1 && gone->enteredPass==q.passFrame
+        && (q.phase == defensive::Phase::APPROACH || q.phase == defensive::Phase::SWEEP || q.phase == defensive::Phase::PEEL)) ++q.passLost;
     // The field life per rank is the A/B measure: does the screen soak for the guns?
     if (t.log > 0.f) ai->LOG("SQUAD: lost squad=%i unit=%s %i rank=%s life=%i launched=%i left=%u frame=%i", q.id,
         unit->GetCircuitDef()->GetDef()->GetName(), unit->GetId(), squad_formation::Name(gone->rank),
@@ -427,6 +547,7 @@ bool CBattleSquads::Claim(Squad& s, CCircuitUnit* unit)
     if (task == route) return true;
     if (type == IUnitTask::Type::FIGHTER
         && static_cast<IFighterTask*>(task)->GetFightType() == IFighterTask::FightType::ROUTE) return false;
+    if(s.defense) unit->SetMicroUntil(-1);
     military->AssignTask(unit, route);
     unit->TrySetFireState(CCircuitDef::FireType::OPEN);
     return true;
@@ -444,16 +565,13 @@ float CBattleSquads::GhostDepth(const AIFloat3& p, float margin, float maxRange)
     return worst;
 }
 
-// The height-aware distance from `target` at which `unit`'s longest ground
-// weapon still reaches, standing along `dir` (target -> squad). O(weapons x 3).
-float CBattleSquads::StandoffFor(CCircuitUnit* unit, const AIFloat3& target, ranged::Point dir, float fraction)
+// A def's longest ground-capable weapon, else its longest; nullptr if unarmed. O(W).
+static const CRangedWorld::Weapon* GroundWeapon(CRangedWorld* world, int land, CCircuitDef* def)
 {
-    auto world = military->GetRangedWorld();
-    const auto& caps = world->CapabilitiesFor(unit->GetCircuitDef());
+    const auto& caps = world->CapabilitiesFor(def);
     // Owner 2026-12-02: only weapons that can hit a ground target count. Lance (legrail) and the
     // missile trucks carry a longer air-only weapon; standing at its reach left Lance's 650 ground
     // laser out of range. A unit with no ground-capable weapon keeps the longest one.
-    const int land = ai->GetLandCategory();
     const CRangedWorld::Weapon* best = nullptr;
     const CRangedWorld::Weapon* any = nullptr;
     for (const auto& w : caps.weapons) {
@@ -461,9 +579,90 @@ float CBattleSquads::StandoffFor(CCircuitUnit* unit, const AIFloat3& target, ran
         if (any == nullptr || w.range > any->range) any = &w;
         if ((w.category & land) != 0 && (best == nullptr || w.range > best->range)) best = &w;
     }
-    if (best == nullptr) best = any;
+    return best != nullptr ? best : any;
+}
+
+float CBattleSquads::TrueReach(CCircuitDef* def, const AIFloat3& from, const AIFloat3& to, bool groundOnly)
+{
+    const CRangedWorld::Weapon* w = def != nullptr ? GroundWeapon(military->GetRangedWorld().get(), ai->GetLandCategory(), def) : nullptr;
+    if (w == nullptr || (groundOnly && (w->category & ai->GetLandCategory()) == 0)) return 0.f;   // an AA-only enemy is no threat to guns
+    return military->GetRangedWorld()->Range(*w, from, to);
+}
+
+// Owner 2026-12-09 sea rule (Glacial Gap: FRONT battlegroups ordered into the sea band and toward the far shore
+// they could not reach stood in the water for 10 minutes). Hulls that float, hover, dive or fly keep the sea.
+bool CBattleSquads::SeaCapable(const CCircuitDef* def)
+{
+    return def == nullptr || def->IsAbleToFly() || def->IsFloater() || def->IsSurfer() || def->IsAbleToDive()
+        || def->IsAmphibious() || def->IsSubmarine();
+}
+
+bool CBattleSquads::InSea(const AIFloat3& p, float depth) const
+{
+    return depth > 0.f && ai->GetTerrainManager()->GetAreaData()->GetElevationAt(p.x, p.z) < -depth;
+}
+
+// The deepest sea_depth any template asks for, for checks with no template (Pressure, CommanderState). O(T).
+float CBattleSquads::SeaDepthAny() const
+{
+    float depth = 0.f;
+    for (const auto& t : templates) depth = std::max(depth, t.seaDepth);
+    return depth;
+}
+
+// Most armed hulls are land-only (ties count as land). O(M).
+bool CBattleSquads::LandBound(const Squad& s) const
+{
+    int land = 0, sea = 0;
+    for (const auto& m : s.members) {
+        if (m.rank == Rank::UTILITY) continue;
+        CCircuitUnit* u = ai->GetTeamUnit(m.id);
+        if (u == nullptr) continue;
+        if (SeaCapable(u->GetCircuitDef())) ++sea; else ++land;
+    }
+    return land > 0 && land >= sea;
+}
+
+// A land-only hull's slot in the sea moves to the first dry ground its own area reaches, walking from the slot
+// toward the hull, then toward base; false: none (keep the last order). O(1) when dry, else up to 128 lookups.
+bool CBattleSquads::DryPoint(CCircuitUnit* unit, AIFloat3& point, float depth)
+{
+    if (depth <= 0.f || unit == nullptr || SeaCapable(unit->GetCircuitDef()) || !InSea(point, depth)) return true;
+    auto terrain = ai->GetTerrainManager();
+    const AIFloat3 here = unit->GetPos(ai->GetLastFrame());
+    const AIFloat3 base = ai->GetSetupManager()->GetBasePos();
+    for (const AIFloat3& toward : {here, base}) {
+        const float dist = std::sqrt(point.SqDistance2D(toward));
+        const int steps = std::clamp(int(dist / 64.f) + 1, 1, 64);
+        for (int k = 1; k <= steps; ++k) {
+            const float f = float(k) / float(steps);
+            AIFloat3 q(point.x + (toward.x - point.x) * f, 0.f, point.z + (toward.z - point.z) * f);
+            CTerrainManager::CorrectPosition(q);
+            if (InSea(q, depth) || !terrain->CanMoveToPos(unit->GetArea(), q)) continue;
+            q.y = terrain->GetAreaData()->GetElevationAt(q.x, q.z);
+            point = q;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The height-aware distance from `target` at which `unit`'s longest ground
+// weapon still reaches, standing along `dir` (target -> squad). O(weapons x 3).
+float CBattleSquads::StandoffFor(CCircuitUnit* unit, const AIFloat3& target, ranged::Point dir, float fraction)
+{
+    if (unit == nullptr || unit->GetCircuitDef() == nullptr) return 0.f;
+    // Owner 2026-12-07 (Juggernaut/Titan "engage_weapon"): the engage weapon (their beam laser) at its
+    // own fraction (98%) of its true reach, not the longer rockets at the template's fraction.
+    if (const CRangedWorld::Weapon* engage = military->GetRangedWorld()->EngageWeapon(unit->GetCircuitDef(), ai->GetLandCategory())) {
+        const float f = unit->GetCircuitDef()->GetEngageFraction();
+        const float r = military->GetRangedWorld()->StandoffRange(*engage, target, AIFloat3(dir.x, 0.f, dir.z), f);
+        return r > 0.f ? r : engage->range * f * .5f;
+    }
+    const CRangedWorld::Weapon* best = GroundWeapon(military->GetRangedWorld().get(), ai->GetLandCategory(), unit->GetCircuitDef());
     if (best == nullptr) return unit->GetCircuitDef()->GetMaxRange() * fraction;
-    const float r = world->StandoffRange(*best, target, AIFloat3(dir.x, 0.f, dir.z), fraction);
+    // Height-aware (CRangedWorld::StandoffRange): fraction x the true reach from the stand itself.
+    const float r = military->GetRangedWorld()->StandoffRange(*best, target, AIFloat3(dir.x, 0.f, dir.z), fraction);
     return r > 0.f ? r : best->range * fraction * .5f;
 }
 
@@ -530,11 +729,13 @@ void CBattleSquads::Update()
 {
     if (squads.empty()) return;
     const int frame = ai->GetLastFrame();
+    updating = true;
     for (auto& [id, s] : squads) {
         if (frame < s.nextFrame) continue;
         s.nextFrame = frame + std::max(1, int(templates[s.tmpl].period * FRAMES_PER_SEC));
         Decide(s, frame);
     }
+    updating = false;
     // Releases change the squad map: applied once the loop is over.
     std::vector<std::pair<int, std::string>> done;
     done.swap(releases);
@@ -548,12 +749,19 @@ void CBattleSquads::Decide(Squad& s, int frame)
     AIFloat3 centre, gunCentre; int counted = 0, armed = 0, guns = 0;
     float own = 0.f, frontHp = 0.f, frontMax = 0.f;
     bool hasUtility = false, hasArtillery = false;
+    gunSpots.clear();
     for (auto it = s.members.begin(); it != s.members.end();) {
         CCircuitUnit* unit = ai->GetTeamUnit(it->id);
         if (unit == nullptr || unit->IsDead()) { squadOf.erase(it->id); it = s.members.erase(it); continue; }
         if (!Claim(s, unit)) {
             if (templates[s.tmpl].log > 0.f) ai->LOG("SQUAD: taken squad=%i unit=%i by another route frame=%i", s.id, it->id, frame);
             squadOf.erase(it->id); it = s.members.erase(it); continue;
+        }
+        if (s.defense && unit->GetTask()!=s.route) {
+            static const bool traceMotion=std::getenv("CIRCUIT_TRACE_DEFENSE")!=nullptr;
+            if(traceMotion) ai->LOG("DEFENSE: delegated squad=%i id=%i task=%i frame=%i",s.id,it->id,
+                unit->GetTask() ? int(unit->GetTask()->GetType()) : -1,frame);
+            ++it; continue;
         }
         if (frame - it->fireFrame >= 15 * FRAMES_PER_SEC) { unit->TrySetFireState(CCircuitDef::FireType::OPEN); it->fireFrame = frame; }
         centre += unit->GetPos(frame); ++counted;
@@ -565,7 +773,10 @@ void CBattleSquads::Decide(Squad& s, int frame)
         else {
             ++armed;
             own += unit->GetCircuitDef()->GetCostM() * std::clamp(unit->GetHealthPercent(), 0.f, 1.f);
-            if (it->rank == Rank::ARTILLERY) { hasArtillery = true; gunCentre += unit->GetPos(frame); ++guns; }
+            if (it->rank == Rank::ARTILLERY) {
+                hasArtillery = true; gunCentre += unit->GetPos(frame); ++guns;
+                if (t.mobileReachMargin >= 0.f) gunSpots.push_back(unit->GetPos(frame));   // owner 2026-12-06: who can fire on the guns
+            }
         }
         ++it;
     }
@@ -576,6 +787,9 @@ void CBattleSquads::Decide(Squad& s, int frame)
     }
     centre *= 1.f / float(counted);
     gunCentre = guns > 0 ? gunCentre * (1.f / float(guns)) : centre;
+    if (s.defense != 0) { DecideDefense(s, t, centre, frame); return; }
+    // Owner 2026-12-06: a lane reserve holds behind the front porc (ReserveSquads.cpp), never merges or walks home.
+    if (s.reserve) { DecideReserve(s, t, centre, own, hasUtility, hasArtillery, frame); return; }
     s.rows = squad_formation::Stack(hasUtility, hasArtillery, t.utilityAhead, t.screenAhead);
     // Owner 2026-12-03: heavy attack on the front -> it collapses onto the guns (Place). O(1).
     if (s.frontFrame >= 0 && frame > s.frontFrame && frontMax > 0.f) {
@@ -616,18 +830,66 @@ void CBattleSquads::Decide(Squad& s, int frame)
     // armed one within engage_radius, else the nearest structure there.
     auto world = military->GetRangedWorld();
     world->Refresh();  // idempotent per frame
-    world->Nearby(centre, std::max(t.threatRadius, t.engageRadius), nearby);
+    // Owner 2026-12-06: seek_radius searches around the guns; the query covers it from the centre.
+    const bool seeking = t.seekRadius > 0.f && hasArtillery && !s.dive && !s.homeward;
+    const float query = std::max({t.threatRadius, t.engageRadius,
+        seeking ? t.seekRadius + std::sqrt(centre.SqDistance2D(gunCentre)) : 0.f});
+    world->Nearby(centre, query, nearby);
     const auto& contacts = world->Contacts();
     float hostile = 0.f, nearestArmed = 0.f, nearestOther = 0.f;
     int armedTarget = -1, otherTarget = -1;
+    // Owner 2026-12-06 (seek_radius): the nearest armed / unarmed-structure contact to the guns.
+    int seekArmed = -1, seekOther = -1; float seekArmedD = 0.f, seekOtherD = 0.f;
+    // Owner 2026-12-06 (headless A/B, Carrot Mountains: a seeking squad chased targets 5,000 elmos into
+    // the enemy base past a 22-unit enemy squad that could not reach the guns yet, and died): the
+    // seek area's pressure = every armed mobile within seek_radius of the guns plus the structures that
+    // reach them. While it is at least overwhelm_ratio x our value the squad does not seek (no seek,
+    // ghost or remembered aim; contacts within engage_radius still apply).
+    float pressure = 0.f;
+    // Owner 2026-12-09 sea rule: a land-bound squad neither targets nor counts contacts standing in the sea.
+    const bool landBound = t.seaDepth > 0.f && LandBound(s);
     for (int i : nearby) {
         const auto& c = contacts[i];
         if (c.def == nullptr || c.def->IsAbleToFly() || c.pos.y < -20.f) continue;
+        if (landBound && InSea(c.pos, t.seaDepth)) continue;
         const float d = c.pos.SqDistance2D(centre);
         // Owner 2026-12-05: with static_reach_margin, a structure counts only while it reaches the guns.
-        const bool reaches = c.mobile || t.staticReachMargin < 0.f
-            || c.pos.SqDistance2D(gunCentre) <= (c.groundRange + t.staticReachMargin) * (c.groundRange + t.staticReachMargin);
-        if (c.armed && d <= t.threatRadius * t.threatRadius && reaches) {
+        // Owner 2026-12-06 (true_reach, "do not count an enemy unit as a threat unless their guns are within that
+        // unit's range exactly"): its height-aware reach to each gun where it stands, + margin (0 in the template).
+        bool reaches = c.mobile || t.staticReachMargin < 0.f;
+        if (!reaches && t.trueReach > 0.f && !gunSpots.empty()) {
+            for (const AIFloat3& g : gunSpots) {
+                const float r = TrueReach(c.def, c.pos, g, true) + t.staticReachMargin;
+                if (r > 0.f && c.pos.SqDistance2D(g) <= r * r) { reaches = true; break; }
+            }
+        } else if (!reaches) {
+            reaches = c.pos.SqDistance2D(gunCentre) <= (c.groundRange + t.staticReachMargin) * (c.groundRange + t.staticReachMargin);
+        }
+        // Owner 2026-12-06: porc still in its 20 s build grace cannot fire yet (a target, not a threat).
+        if (reaches && !c.mobile && t.staticReachMargin >= 0.f) {
+            const CEnemyInfo* e = ai->GetEnemyInfo(c.id);
+            if (e != nullptr && e->IsBeingBuilt()) reaches = false;
+        }
+        // Owner 2026-12-06 (mobile_reach_margin): a mobile counts only while a gun stands in its reach + margin.
+        if (reaches && c.mobile && c.armed && !gunSpots.empty()) {
+            reaches = false;
+            for (const AIFloat3& g : gunSpots) {
+                const float r = (t.trueReach > 0.f ? TrueReach(c.def, c.pos, g, true) : c.groundRange) + t.mobileReachMargin;
+                if (r > 0.f && c.pos.SqDistance2D(g) <= r * r) { reaches = true; break; }
+            }
+        }
+        if (seeking) {
+            const float g = c.pos.SqDistance2D(gunCentre);
+            if (c.armed && g <= t.seekRadius * t.seekRadius && (c.mobile || reaches)) {
+                const float health = c.def->GetHealth() > 0.f ? std::clamp(c.health / c.def->GetHealth(), 0.f, 1.f) : 1.f;
+                pressure += c.cost * health * (c.mobile ? 1.f : t.staticWeight);
+            }
+            if (g <= t.seekRadius * t.seekRadius) {
+                if (c.armed) { if (seekArmed < 0 || g < seekArmedD) { seekArmed = i; seekArmedD = g; } }
+                else if (!c.mobile) { if (seekOther < 0 || g < seekOtherD) { seekOther = i; seekOtherD = g; } }
+            }
+        }
+        if (c.armed && (d <= t.threatRadius * t.threatRadius || (seeking && t.mobileReachMargin >= 0.f)) && reaches) {
             const float health = c.def->GetHealth() > 0.f ? std::clamp(c.health / c.def->GetHealth(), 0.f, 1.f) : 1.f;
             hostile += c.cost * health * (c.mobile ? 1.f : t.staticWeight);
         }
@@ -642,19 +904,23 @@ void CBattleSquads::Decide(Squad& s, int frame)
     // their own rules); nearest such structure within engage_radius. O(M + nearby + ghosts).
     int assaultIndex = -1;
     if (t.outrangeAssaultRatio > 0.f && !s.homeward && !s.dive) {
-        float guns = 0.f;
+        float guns = 0.f; CCircuitDef* gunDef = nullptr;
         for (const Member& m : s.members) {
             if (m.rank != Rank::ARTILLERY) continue;
             CCircuitUnit* unit = ai->GetTeamUnit(m.id);
             if (unit == nullptr || !unit->GetCircuitDef()->GetRangedPolicy().outrangeAssault) continue;
-            guns = std::max(guns, unit->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND));
+            const float r = unit->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND);
+            if (r > guns) { guns = r; gunDef = unit->GetCircuitDef(); }
         }
         float nearestPorc = 0.f;
         if (guns > 0.f) for (int i : nearby) {
             const auto& c = contacts[i];
             // Map-wide specials (Juno, reach 32000) are not porc to walk into.
-            if (c.def == nullptr || c.mobile || c.ghost || !c.armed || c.def->IsAbleToFly() || c.groundRange < guns * t.rangeFraction
-                || c.groundRange > MAX_ASSAULT_REACH) continue;
+            if (c.def == nullptr || c.mobile || c.ghost || !c.armed || c.def->IsAbleToFly() || c.groundRange > MAX_ASSAULT_REACH) continue;
+            if (landBound && InSea(c.pos, t.seaDepth)) continue;   // owner 2026-12-09 sea rule
+            // owner 2026-12-06 true_reach: it outranges us when its reach beats range_fraction of our true reach to it
+            const float ours = (t.trueReach > 0.f && gunDef != nullptr) ? TrueReach(gunDef, gunCentre, c.pos) : guns;
+            if (c.groundRange < ours * t.rangeFraction) continue;
             const float d = c.pos.SqDistance2D(centre);
             if (d > t.engageRadius * t.engageRadius || (assaultIndex >= 0 && d >= nearestPorc)) continue;
             assaultIndex = i; nearestPorc = d;
@@ -691,12 +957,84 @@ void CBattleSquads::Decide(Squad& s, int frame)
             float(frame - s.assaultSince) / FRAMES_PER_SEC, frame);
         s.assaultPorc = -1; s.assaultSince = -1;
     }
-    s.target = targetIndex >= 0 ? contacts[targetIndex].id : -1;
+    // Owner 2026-12-06: the aim is a place: the contact picked above, the seek pick around the guns
+    // (seek_radius, a ghost structure with ghost_target_seconds) or the remembered target
+    // (target_memory_seconds). aimReach: an armed structure's ground reach (the screen holds outside it).
+    bool aim = targetIndex >= 0;
+    AIFloat3 aimPos = aim ? contacts[targetIndex].pos : NONE_POS;
+    int aimId = aim ? contacts[targetIndex].id : -1;
+    float aimReach = (aim && targetIndex != assaultIndex && !contacts[targetIndex].mobile && contacts[targetIndex].armed)
+        ? contacts[targetIndex].groundRange : 0.f;
+    const char* aimFrom = aim ? "contact" : "none";
+    const bool pressed = seeking && t.overwhelmRatio > 0.f && pressure > 0.f && pressure >= own * t.overwhelmRatio;
+    if (seeking && assaultIndex < 0 && !pressed) {
+        const int pick = seekArmed >= 0 ? seekArmed : seekOther;
+        // A ghost armed structure nearer than any seen armed contact. O(G) for G ghosts of this side,
+        // plus O(A) per ghost in range for the A ghosts this squad aimed at (a handful).
+        const CRangedWorld::Contact* ghost = nullptr; float ghostD = 0.f;
+        if (t.ghostTargetSeconds > 0.f) {
+            const int window = int(t.ghostTargetSeconds * FRAMES_PER_SEC), ignore = int(t.ghostIgnoreSeconds * FRAMES_PER_SEC);
+            s.ghostAims.erase(std::remove_if(s.ghostAims.begin(), s.ghostAims.end(), [&](const Squad::GhostAim& a) {
+                return a.until >= 0 ? frame > a.until : frame - a.since > window + ignore; }), s.ghostAims.end());
+            for (const auto& g : world->Ghosts()) {
+                if (g.def == nullptr || !g.armed || g.mobile || g.def->IsAbleToFly()) continue;
+                if (landBound && InSea(g.pos, t.seaDepth)) continue;   // owner 2026-12-09 sea rule
+                const float d = g.pos.SqDistance2D(gunCentre);
+                if (d > t.seekRadius * t.seekRadius || (seekArmed >= 0 && d >= seekArmedD) || (ghost != nullptr && d >= ghostD)) continue;
+                auto a = std::find_if(s.ghostAims.begin(), s.ghostAims.end(), [&](const Squad::GhostAim& x) { return x.id == g.id; });
+                if (a != s.ghostAims.end()) {
+                    if (a->until >= 0) continue;   // left for ghost_ignore_seconds
+                    if (frame - a->since > window) {
+                        a->until = frame + ignore;
+                        if (t.log > 0.f) ai->LOG("SQUAD: ghost aim over squad=%i label=%s ghost=%i (%s) after=%is frame=%i",
+                            s.id, s.label.c_str(), g.id, g.def->GetDef()->GetName(), (frame - a->since) / FRAMES_PER_SEC, frame);
+                        continue;
+                    }
+                }
+                ghost = &g; ghostD = d;
+            }
+        }
+        if (ghost != nullptr) {
+            aim = true; aimPos = ghost->pos; aimId = ghost->id; aimReach = ghost->groundRange; aimFrom = "ghost";
+            if (std::none_of(s.ghostAims.begin(), s.ghostAims.end(), [&](const Squad::GhostAim& x) { return x.id == ghost->id; }))
+                s.ghostAims.push_back({ghost->id, frame, -1});
+        } else if (pick >= 0) {
+            const auto& c = contacts[pick];
+            aim = true; aimPos = c.pos; aimId = c.id; aimReach = (!c.mobile && c.armed) ? c.groundRange : 0.f; aimFrom = "seek";
+        }
+    }
+    if (aim) {
+        s.memPos = aimPos; s.memReach = aimReach; s.memId = aimId; s.memFrame = frame;
+    } else if (t.targetMemorySeconds > 0.f && Valid(s.memPos) && !s.homeward && !s.dive && !pressed
+            && frame - s.memFrame <= int(t.targetMemorySeconds * FRAMES_PER_SEC) && ai->GetEnemyInfo(s.memId) != nullptr) {
+        aim = true; aimPos = s.memPos; aimReach = s.memReach; aimId = s.memId; aimFrom = "memory";
+    } else {
+        s.memPos = NONE_POS; s.memId = -1;
+    }
+    s.target = aimId;
     s.own = own; s.hostile = hostile;
 
     // Momentum and the order.
     const int half = int(t.momentumHalfLife * FRAMES_PER_SEC);
     trade::Decay(s.trades, frame, half);
+    // Owner 2026-12-08 (Swirly Rock, AI 8: the t3 rush's 5 Myrmidons lost their screen at 30:00, fell back on
+    // momentum and walked the backline for 14+ min with nothing in sight: both ledger sums halve together, so
+    // m stayed near -0.6 for ~6 half-lives). A momentum fall-back is over once the squad has stood within
+    // home_radius of base, with no hostile near, for withdraw_hold_seconds: the ledger is forgiven and the
+    // squad advances again as one group. O(1).
+    const bool homeHeal = s.order == Order::WITHDRAW && !s.homeward && hostile <= 0.f
+        && trade::FallsBack(trade::Momentum(s.trades, t.momentumPrior), t.momentumFallBack)
+        && centre.SqDistance2D(base) < t.homeRadius * t.homeRadius;
+    if (!homeHeal) {
+        s.homeSince = -1;
+    } else if (s.homeSince < 0) {
+        s.homeSince = frame;
+    } else if (frame - s.homeSince >= int(t.withdrawHoldSeconds * FRAMES_PER_SEC)) {
+        if (t.log > 0.f) ai->LOG("SQUAD: fall-back over squad=%i team=%i label=%s home %is, ledger killed=%.0f lost=%.0f forgiven frame=%i",
+            s.id, ai->GetTeamId(), s.label.c_str(), (frame - s.homeSince) / FRAMES_PER_SEC, s.trades.killed, s.trades.lost, frame);
+        s.trades.killed = 0.f; s.trades.lost = 0.f;
+        s.homeSince = -1;
+    }
     s.momentum = trade::Momentum(s.trades, t.momentumPrior);
     const float entryScale = trade::EntryScale(s.momentum, t.momentumPress, t.momentumCaution);
     const bool fallBack = trade::FallsBack(s.momentum, t.momentumFallBack);
@@ -704,11 +1042,11 @@ void CBattleSquads::Decide(Squad& s, int frame)
     // Owner 2026-12-05: an artillery squad with overwhelm_ratio bombards whatever is in reach and
     // withdraws only from an overwhelming force (squad_formation::Overwhelm); no momentum fall-back.
     const bool overwhelmMode = t.overwhelmRatio > 0.f && hasArtillery;
-    Order wanted = overwhelmMode ? squad_formation::Overwhelm(own, hostile, targetIndex >= 0, t.overwhelmRatio)
+    Order wanted = overwhelmMode ? squad_formation::Overwhelm(own, hostile, aim, t.overwhelmRatio)
         : squad_formation::Decide(balance, s.order, t.advantageEnter, t.advantageExit, entryScale, fallBack);
-    if (wanted == Order::ADVANCE && targetIndex >= 0) wanted = Order::ATTACK;  // an unarmed structure in reach
+    if (wanted == Order::ADVANCE && aim) wanted = Order::ATTACK;  // an unarmed structure in reach
     // A dive walks through: it attacks economy in reach and otherwise advances, whatever the balance.
-    if (s.dive && !s.homeward) wanted = targetIndex >= 0 ? Order::ATTACK : Order::ADVANCE;
+    if (s.dive && !s.homeward) wanted = aim ? Order::ATTACK : Order::ADVANCE;
     // Owner 2026-12-05: a bounded withdrawal leg is over once the guns reach its end (or the hold runs out).
     const bool bounded = t.withdrawMax > 0.f && !s.homeward;
     const int holdFrames = int(t.withdrawHoldSeconds * FRAMES_PER_SEC);
@@ -734,9 +1072,9 @@ void CBattleSquads::Decide(Squad& s, int frame)
     if (s.order == Order::NONE || battle_group::Replace(s.order, wanted, frame - s.orderFrame, int(t.orderMinSeconds * FRAMES_PER_SEC))) {
         if (wanted != s.order) {
             if (wanted == Order::WITHDRAW && bounded) newLeg = true;
-            if (t.log > 0.f) ai->LOG("SQUAD: order squad=%i label=%s %s->%s own=%.0f hostile=%.0f momentum=%.2f armed=%i members=%u target=%i frame=%i",
+            if (t.log > 0.f) ai->LOG("SQUAD: order squad=%i label=%s %s->%s own=%.0f hostile=%.0f momentum=%.2f armed=%i members=%u target=%i aim=%s frame=%i",
                 s.id, s.label.c_str(), battle_group::Name(s.order), battle_group::Name(wanted), own, hostile, s.momentum, armed,
-                unsigned(s.members.size()), s.target, frame);
+                unsigned(s.members.size()), s.target, aimFrom, frame);
             s.order = wanted; s.orderFrame = frame;
         }
     }
@@ -754,11 +1092,10 @@ void CBattleSquads::Decide(Squad& s, int frame)
         if (t.log > 0.f) ai->LOG("SQUAD: withdraw leg squad=%i label=%s dist=%.0f own=%.0f hostile=%.0f from=%.0f,%.0f frame=%i",
             s.id, s.label.c_str(), s.legDist, own, hostile, gunCentre.x, gunCentre.z, frame);
     }
-    const AIFloat3* target = (s.order == Order::ATTACK && targetIndex >= 0) ? &contacts[targetIndex].pos : nullptr;
+    const AIFloat3* target = (s.order == Order::ATTACK && aim) ? &aimPos : nullptr;
     // Owner 2026-12-03: an armed structure's reach, so the screen holds outside it while the guns outrange it.
     // Owner 2026-12-04: not while assaulting it (the screen and utility keep their places ahead of the guns).
-    const float targetReach = (target != nullptr && targetIndex != assaultIndex && !contacts[targetIndex].mobile && contacts[targetIndex].armed)
-        ? contacts[targetIndex].groundRange : 0.f;
+    const float targetReach = target != nullptr ? aimReach : 0.f;
 
     // The anchor: the artillery row (or the row of the rank behind the screen).
     const ranged::Point c2 = P(centre);
@@ -768,6 +1105,11 @@ void CBattleSquads::Decide(Squad& s, int frame)
         // Owner 2026-12-05: a bounded leg: the guns' row stands legDist back from where they stood.
         s.anchor = AIFloat3(s.legFrom.x + s.legDir.x * s.legDist, 0.f, s.legFrom.z + s.legDir.z * s.legDist);
         CTerrainManager::CorrectPosition(s.anchor);
+    } else if (s.order == Order::WITHDRAW && !s.homeward && Valid(s.anchor)
+            && centre.SqDistance2D(base) < t.homeRadius * t.homeRadius
+            && s.anchor.SqDistance2D(base) < t.homeRadius * t.homeRadius) {
+        // Owner 2026-12-08: home reached: the anchor stays put (live 12-08: re-aimed at base from a centre
+        // beside it, it swung 400-900 elmos round the base every decision and re-sent every member).
     } else if (s.order == Order::WITHDRAW) {
         // Facing stays toward the threat; the anchor walks back toward base.
         const ranged::Point home = squad_formation::Toward(c2, P(base), {-s.forward.x, -s.forward.z});
@@ -784,7 +1126,7 @@ void CBattleSquads::Decide(Squad& s, int frame)
             CCircuitUnit* unit = ai->GetTeamUnit(m.id);
             if (unit == nullptr) continue;
             const AIFloat3& p = unit->GetPos(frame);
-            lag = std::max(lag, (m.sent.x - p.x) * s.forward.x + (m.sent.z - p.z) * s.forward.z);
+            lag = std::max(lag, (m.sent.x - p.x) * s.forward.x + (m.sent.z - p.z) * s.forward.z - m.sentLead);
         }
         const bool lagging = lag > t.paceTolerance;
         if (!lagging) s.waitSince = -1; else if (s.waitSince < 0) s.waitSince = frame;
@@ -806,6 +1148,53 @@ void CBattleSquads::Decide(Squad& s, int frame)
         // (headless 11-29: the anchor reached the far start 4,800 elmos ahead of its Myrmidons in 20 s).
         if (step > 0.f && waitOver) s.waitSince = frame;
     }
+    // Owner 2026-12-06 (stall_seconds; live 12-05: squads stood 550-620 elmos short of their anchor for
+    // minutes, zero movement, nothing in range): the guns barely moved for stall_seconds while a member
+    // stands farther than pace_tolerance from its slot. Logs each lagging member's state (the cause is
+    // not known yet) and clears every member's sent slot, so Place sends them all again. O(M) per
+    // decision, the log O(M) once per stall_seconds at most.
+    if (t.stallSeconds > 0.f && guns > 0 && !s.homeward && (s.order == Order::ADVANCE || s.order == Order::ATTACK)) {
+        if (!Valid(s.stallPos) || gunCentre.SqDistance2D(s.stallPos) > 96.f * 96.f) {
+            s.stallPos = gunCentre; s.stallFrame = frame;
+        } else if (frame - s.stallFrame >= int(t.stallSeconds * FRAMES_PER_SEC)) {
+            float worst = 0.f; int lagging = 0;
+            for (const Member& m : s.members) {
+                CCircuitUnit* unit = ai->GetTeamUnit(m.id);
+                if (unit == nullptr || !Valid(m.sent) || m.fireHeld) continue;  // a held gun is firing, not stalled
+                const float d = std::sqrt(unit->GetPos(frame).SqDistance2D(m.sent));
+                worst = std::max(worst, d);
+                if (d > t.paceTolerance) ++lagging;
+            }
+            if (worst > t.paceTolerance) {
+                if (t.log > 0.f) {
+                    ai->LOG("SQUAD: stall squad=%i team=%i label=%s order=%s guns=%.0f,%.0f anchor=%.0f,%.0f worst=%.0f lagging=%i/%u still=%is frame=%i",
+                        s.id, ai->GetTeamId(), s.label.c_str(), battle_group::Name(s.order), gunCentre.x, gunCentre.z, s.anchor.x, s.anchor.z,
+                        worst, lagging, unsigned(s.members.size()), (frame - s.stallFrame) / FRAMES_PER_SEC, frame);
+                    int shown = 0;
+                    for (const Member& m : s.members) {
+                        CCircuitUnit* unit = ai->GetTeamUnit(m.id);
+                        if (unit == nullptr || !Valid(m.sent) || shown >= 8) continue;
+                        const AIFloat3& p = unit->GetPos(frame);
+                        const float d = std::sqrt(p.SqDistance2D(m.sent));
+                        if (d <= t.paceTolerance) continue;
+                        ++shown;
+                        IUnitTask* task = unit->GetTask();
+                        const bool onRoute = s.route != nullptr && task == s.route;
+                        ai->LOG("SQUAD: stall member squad=%i unit=%s %i rank=%s task=%i onRoute=%i engaging=%i sniping=%i moves=%i micro=%i d=%.0f pos=%.0f,%.0f sent=%.0f,%.0f age=%is",
+                            s.id, unit->GetCircuitDef()->GetDef()->GetName(), m.id, squad_formation::Name(m.rank),
+                            task != nullptr ? int(task->GetType()) : -1, int(onRoute),
+                            int(onRoute && s.route->IsEngaging(unit)), int(onRoute && s.route->IsSniping(unit)),
+                            ai->GetUnitAPI()->CountMoveOrders(m.id), int(unit->IsMicroBlocked()), d, p.x, p.z, m.sent.x, m.sent.z,
+                            (frame - m.sentFrame) / FRAMES_PER_SEC);
+                    }
+                }
+                for (Member& m : s.members) m.sent = NONE_POS;
+            }
+            s.stallPos = gunCentre; s.stallFrame = frame;
+        }
+    } else {
+        s.stallPos = NONE_POS;
+    }
     Place(s, t, target, targetReach, frame);
 
     if (t.log > 0.f && frame >= s.nextLog) {
@@ -821,9 +1210,10 @@ void CBattleSquads::Decide(Squad& s, int frame)
             }
         }
         for (int r = 0; r < 3; ++r) if (ranks[r] > 0) along[r] /= float(ranks[r]);
-        ai->LOG("SQUAD: status squad=%i label=%s order=%s screen=%i utility=%i artillery=%i along=%.0f/%.0f/%.0f own=%.0f hostile=%.0f momentum=%.2f killed=%.0f lost=%.0f anchor=%.0f,%.0f centre=%.0f,%.0f target=%i frame=%i",
-            s.id, s.label.c_str(), battle_group::Name(s.order), ranks[0], ranks[1], ranks[2], along[0], along[1], along[2],
-            own, hostile, s.momentum, s.trades.killed, s.trades.lost, s.anchor.x, s.anchor.z, centre.x, centre.z, s.target, frame);
+        ai->LOG("SQUAD: status squad=%i team=%i label=%s order=%s screen=%i utility=%i artillery=%i along=%.0f/%.0f/%.0f own=%.0f hostile=%.0f momentum=%.2f killed=%.0f lost=%.0f anchor=%.0f,%.0f centre=%.0f,%.0f target=%i aim=%s pressure=%.0f guns=%.0f,%.0f frame=%i",
+            s.id, ai->GetTeamId(), s.label.c_str(), battle_group::Name(s.order), ranks[0], ranks[1], ranks[2], along[0], along[1], along[2],
+            own, hostile, s.momentum, s.trades.killed, s.trades.lost, s.anchor.x, s.anchor.z, centre.x, centre.z, s.target, aimFrom,
+            pressure, gunCentre.x, gunCentre.z, frame);
     }
 }
 
@@ -898,6 +1288,12 @@ void CBattleSquads::Place(Squad& s, const BattleSquadTemplate& t, const AIFloat3
 
     const int perRow = squad_formation::PerRow(t.rowWidth, t.spacing);
     const auto* area = ai->GetTerrainManager()->GetAreaData();
+    // Owner 2026-12-06 (fire_first): firing beats spacing, except while withdrawing or walking home,
+    // when every held member is handed back to its slot. O(M) per decision for the release pass.
+    const bool fireMode = t.fireFirst > 0.f && s.launched && !s.homeward && s.order != Order::WITHDRAW;
+    if (t.fireFirst > 0.f && !fireMode) {
+        for (Member& m : s.members) if (m.fireHeld) FireRelease(s, m, ai->GetTeamUnit(m.id));
+    }
     // Owner 2026-11-29: where the screen actually stands along the axis (its members' mean, O(M)),
     // so the utility and artillery rows trail it (squad_formation::Trail). Every live screen
     // member counts, on the squad route or not (headless 11-29, isolated Glitters: with the
@@ -927,6 +1323,17 @@ void CBattleSquads::Place(Squad& s, const BattleSquadTemplate& t, const AIFloat3
         }
         if (screenCount > 0) screenAlong /= float(screenCount);
     }
+    // Owner 2026-12-06 (move_lead): advancing with nothing to fight, each order reaches move_lead past the slot,
+    // short of the goal and of armed ghost reach, so members walk on between pace steps. O(1) per decision.
+    float lead = 0.f;
+    if (t.moveLead > 0.f && s.launched && !s.homeward && s.order == Order::ADVANCE && target == nullptr && !collapsed && !s.ghostHeld) {
+        const AIFloat3 goal = Valid(s.goal) ? s.goal : s.anchor;
+        lead = std::min(t.moveLead, std::sqrt(s.anchor.SqDistance2D(goal)));
+        const AIFloat3 front(s.anchor.x + fwd.x * (lead + std::max(0.f, s.rows.screen)), 0.f, s.anchor.z + fwd.z * (lead + std::max(0.f, s.rows.screen)));
+        if (lead > 0.f && GhostDepth(front, t.ghostMargin, t.ghostMaxRange) > 0.f) lead = 0.f;
+    }
+    const float forwardStep = std::max(t.repath, lead * .5f);
+    auto* terrain = ai->GetTerrainManager();
     for (int r = 0; r < int(Rank::COUNT); ++r) {
         const Rank rank = Rank(r);
         const Stance stance = rank == Rank::SCREEN ? screenStance : rearStance;
@@ -953,11 +1360,17 @@ void CBattleSquads::Place(Squad& s, const BattleSquadTemplate& t, const AIFloat3
         std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
             return a.lateral != b.lateral ? a.lateral < b.lateral : a.m->id < b.m->id;
         });
-        if (screenCount > 0 && rank != Rank::SCREEN && !collapsed)   // a collapse: the guns hold, the front comes to them
+        // Owner 2026-12-06 (live 12-05: screen_leash pins the screen to guns + leash while
+        // artillery_trail pins the guns to screen - trail, so each decision moved the guns ~60 elmos,
+        // under repath, and no new slot was sent): with the leash on, the guns keep their planned row
+        // and the leash alone keeps the screen near them.
+        const bool leashGuns = rank == Rank::ARTILLERY && t.screenLeash >= 0.f && gunCount > 0;
+        if (screenCount > 0 && rank != Rank::SCREEN && !collapsed && !leashGuns)   // a collapse: the guns hold, the front comes to them
             ahead = squad_formation::Trail(ahead, screenAlong, rank == Rank::UTILITY ? t.utilityTrail : t.artilleryTrail);
         const ranged::Point rowCentre{s.anchor.x + fwd.x * ahead, s.anchor.z + fwd.z * ahead};
         for (int i = 0; i < int(items.size()); ++i) {
             Member& m = *items[i].m;
+            if (fireMode && rank != Rank::UTILITY && FireStep(s, t, m, items[i].unit, frame)) continue;
             if (!moves && Valid(m.sent)) continue;
             ranged::Point slot = squad_formation::RowSlot(rowCentre, fwd, i, int(items.size()), t.spacing, perRow, t.rowDepth);
             if (target != nullptr && rank == Rank::ARTILLERY) {
@@ -967,17 +1380,141 @@ void CBattleSquads::Place(Squad& s, const BattleSquadTemplate& t, const AIFloat3
                 slot.x -= fwd.x * extra; slot.z -= fwd.z * extra;
             }
             AIFloat3 point(slot.x, 0.f, slot.z);
+            float memberLead = 0.f;
+            if (lead > 0.f) {
+                AIFloat3 led(slot.x + fwd.x * lead, 0.f, slot.z + fwd.z * lead);
+                CTerrainManager::CorrectPosition(led);
+                if (terrain->CanMoveToPos(items[i].unit->GetArea(), led)) { point = led; memberLead = lead; }
+            }
             CTerrainManager::CorrectPosition(point);
+            if (!DryPoint(items[i].unit, point, t.seaDepth)) continue;   // owner 2026-12-09 sea rule
             point.y = area->GetElevationAt(point.x, point.z);
-            // Owner 2026-11-29: an unchanged slot is sent again when the member stands more than
-            // 2 x repath off it 10 s after the last send (another system moved it with a raw order:
-            // headless 11-29, T3Unstick pushed a Legion squad's radar away and they stayed there).
-            // At most one order per displaced member per 10 s.
-            const bool displaced = Valid(m.sent) && frame - m.sentFrame >= 10 * FRAMES_PER_SEC
-                && items[i].unit->GetPos(frame).SqDistance2D(m.sent) > 4.f * t.repath * t.repath;
-            if (Valid(m.sent) && m.sent.SqDistance2D(point) < t.repath * t.repath && !displaced) continue;
-            if (route->SetUnitRoute(items[i].unit, {point}, rank == Rank::SCREEN ? 32.f : 48.f)) { m.sent = point; m.sentFrame = frame; }
+            if (!MaySend(s, t, m, items[i].unit, point, forwardStep, frame)) continue;
+            if (route->SetUnitRoute(items[i].unit, {point}, rank == Rank::SCREEN ? 32.f : 48.f)) {
+                m.sent = point; m.sentFrame = frame; m.sentOrder = s.order; m.sentLead = memberLead;
+            }
         }
+    }
+}
+
+// Owner 2026-12-06 (Entrenched Plains: "it is more important for artillery battlegroups to fire at things
+// in range (through set target & attack orders) than to constantly readjust their relative placement in close
+// quarters"; three Wolverines stalled just short of a Twin Guard and a Warden). A member with an identified
+// ground enemy inside its weapon reach is held: the squad's aim if in reach, else the nearest armed structure,
+// armed mobile, other structure, other mobile (commanders last: our guns are no commander killers). A structure
+// gets an engine ATTACK (it stays in range and fires; nothing to chase), a mobile only priority fire (SET_TARGET)
+// and a STOP, so no member chases a raider out of the group. Artillery with nothing in reach whose aim is a seen
+// structure it outranges within reach + fire_approach gets an ATTACK on it: the engine walks it into range.
+// Held members get no formation slot; the route leaves them alone (CRouteTask::SetHeld). Re-ordered only when
+// the target changes or fire_hold_seconds passed. O(K) for K contacts within reach + approach of the member.
+// Owner 2026-12-06: battlegroups move forward or back as a group; minor corrections at most every correction_seconds.
+// A slot is sent when the member has none, the squad's order changed since its last one, the new place is at
+// least forwardStep further along the squad's facing or group_step back, or (any other change of at least
+// repath, or the member pushed 2 x repath off its place by another system) correction_seconds have passed.
+// correction_seconds 0 keeps the old rule (any change of repath; a displaced member after 10 s). O(1).
+bool CBattleSquads::MaySend(const Squad& s, const BattleSquadTemplate& t, const Member& m, CCircuitUnit* unit, const AIFloat3& point, float forwardStep, int frame) const
+{
+    if (!Valid(m.sent)) return true;
+    const float dx = point.x - m.sent.x, dz = point.z - m.sent.z;
+    const bool moved = dx * dx + dz * dz >= t.repath * t.repath;
+    const int wait = int((t.correctionSeconds > 0.f ? t.correctionSeconds : 10.f) * FRAMES_PER_SEC);
+    const bool due = frame - m.sentFrame >= wait;
+    if (!moved)   // an unchanged place: only a member pushed off it, once per wait
+        return due && unit->GetPos(frame).SqDistance2D(m.sent) > 4.f * t.repath * t.repath;
+    if (t.correctionSeconds <= 0.f || m.sentOrder != s.order) return true;
+    const float along = dx * s.forward.x + dz * s.forward.z;
+    if (along >= forwardStep || -along >= std::max(t.repath, t.groupStep)) return true;
+    return due;
+}
+
+bool CBattleSquads::FireStep(Squad& s, const BattleSquadTemplate& t, Member& m, CCircuitUnit* unit, int frame)
+{
+    if (s.route == nullptr || unit == nullptr) return false;
+    CCircuitDef* def = unit->GetCircuitDef();
+    if (def == nullptr) return false;
+    // Owner 2026-12-07 (Juggernaut/Titan): a hull with an engage weapon is held only once that weapon
+    // (the beam laser) reaches, at engage_fraction of its true reach; until then it keeps walking to
+    // its slot (StandoffFor places it at the laser) instead of stopping at rocket range.
+    const CRangedWorld::Weapon* engage = military->GetRangedWorld()->EngageWeapon(def, ai->GetLandCategory());
+    const float range = engage != nullptr ? engage->range : def->GetMaxRange(CCircuitDef::RangeType::LAND);
+    if (range <= 0.f) { if (m.fireHeld) FireRelease(s, m, unit); return false; }
+    const bool gun = m.rank == Rank::ARTILLERY;
+    const float approach = gun ? t.fireApproach : 0.f;
+    const AIFloat3& here = unit->GetPos(frame);
+    auto world = military->GetRangedWorld();
+    const auto& contacts = world->Contacts();
+    // true_reach: a cannon reaches past its flat range downhill (WeaponReach.h), so the query is widened.
+    world->Nearby(here, range * (t.trueReach > 0.f ? 1.4f : 1.f) + approach + 64.f, fireNearby);
+    int best = -1, bestTier = 99; float bestD = 0.f;
+    int walk = -1, walkTier = 99; float walkD = 0.f;
+    // Owner 2026-12-06 (Delta Siege Dry, AI 11: five Barrages stood 20 s with no order 540-620 elmos from
+    // idle radar-dot Thugs, reach 524): a gun with nothing in reach walks to the nearest enemy it outranges
+    // within reach + fire_approach, structure or mobile, seen or radar, unless an armed structure we can see
+    // covers the spot it would fire from. The squad's own target first.
+    auto coveredByPorc = [&](const AIFloat3& stand) {
+        for (int j : fireNearby) {
+            const auto& p = contacts[j];
+            if (p.mobile || !p.armed || p.def == nullptr) continue;
+            const float r = p.groundRange + 32.f;
+            if (stand.SqDistance2D(p.pos) <= r * r) return true;
+        }
+        return false;
+    };
+    for (int i : fireNearby) {
+        const auto& c = contacts[i];
+        if (c.def == nullptr || c.ghost || c.def->IsAbleToFly() || c.pos.y < -20.f) continue;
+        if ((def->GetTargetCategory() & c.def->GetCategory()) == 0) continue;
+        const float d = std::sqrt(here.SqDistance2D(c.pos));
+        // the engine measures to the target's edge; a small inner margin keeps the order from sliding out of range
+        // owner 2026-12-06 true_reach: range_fraction x the true reach from where it stands to the target, not the flat range
+        const float reach = engage != nullptr
+            ? world->Range(*engage, here, c.pos) * def->GetEngageFraction() + c.radius * .5f
+            : (t.trueReach > 0.f ? TrueReach(def, here, c.pos) : range) * t.rangeFraction + c.radius * .5f;
+        if (d <= reach) {
+            const int tier = c.id == s.target ? 0 : CRangedWorld::CommanderContact(c) ? 5
+                : (c.armed ? (c.mobile ? 2 : 1) : (c.mobile ? 4 : 3));
+            if (tier < bestTier || (tier == bestTier && d < bestD)) { best = i; bestTier = tier; bestD = d; }
+        } else if (gun && approach > 0.f && d <= reach + approach && (c.armed ? c.groundRange + 64.f : 0.f) < reach) {
+            const int tier = c.id == s.target ? 0 : (c.armed ? 1 : 2);
+            if (tier > walkTier || (tier == walkTier && d >= walkD)) continue;
+            const float k = std::max(0.f, reach - 24.f) / std::max(1.f, d);
+            const AIFloat3 stand(c.pos.x + (here.x - c.pos.x) * k, 0.f, c.pos.z + (here.z - c.pos.z) * k);
+            if (coveredByPorc(stand)) continue;
+            walk = i; walkD = d; walkTier = tier;
+        }
+    }
+    const int pick = best >= 0 ? best : walk;
+    if (pick < 0) { if (m.fireHeld) FireRelease(s, m, unit); return false; }
+    const auto& c = contacts[pick];
+    CEnemyInfo* enemy = ai->GetEnemyInfo(c.id);
+    if (enemy == nullptr || enemy->IsHidden() || !enemy->IsInRadarOrLOS()) { if (m.fireHeld) FireRelease(s, m, unit); return false; }
+    const bool walking = best < 0;
+    const bool renew = m.fireTarget != c.id || m.fireApproach != walking
+        || frame - m.fireOrder >= int(t.fireHoldSeconds * FRAMES_PER_SEC);
+    if (renew) {
+        const int timeout = frame + int(t.fireHoldSeconds * FRAMES_PER_SEC) + FRAMES_PER_SEC;
+        if (c.mobile && !walking) {
+            TRY_UNIT(ai, unit, unit->CmdStop(); unit->CmdSetTarget(enemy);)
+        } else {   // a structure, or any target walked to: the engine's ATTACK closes the last elmos
+            unit->Attack(enemy, false, timeout, false);
+        }
+        if (t.log > 0.f && (m.fireTarget != c.id || m.fireApproach != walking))
+            ai->LOG("SQUAD: fire squad=%i unit=%s %i rank=%s target=%i (%s) d=%.0f range=%.0f mode=%s frame=%i",
+                s.id, def->GetDef()->GetName(), m.id, squad_formation::Name(m.rank), c.id, c.def->GetDef()->GetName(),
+                walking ? walkD : bestD, range, walking ? "approach" : (c.mobile ? "settarget" : "attack"), frame);
+        m.fireTarget = c.id; m.fireOrder = frame; m.fireApproach = walking;
+    }
+    if (!m.fireHeld) { s.route->SetHeld(unit, true); m.fireHeld = true; }
+    m.sent = NONE_POS;   // on release its slot is sent afresh
+    return true;
+}
+
+void CBattleSquads::FireRelease(Squad& s, Member& m, CCircuitUnit* unit)
+{
+    m.fireHeld = false; m.fireTarget = -1; m.fireApproach = false; m.sent = NONE_POS;
+    if (s.route != nullptr && unit != nullptr) {
+        s.route->SetHeld(unit, false);
+        TRY_UNIT(ai, unit, unit->CmdSetTarget(nullptr);)
     }
 }
 
@@ -1016,9 +1553,11 @@ void CBattleSquads::DecideEscort(Squad& s, const BattleSquadTemplate& t, const A
     const auto& contacts = world->Contacts();
     int facing = -1, raider = -1; float facingD = 0.f, raiderD = 0.f;
     const float threat2 = t.threatRadius * t.threatRadius, escort2 = t.escortRadius * t.escortRadius;
+    const bool landBound = t.seaDepth > 0.f && LandBound(s);   // owner 2026-12-09 sea rule
     for (int i : nearby) {
         const auto& c = contacts[i];
         if (c.def == nullptr || !c.armed || c.def->IsAbleToFly() || c.pos.y < -20.f) continue;
+        if (landBound && InSea(c.pos, t.seaDepth)) continue;
         const float d = c.pos.SqDistance2D(guns);
         if (d <= threat2 && (facing < 0 || d < facingD)) { facing = i; facingD = d; }
         if (c.mobile && !c.ghost && d <= escort2 && (raider < 0 || d < raiderD)) { raider = i; raiderD = d; }

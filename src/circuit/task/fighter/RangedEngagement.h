@@ -20,6 +20,10 @@ public:
     void Release(CCircuitUnit* unit, bool commands=true);
     int Target() const { return target; }
     bool IsSustainedRush() const { return world.IsSustainedRush(id); }
+    // Owner 2026-10-19/27, 2026-11-06: spam for this policy (roster, cost class,
+    // and with spam_radar_dots an unidentified ground radar dot). Public so the
+    // military manager's spam hold uses the same rule outside the controller.
+    static bool Spam(const RangedPolicy& policy,const CRangedWorld::Contact& c);
     // D-432: read by the support controller to build its directive.
     CRangedWorld& World() { return world; }
     const CRangedWorld& World() const { return world; }  // D-513: the disengage rule reads the rush hold
@@ -29,10 +33,6 @@ public:
     struct Danger { bool present=false, mobile=false; float speed=0.f, range=0.f; int frame=-1; };
     const Danger& LastDanger() const { return lastDanger; }
     float MaxRange() const;
-    // Owner 2026-10-19/27, 2026-11-06: spam for this policy (roster, cost class,
-    // and with spam_radar_dots an unidentified ground radar dot). Public so the
-    // military manager's spam hold uses the same rule outside the controller.
-    static bool Spam(const RangedPolicy& policy,const CRangedWorld::Contact& c);
 private:
     void SelectTarget(CCircuitUnit* unit,int id,int weapon,float damage,float score=-1.f);
     // D-511: an identified structure out of sight and radar, and its last known position.
@@ -67,6 +67,10 @@ private:
     // the objective (or the nearest known enemy) and stop where the walk would
     // enter live or ghost static coverage: the front. False when nothing to do.
     bool March(CCircuitUnit* unit,const springai::AIFloat3& pos,const springai::AIFloat3* objective,float maxRange);
+    // Owner 2026-12-06 ("97-100% weapon range calculations in all ranged and artillery units use the true range"):
+    // the longest height-aware 2-D reach of our main weapons (range >= 0.9 x the longest) from `from` to the ground
+    // under `to` (util/WeaponReach.h: shorter uphill, longer downhill); the flat longest range if none. O(W).
+    float TrueReach(const springai::AIFloat3& from,const springai::AIFloat3& to) const;
     bool MarchGoal(const springai::AIFloat3& pos,springai::AIFloat3& goal);
     // Owner 2026-11-16: RANGEDTIME log lines, once per unit: born (first
     // assignment), front, engage (first shot or drone launch target).
@@ -142,6 +146,11 @@ private:
     // frame: engine-refused shots and objectives with no firing site or path.
     std::vector<std::pair<int,int>> shunned;   // contact id, until frame
     int refusedTarget=-1, refusedCount=0;      // stalls on the current target
+    // Owner 2026-12-05 (Darkside, Catapult): stalls on any target in one pocket (within
+    // REFUSED_POCKET of the last refused one) from one stand count together; a shunned pocket
+    // is skipped as a shot from that stand until pocketUntil (moving off it lifts it).
+    springai::AIFloat3 refusedPos, refusedFrom, pocketPos, pocketFrom;
+    int pocketUntil=0;
     int marchObjective=-1, marchObjectiveHalts=0;   // objective of the march, its no-progress halts
     bool Shunned(int contact) const;
     void SetMarchObjective(int contact) { if(contact!=marchObjective) { marchObjective=contact; marchObjectiveHalts=0; } }

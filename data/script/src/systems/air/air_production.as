@@ -6,12 +6,17 @@
 #include "air_scout_sweep.as"
 #include "air_radar_pickets.as"
 #include "air_edge_watch.as"
+#include "air_drop_intercept.as"
+#include "air_edge_infiltrate.as"
 #include "air_base_response.as"
 #include "air_naval_support.as"
 #include "../../helpers/math/air_math.as"
 namespace AirProduction {
     dictionary home; // mutually exclusive with AirWaves' held/launch ledgers
     int countLog = -100000;
+    // owner 2026-12-07: last frame a plant saw a base or air emergency (AirArtillery queues no FRONT gun ask then)
+    int emergencyFrame = -100000;
+    bool EmergencyRecent() { return AirBaseResponse::Emergency() || ai.frame - emergencyFrame < 10 * SECOND; }
     CRouteTask@ openingScout = null;
     int Projected(CCircuitDef@ d) { return d is null ? 0 : d.count + aiFactoryMgr.GetPendingRecruitCount(d); }
     float AvailableFighterValue()
@@ -104,9 +109,21 @@ namespace AirProduction {
             if (aiTerrainMgr.GetLayoutInt("air.scout.finished", 0) == 0)
                 return aiFactoryMgr.Enqueue(TaskS::Wait(false, SECOND));
         }
+        // owner 2026-12-06 (Forge: no air constructor until 2:15, the plant made 7 scouts first): the first
+        // EarlyAirConstructors come right after the opening scout, ahead of the edge scouts
+        if (basic) {
+            @t = Recruit(u, cons, Global::RoleSettings::Air::EarlyAirConstructors, "constructor.early", Task::Priority::HIGH, true);
+            if (t !is null) return t;
+        }
         // owner 2026-12-04: two edge watch scouts right after the opening scout (well before 3:30)
         if (basic) {
             @t = AirEdgeWatch::Produce(u);
+            if (t !is null) return t;
+            // owner 2026-12-09: the drop intercept fighter squad right after them
+            @t = AirDropIntercept::Produce(u);
+            if (t !is null) return t;
+            // owner 2026-12-05: the edge infiltration scouts, while TECH's first silo is built
+            @t = AirEdgeInfiltrate::Produce(u);
             if (t !is null) return t;
         }
         const int firstCrew = basic ? Global::RoleSettings::Air::OpeningAirConstructors : (AirEconomy::PreparingFusion() ? 2 : 1);
@@ -120,6 +137,15 @@ namespace AirProduction {
         // waiting for wind income while it could work on an interceptor.
         CCircuitUnit@ scoutUnit = ai.GetTeamUnit(aiTerrainMgr.GetLayoutInt("air.scout.id", -1));
         const int scoutAway = scoutUnit !is null && scoutUnit.circuitDef.GetName() == fighter ? 1 : 0;
+        // owner 2026-12-06 (Forge: 3 air constructors for four minutes while the 6-fighter opening screen was
+        // built): once FirstLabCrewAfterFighters fighters are ordered, the first-lab crew comes ahead of the
+        // rest of the screen while no enemy aircraft are over the base
+        if (basic && AirEconomy::t2 == 0 && aiTerrainMgr.GetLayoutInt("air.screen.established", 0) == 0
+            && Projected(ai.GetCircuitDef(fighter)) >= Global::RoleSettings::Air::FirstLabCrewAfterFighters
+            && AirScreen::IntrusionCost() <= 0.0f) {
+            @t = Recruit(u, cons, Global::RoleSettings::Air::FirstLabMinT1Constructors, "constructor.firstlab.early", Task::Priority::HIGH, true);
+            if (t !is null) return t;
+        }
         if (basic && aiTerrainMgr.GetLayoutInt("air.screen.established", 0) == 0) {
             const int initialTarget = ProductionMath::DefenceRecruitTarget(Global::RoleSettings::Air::HomeFighterFloor,
                 AirScreen::CountOther(fighter), scoutAway);
@@ -150,6 +176,7 @@ namespace AirProduction {
         const float homeValue = AvailableFighterValue();
         const bool airEmergency = AirMath::Emergency(intrusion, homeValue, Global::RoleSettings::Air::InterceptCostRatio);
         const bool emergency = AirBaseResponse::Emergency() || airEmergency;
+        if (emergency) emergencyFrame = ai.frame;
         // Owner 2026-10-27: the crew the first T2 air plant waits for (AirBuild::Factory), ahead of
         // discretionary fighters once the opening screen stands; an emergency keeps its fighters.
         if (basic && !emergency && AirEconomy::t2 == 0 && aiTerrainMgr.GetLayoutInt("air.screen.established", 0) != 0) {
@@ -159,6 +186,24 @@ namespace AirProduction {
         // A requested, sustained-income scout package precedes discretionary
         // workforce growth. Actual base/air emergencies keep their reserve.
         if (!emergency) {
+            // owner 2026-12-07: "The AIR should oblige the request if the t2 factory is down, and there is not a high
+            // priority task like air emergency active": a FRONT's high-ground gun request waiting for an air constructor
+            // of this plant's tier gets one first (Projected bounds it: one order per waiting request, AirBuildWaitExtraCons cap)
+            {
+                const int extra = advanced ? AirArtillery::WantedT2() : AirArtillery::WantedT1();
+                CCircuitDef@ crewDef = ai.GetCircuitDef(cons);
+                if (extra > 0 && crewDef !is null && AirArtillery::Underway(crewDef) < extra) {
+                    @t = Recruit(u, cons, Projected(crewDef) + 1, "highground.crew", Task::Priority::HIGH, true);
+                    if (t !is null) return t;
+                }
+            }
+            // owner 2026-12-05: a nuke wave forming goes ahead of the lane pickets (Coastlines_Dry
+            // headless: the pickets took the first T2 plant's radar planes, the wave's came
+            // 4-5 min after the first missile was stocked)
+            if (AirScoutSweep::NukeWaveForming()) {
+                @t = AirScoutSweep::Produce(u);
+                if (t !is null) return t;
+            }
             // owner 2026-11-24: one radar picket per FRONT lane, restocked
             @t = AirRadarPickets::Produce(u);
             if (t !is null) return t;
@@ -394,6 +439,8 @@ namespace AirProduction {
         AirScoutSweep::Reset();
         AirRadarPickets::Reset();
         AirEdgeWatch::Reset();
+        AirDropIntercept::Reset();
+        AirEdgeInfiltrate::Reset();
         AirOperations::Reset();
         AirRaids::Reset();
         if (openingScout !is null && !openingScout.IsDead()) openingScout.Abort();
@@ -479,6 +526,8 @@ namespace AirProduction {
         AirScoutSweep::Tick();
         AirRadarPickets::Tick();
         AirEdgeWatch::Tick();
+        AirDropIntercept::Tick();
+        AirEdgeInfiltrate::Tick();
         AirNavalSupport::Tick();
         AirOperations::Tick();
         AirRaids::Update();

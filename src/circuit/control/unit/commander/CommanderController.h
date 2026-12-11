@@ -206,6 +206,16 @@ struct CommanderState : control::ControlledState {
     // Throttles (owner 2026-10-19): a failed detour or a declined T3 waits
     // 1 s, +1 s per failure in a row, at most 3 s; success resets.
     int detourNext=0,detourFails=0;
+    // Owner 2026-12-07 (trapped commander airlift, script TrappedCommander):
+    // the movement-failure clock. trapSince is the frame the commander's moves
+    // began failing within TrapRadius of trapPos (an engine move failure, a
+    // deploy stall or a detour that gave up); trapLast the latest such failure.
+    // Cleared once it leaves TrapRadius or no failure came for TrapQuietSeconds.
+    // liftHoldUntil: the script's airlift owns the commander until this frame
+    // (no controller orders, no stationary assist). Not serialized: a reload
+    // starts a fresh clock and the script re-asserts its hold each second.
+    springai::AIFloat3 trapPos{-1,0,-1};
+    int trapSince=-1,trapLast=-1,trapEvents=0,liftHoldUntil=-1;
     bool immediatePending=false;
     float detourDist=0.f; // distance to the front at the last detour MOVE
     // Same-goal MOVE resend backoff (owner 2026-10-19); anyMoveSent: the last
@@ -449,6 +459,10 @@ struct CommanderGroupConfig {
     // may lie up to highGroundAirForward ahead of the site, and beats a reachable ground spot when it stands at least
     // highGroundAirPrefer higher. highGroundAirPrefer < 0: a reachable ground spot always wins (old behaviour).
     float highGroundAirForward=300,highGroundAirPrefer=64;
+    // Owner 2026-12-07 (AI 12 Persecutor built below the asked high ground at (4961,6774)): while an air ask of the
+    // gun's tier is pending within highGroundAirBlockRadius of a candidate site, that candidate orders no ground gun
+    // either (another seat's site in the same pass is the same gun). 0: off (old behaviour).
+    float highGroundAirBlockRadius=400;
     // Owner 2026-12-04 (Stronghold AI 14 Gauntlet, ~455 plateau 430 elmos to the side): high ground out to
     // highGroundFarRadius counts when it stands highGroundFarGain more above the site than highGroundGain asks.
     float highGroundFarRadius=480,highGroundFarGain=64;
@@ -574,6 +588,10 @@ public:
     void Damaged(CCircuitUnit* unit) override;
     void DamagedBy(CCircuitUnit* unit,CEnemyInfo* attacker) override;
     void MoveFailed(int id) override;
+    // Owner 2026-12-07: trapped commander airlift levers (script TrappedCommander).
+    int MoveFailSeconds(int id) const;
+    void NoteMoveFailed(CCircuitUnit* unit);   // any task's engine move failure
+    void LiftHold(int id,int frames);
     void WeaponFired(int id,int weapon) override;
     bool ReceiveMessage(const char* message) override { return ReceiveProjectiles(message); }
     bool SetOption(const std::string& name,float value) override;
@@ -740,11 +758,12 @@ private:
     // built): the caller orders nothing; `site` is then returned unchanged.
     springai::AIFloat3 ArtilleryHighGround(CCircuitDef* def,const springai::AIFloat3& site,CCircuitUnit* builder,bool* air=nullptr) const;
     // Owner 2026-12-02: air-only high ground asked of an AIR by script. Keyed by the 64-elmo cell of the air site;
-    // state 1 = pending or served (no ground gun), 2 = failed (ground site); `until` its end frame. Asks made
+    // state 1 = pending, 3 = served (no ground gun; owner 2026-12-07 split from 1), 2 = failed (ground site);
+    // `until` its end frame; `tier` the gun's (1 or 2). Asks made
     // since script last drained them wait in airAsksNew. Bounded: one entry per distinct site, expired entries
     // erased when met; nothing here is serialized (a reload asks again).
     struct AirAsk { int key=0; int tier=1; springai::AIFloat3 site; };
-    struct AirAskState { int state=0; int until=0; };
+    struct AirAskState { int state=0; int until=0; int tier=0; float fromX=-1.f,fromZ=-1.f; };   // from: the asking site
     mutable std::vector<AirAsk> airAsksNew;
     mutable std::unordered_map<int,AirAskState> airAskStates;
 public:
@@ -755,6 +774,10 @@ public:
     void CommanderAirAsksClear() { airAsksNew.clear(); }
     void CommanderAirResult(int key,bool built);
 private:
+    // Owner 2026-12-07: a pending (state 1, unexpired) air ask of `tier` whose air cell centre or asking site lies
+    // within highGroundAirBlockRadius of `at`; its key in *key. O(airAskStates), a handful of entries.
+    bool AirAskPendingNear(const springai::AIFloat3& at,int tier,int frame,int* key) const;
+    mutable int airBlockLog=0;
     int BlockArtilleryBuilt(const TacticalBlock& block,bool frames=false) const;
     // Owner 2026-11-19: no block gun unless this team has a finished EMP launcher
     // (armemp, cortron, legperdition) standing anywhere; answer cached per frame.
