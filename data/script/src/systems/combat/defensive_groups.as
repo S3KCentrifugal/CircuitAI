@@ -42,7 +42,7 @@ namespace DefensiveGroups {
         float enemyMetal = 0.0f;
         int enemyCount = 0, lastStatus = -100000;
         bool antiSpam = false;      // owner 2026-12-11: the push is heavy in Centurion + Pounder (AntiSpamHeavy)
-        int antiSpamAt = -100000;
+        int antiSpamAt = -100000, antiSpamLog = -100000;
         array<int> fronts, members;
         array<Crew@> crew;
         dictionary ready;
@@ -657,6 +657,7 @@ namespace DefensiveGroups {
     // are Centurions/Pounders. O(ground contacts) once per AntiSpamSampleSeconds per operation, else O(1).
     bool AntiSpamHeavy(Operation@ op) {
         if (ai.frame-op.antiSpamAt<Global::DefensiveGroups::AntiSpamSampleSeconds*SECOND) return op.antiSpam;
+        const bool first=op.antiSpamAt<0;
         op.antiSpamAt=ai.frame;
         const AIFloat3 at=(op.enemy.x!=0.0f || op.enemy.z!=0.0f) ? op.enemy : op.site;
         const float r=Global::DefensiveGroups::AntiSpamEnemyRadius, r2=r*r;
@@ -671,10 +672,12 @@ namespace DefensiveGroups {
         }
         if (all==0) return op.antiSpam;   // nothing in sight: keep the last reading
         const bool heavy=float(anti)>Global::DefensiveGroups::AntiSpamEnemyShare*float(all);
-        if (heavy!=op.antiSpam)
+        if (heavy!=op.antiSpam || first || ai.frame-op.antiSpamLog>=60*SECOND) {
+            op.antiSpamLog=ai.frame;
             Log(op.key+" enemy Centurion+Pounder "+anti+" of "+all+" mobile ground unit(s): prey cap "
                 +(heavy ? "ON (Grunt/Pawn/Goblin/Blitz/Incisor at most "
                     +int(Global::DefensiveGroups::AntiSpamPreyMaxShare*100.0f+0.5f)+"%)" : "off"));
+        }
         op.antiSpam=heavy;
         return heavy;
     }
