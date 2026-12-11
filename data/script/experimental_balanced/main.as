@@ -248,6 +248,7 @@ namespace Main {
         SeaNativeWaves::Destroyed(unit);
         LolCannon::Destroyed(unit);   // owner 2026-11-15: losses round a lolcannon site abandon it
         Economy::MexTracker::UnitDestroyed(unit);   // owner 2026-12-07: lost mexes leave the upgrade list
+        EcoRecovery::Destroyed(unit);   // owner 2026-12-10: base wipe recovery (eco_recovery.as), off by default
     }
 
 	void AiUpdate()  // SlowUpdate, every 30 frames with initial offset of skirmishAIId
@@ -297,7 +298,8 @@ namespace Main {
 		Team::Ferry::Update();   // transport ferry: hand-over on arrival, run polling
 		Team::SeaAssist::Update();  // SEA seeds a TACTICAL ally with a construction ship
 		Team::Donation::Update();   // a teammate without T2 asks TECH for a constructor
-		RezReplenish::Update();     // rez bot stat lines; replenishment state and sharing (owner, 2026-10-26)
+		EcoRecovery::Tick();        // owner 2026-12-10: base wipe recovery; returns at once when off
+        RezReplenish::Update();     // rez bot stat lines; replenishment state and sharing (owner, 2026-10-26)
 		T1FactoryLock::Update();    // owner, 2026-12-01: T1 labs after the T2 timer (on/off and stat lines)
 		Team::CheckOrphaned();   // recover lost mobile constructors through TECH
 	}

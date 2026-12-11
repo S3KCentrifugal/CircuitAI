@@ -2047,6 +2047,8 @@ namespace Builder {
 		{ IUnitTask@ ev = LolCannon::EvacWork(u); if (ev !is null) return ev; }
 		// owner, 2026-11-24: a builder that sees enemy air drops one AA turret, then resumes (air_sight_aa.as)
 		{ IUnitTask@ aa = AirSightAA::Work(u); if (aa !is null) return aa; }
+		// owner 2026-12-10: after a base wipe a small crew rebuilds the factory, mexes, then energy (eco_recovery.as)
+		{ IUnitTask@ er = EcoRecovery::Work(u); if (er !is null) return er; }
 		// owner 2026-11-30: TECH's dedicated eco builders (AFUS and converter seats, D-108 air roles) go
 		// straight to TECH's rule table, which limits them to their own rows (and the rush's chain).
 		// No program below (mex upgraders, crews, squads, pools, clearing) sees them. After the AA drop

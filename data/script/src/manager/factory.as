@@ -232,6 +232,8 @@ namespace Factory {
 		if (t !is null) return t;
 		@t = BattleGroupCrew::Produce(u);  // D-514: the repair bot a battle group is short of
 		if (t !is null) return t;
+		@t = EcoRecovery::FactoryTask(u);   // owner 2026-12-10: rez bots for a wiped base's wrecks
+		if (t !is null) return t;
 		@t = RezReplenish::FactoryMakeTask(u);   // owner, 2026-10-26: T1 bot labs keep rez bots up once the army is big
 		if (t !is null) return t;
 		@t = SeaCoast::Produce(u);
