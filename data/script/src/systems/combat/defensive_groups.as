@@ -304,7 +304,7 @@ namespace DefensiveGroups {
     // The operation that drives a squad's defense mode, crew and relocation: a Commander Intercept first
     // (commander protection outranks Brush Guard), else the earliest opened. null: none.
     // The first Brush Guard sharing a squad: the one whose repair crew serves it.
-    Operation@ CrewOwner(int squad) {
+    Operation@ SquadCrewOwner(int squad) {
         for (uint i=0; i<operations.length(); ++i) if (operations[i].squad==squad && operations[i].kind==2) return operations[i];
         return null;
     }
@@ -1456,7 +1456,7 @@ namespace DefensiveGroups {
             if (op.kind==1) RequestBots(op);
             // A Brush Guard merged into a Commander Intercept keeps its repair crew on the shared squad
             // (the first such Brush Guard only; the intercept has no crew of its own).
-            const bool crews=drives || (op.kind==2 && Host(op.squad).kind==1 && CrewOwner(op.squad) is op);
+            const bool crews=drives || (op.kind==2 && Host(op.squad).kind==1 && SquadCrewOwner(op.squad) is op);
             if (op.assault) {
                 if (crews) RepairCrew(op);
                 continue;
