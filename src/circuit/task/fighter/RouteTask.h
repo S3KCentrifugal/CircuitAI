@@ -17,6 +17,7 @@
 #include "task/fighter/ArtilleryTask.h"  // SGhostFire, GhostFireStep
 #include "spring/RouteCommand.h"
 
+#include <algorithm>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -48,8 +49,12 @@ public:
     void SetMoveCompaction(bool enabled) {
         if (compactMoves != enabled) { compactMoves = enabled; ++version; dirty = !route.empty(); }
     }
+    void SetDispatchLimit(int limit) {
+        maxDispatchWaypoints = static_cast<size_t>(std::clamp(limit, 0, 64));
+    }
     bool SetSeaTarget(int id); // Existing aircraft-only contract.
     bool SetNavalTarget(int id); // Opt-in water target, priority fire without pursuit.
+    bool SetNavalAttack(int id); // Direct ATTACK for torpedo-cone submarines.
     // D-296: opt-in ground priority target (BAR SET_TARGET, OPEN fire) for a
     // land route raider; not gated on SEA control. -1 cancels. Validated
     // against a live, legally observed, non-flying contact.
@@ -73,7 +78,20 @@ public:
 	void SetLanes(int count, float spacing, float endSpread);
     void SetRowSpacing(float spacing); // opt-in rows; legacy routes use zero
 	void SetTraversal(bool preserveWaypoints, float radius, bool fightAtEnd);
+	/*
+	 * Owner 2026-12-07 (Glacial Gap, TECH flank Recluse/Termite/Arquebus): opt-in stall skip for
+	 * a waypoint route (SetTraversal preserve). The route is the lane's 64-elmo cell chain, so
+	 * some points land on our own structures (a mex, the home base); the engine then circles the
+	 * point at full speed and never fails it, and the 600 s order timeout never ends it. A unit
+	 * whose head order has not come STALL_PROGRESS closer for `seconds`, or whose move failed,
+	 * is sent on from the next waypoint instead (an alternate move, not the same point again).
+	 * A point two units skipped is left out of later dispatches. 0 = off (default).
+	 */
+	void SetStallSkip(float seconds);
+	virtual void OnUnitMoveFailed(CCircuitUnit* unit) override;
     void SetHoldPosition(bool enabled) { holdPosition = enabled; }
+    void SetFormationControl(bool enabled) { formationControl = enabled; }
+    void SetFormationRetryFrames(int frames) { formationRetryFrames = std::max(1, frames); }
 	// Opt-in looping engine patrol; ordinary routes retain their traversal.
 	void SetPatrol(bool enabled) { patrol = enabled; dirty = !route.empty(); }
 	/*
@@ -97,6 +115,20 @@ public:
 	unsigned int GetRouteSize() const { return route.size(); }
 	const std::vector<springai::AIFloat3>& GetRoute() const { return route; }  // 2026-11-24: spotters keep off spam lanes
 	bool IsAtEnd(CCircuitUnit* unit) const;
+	// Owner 2026-12-06 (battle squads, ghost_fire): every member with RangedPolicy ghost_volleys fires
+	// that many stationary volleys at ghost porc already in its reach while nothing seen is in range
+	// (GhostFireStep, as the ranged controller does). Off: only the listed rocket artillery (ghost_units).
+	void SetGhostVolleys(bool enabled) { ghostVolleys = enabled; }
+	// Owner 2026-12-06: diagnostics for the squad stall log: the route's range micro, ghost volley or
+	// artillery snipe holds this unit (its route orders wait). O(log U).
+	bool IsEngaging(CCircuitUnit* unit) const { return engaging.count(unit) != 0; }
+	bool IsSniping(CCircuitUnit* unit) const { return sniping.count(unit) != 0; }
+	// Owner 2026-12-06 (battle squads, fire_first): a member its squad holds where it stands to fire on
+	// a target in its reach (or sent in with one ATTACK order). While held the route issues it nothing:
+	// Update (range micro, ghost volleys, snipe, top-ups), idle recovery and route changes skip it, so the
+	// squad's own fire order is not replaced. The squad releases it and then sends its slot. O(log U).
+	void SetHeld(CCircuitUnit* unit, bool hold) { if (hold) held.insert(unit); else held.erase(unit); }
+	bool IsHeld(CCircuitUnit* unit) const { return held.count(unit) != 0; }
 
 private:
 	void IssueRoute(CCircuitUnit* unit, unsigned int fromIdx);
@@ -123,9 +155,11 @@ private:
 	// fires on ghost porc in range after ghost_idle_seconds (GhostFireStep).
 	std::unordered_map<int, SGhostFire> ghostFire;
 	std::unordered_map<int, bool> ghostSupport;
+	bool ghostVolleys = false;  // owner 2026-12-06: SetGhostVolleys
 	// Owner 2026-11-03: units the artillery snipe owns (ArtySnipeStep); route
 	// orders (script SetUnitRoute included) wait until it hands them back.
 	std::set<CCircuitUnit*> sniping;
+	std::set<CCircuitUnit*> held;  // owner 2026-12-06: SetHeld (battle squad fire_first)
 	int laneCount;
 	float laneSpacing;
     float rowSpacing = 0.f;
@@ -143,9 +177,12 @@ private:
 	bool patrol = false;
 	bool resumeAhead = false;
     bool holdPosition = false;
+    bool formationControl = false; // movement and targets owned by a defensive formation
+    int formationRetryFrames = 30;  // FRAMES_PER_SEC: idle-retry spacing for formation units (move cap: longer)
     bool airControl = false;
     bool seaControl = false;
     bool compactMoves = false; // policy opt-in; other roles keep their commands
+    size_t maxDispatchWaypoints = 0;
     void CompactNavalPolyline(CCircuitUnit* unit, std::vector<springai::AIFloat3>& points) const;
     struct Dispatch {
         std::vector<routecommand::Command> commands;
@@ -194,6 +231,16 @@ private:
     bool SetPriorityTarget(int id, bool naval);
     void IssuePriorityTarget(CCircuitUnit* unit, int id, bool naval, bool land = false);
     std::map<CCircuitUnit*, int> issuedVersion;
+    // Owner 2026-12-07: SetStallSkip state. Blocked points are keyed by position (32-elmo
+    // cell), so a lane recalculation that keeps the point keeps the knowledge.
+    struct SStall { float x = 0.f, z = 0.f, best = 0.f; int since = -1; };
+    std::map<CCircuitUnit*, SStall> stalls;
+    std::map<CCircuitUnit*, int> lastSkip;
+    std::map<std::pair<int, int>, int> blockedPoints;
+    int stallFrames = 0;
+    bool StallStep(CCircuitUnit* unit, int frame);
+    bool SkipHead(CCircuitUnit* unit, int frame, const char* why);
+    bool IsBlockedPoint(const springai::AIFloat3& p) const;
 };
 
 } // namespace circuit

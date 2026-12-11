@@ -8,6 +8,7 @@
 #include "control/kernel/GroupLayout.h"
 #include "control/kernel/RushResponse.h"
 #include "terrain/LocalRush.h"
+#include "util/WeaponReach.h"
 #include "AIFloat3.h"
 #include <algorithm>
 #include <map>
@@ -41,10 +42,15 @@ public:
         float range = 0.f, arc = -1.f, reload = 1.f, burst = 0.f;
         float heightMod = 1.f, cylinder = 0.f, speed = 0.f, gravity = 0.f;
         float heightBoost = -1.f;  // heightBoostFactor (cannon downhill reach; < 0 engine formula)
+        float leadScale = 1.f, targetMoveError = 0.f; // immutable engine prediction bounds
         bool starburst = false;
         float splash = 0.f, alphaScale = 1.f;
         float beamMinIntensity = 1.f, beamTargetBorder = 0.f;
         bool ballistic = false, high = false, forward = false, fake = false, guided = false, instant = false, continuous = false;
+        // Owner 2026-12-05: a trajectoryHeight missile (pursuit.height > 0) and a fixed high-arc
+        // cannon (highFixed) are tested on their own arcs, not passed as "high, always clear".
+        weapon_reach::Pursuit pursuit;
+        bool highFixed = false;
         Weapon(); ~Weapon();
         Weapon(Weapon&&) noexcept; Weapon& operator=(Weapon&&) noexcept;
     };
@@ -65,6 +71,11 @@ public:
     explicit CRangedWorld(CCircuitAI* circuit);
     ~CRangedWorld();
     const Capabilities& CapabilitiesFor(CCircuitDef* def);
+    // Owner 2026-12-07 (Juggernaut/Titan): the weapon a hull with behaviour "engage_weapon" engages
+    // with: its rank-th longest distinct range among ground-capable (landCategory), damaging, non-fake
+    // weapons (rank 2 = the beam laser, not the rockets). nullptr when the def has no engage rank or
+    // too few such weapons. O(W log W) once per def, then a cache lookup.
+    const Weapon* EngageWeapon(CCircuitDef* def, int landCategory);
     void Refresh();
     void Join(CCircuitUnit* unit);
     void Leave(int id);
@@ -242,9 +253,6 @@ public:
     };
     const CohortPlan& PlanCohort(CCircuitUnit* unit);
     bool IsSustainedRush(int id) const { return rushes.Active(id); }
-    // D-507: a besieging hull (siege) checks armed statics against their
-    // weapon reach instead of their hazard radius (reach plus body radius): a
-    // siege station, and the gap between towers of a cluster, sit between the two.
     // Owner 2026-11-07: blind hazards of this AI (RangedPolicy::blindHitSeconds).
     // A hit from an unseen shooter at the estimated origin, reach = that
     // weapon's range; no def (never a target), static, expires at `until`.
@@ -255,6 +263,9 @@ public:
     // True when a live blind hazard (+margin) blocks the segment from-to
     // (escaping: same SafeSegment rule as static coverage, so a way out passes).
     bool BlindCovers(const springai::AIFloat3& from, const springai::AIFloat3& to, float margin, bool escaping);
+    // D-507: a besieging hull (siege) checks armed statics against their
+    // weapon reach instead of their hazard radius (reach plus body radius): a
+    // siege station, and the gap between towers of a cluster, sit between the two.
     bool CohortSafe(CCircuitUnit* unit,const springai::AIFloat3& from,
                     const springai::AIFloat3& to,float margin,bool escaping,bool siege=false);
     void ReleaseEscort(int id) { escorts.erase(id); }
@@ -357,6 +368,7 @@ private:
     bool finiteStaticHazards = true;
     const CRangedObservation::Metadata& MetadataFor(CCircuitDef* def) { return observation->MetadataFor(def); }
     std::unordered_map<int,Capabilities> capabilities;
+    std::unordered_map<int, int> engageIndex;  // def id -> index into its Capabilities::weapons, -1 none
     ranged::SpatialIndex formations;
     // Owner 2026-11-02 ghost porc (hazard only), shared in the observation
     // since the D-462 merge: built once per side per contact rebuild.

@@ -42,6 +42,17 @@
 
 namespace circuit {
 namespace {
+constexpr float POKE_MIN_IN_RANGE = 0.f;
+constexpr float POKE_MAX_IN_RANGE = .99f;
+constexpr float POKE_MIN_PRESS_RANGE = .5f;
+constexpr float POKE_MIN_OUT_RANGE = 1.f;
+constexpr float POKE_MAX_OUT_RANGE = 1.5f;
+constexpr float POKE_MIN_METAL_RATIO = 1.f;
+constexpr float POKE_MAX_METAL_RATIO = 10.f;
+constexpr float POKE_MIN_HEALTH = 0.f;
+constexpr float POKE_MAX_HEALTH = 1.f;
+constexpr float POKE_MIN_PAUSE_SECONDS = 0.f;
+constexpr float POKE_MAX_PAUSE_SECONDS = 60.f;
 // D-472: at most one INV-256 line every 30 s.
 constexpr int FACTORY_INVARIANT_LOG_FRAMES = 30 * FRAMES_PER_SEC;
 }
@@ -552,11 +563,28 @@ void CFactoryManager::ReadConfig()
 			}
 			cdef->SetAssaultPolicy(policy);
 		}
+		// Owner 2026-12-07 (All That Glitters: AI 8's Juggernauts shot Daedalus with rockets only and
+		// never closed to laser range): "engage_weapon" {"rank": 2, "range_fraction": 0.98} makes the
+		// hull engage at its rank-th longest ground weapon (CEngageMicro, CBattleSquads). A bad value
+		// leaves it off. Ranged-controller hulls keep their own controller.
+		if (behaviour["engage_weapon"].isObject()) {
+			const Json::Value& e = behaviour["engage_weapon"];
+			const Json::Value& rank = e["rank"];
+			const Json::Value& frac = e["range_fraction"];
+			const int r = rank.isInt() ? rank.asInt() : -1;
+			const float f = frac.isNull() ? .98f : (frac.isNumeric() ? frac.asFloat() : NAN);
+			if (r >= 2 && r <= 4 && std::isfinite(f) && f >= .5f && f <= 1.f && !cdef->IsAttrRanged()) {
+				cdef->SetEngage(r, f);
+			} else {
+				circuit->LOG("CONFIG %s: %s has invalid engage_weapon (or is ranged); engage weapon off", cfgName.c_str(), defName.c_str());
+			}
+		}
 		if (cdef->IsAttrRanged()) {
 			// D-430: the legacy attribute path and the ranged controller's presets
 			// share one parser (unit/RangedPolicyParse.cpp). Invalid containers or
 			// types disable this opt-in controller, not throw while parsing an
 			// otherwise usable profile.
+			const Json::Value settings = behaviour["ranged"].isObject() ? behaviour["ranged"] : Json::Value(Json::objectValue);
 			RangedPolicy policy;
 			std::vector<std::string> problems;
 			const ranged_policy::Resolver resolver{
@@ -594,6 +622,12 @@ void CFactoryManager::ReadConfig()
 			|| (behaviour["fire_at_will_always"].isBool() && behaviour["fire_at_will_always"].asBool())) {
 			cdef->SetAlwaysOpenFire(true);
 			if (cdef->GetFireState() < CCircuitDef::FireType::OPEN) cdef->SetFireState(CCircuitDef::FireType::OPEN);
+		}
+		const Json::Value& surfaceFireOnly = behaviour["surface_fire_only"];
+		if (!surfaceFireOnly.isNull()) {
+			if (surfaceFireOnly.isBool()) cdef->SetSurfaceFireOnly(surfaceFireOnly.asBool());
+			else circuit->LOG("CONFIG %s: %s has invalid surface_fire_only",
+				cfgName.c_str(), defName.c_str());
 		}
 
 		const Json::Value& move = behaviour["move_state"];
@@ -942,9 +976,12 @@ void CFactoryManager::InitFactory()
 int CFactoryManager::UnitCreated(CCircuitUnit* unit, CCircuitUnit* builder)
 {
 	CCircuitDef* cdef = unit->GetCircuitDef();
+	const AIFloat3& pos = unit->GetPos(circuit->GetLastFrame());
+	const bool holdSurfaceFire = cdef->IsSurfaceFireOnly()
+		&& cdef->IsInWater(circuit->GetMap()->GetElevationAt(pos.x, pos.z), pos.y);
 	// FIXME: Why is it here and not in top level, before module call?
 	TRY_UNIT(circuit, unit,
-		unit->CmdSetFireState(cdef->GetFireState());
+		unit->CmdSetFireState(holdSurfaceFire ? CCircuitDef::FireType::HOLD : cdef->GetFireState());
 		unit->CmdSetMoveState(cdef->GetMoveState());
 	)
 

@@ -34,6 +34,7 @@
 // FRONT silo grid (mass nukes) removed 2026-11-18, to be refactored into another situation; restore front_silo_grid.as from 040a722e7
 #include "../../systems/construction/silo_antinukes.as"
 #include "../../systems/construction/front_long_aa.as"
+#include "../../systems/construction/front_edge_aa.as"
 #include "../../systems/construction/front_layout.as"
 #include "../../systems/production/front_factory_support.as"
 #include "../../systems/construction/commander_front.as"
@@ -68,6 +69,7 @@ namespace RoleFront {
         FrontPorcClusterCounter::Reset();
         AirBuildRequest::Reset();   // owner 2026-12-02: air-built high-ground artillery requests
         FrontLongAA::Reset();
+        FrontEdgeAA::Reset();
         // owner 2026-11-27: no wind / solar / advanced solar / T1 converter while a fusion stands, whoever orders it
         if (Global::RoleSettings::Front::NoT1EcoAfterFusion) @Global::energyAllowed = @FrontReclaim::EnergyAllowed;
         GenericHelpers::LogUtil("Front role initialization logic executed", 2);
@@ -237,6 +239,8 @@ namespace RoleFront {
         FrontGantryClear::Tick();     // owner 2026-11-18: a gantry site cleared of our rear porc / eco (front_gantry_clear.as)
         FrontT2LabCrew::Tick();       // owner 2026-11-23: first T2 factory crew release + [FRONT][T2Lab] gate line
         FrontEcoPad::Tick();          // owner 2026-11-30: mini TECH eco pad after the second fusion; native AFUS orders moved onto it
+        FrontReclaim::HelpTurrets();  // owner 2026-12-07: construction turrets in reach help reclaim retired T1 eco (front_reclaim.as)
+        FrontEdgeAA::Tick();          // owner 2026-12-09: 2 T1 AA turrets at each map edge we are nearest (front_edge_aa.as)
         // Delay dynamic quota adjustments until 5 minutes into the game to avoid
         // early-game oscillations while armies and caches are still forming.
         if (ai.frame < FRONT_DYNAMIC_QUOTA_DELAY_FRAMES) {
@@ -427,9 +431,17 @@ namespace RoleFront {
     // - T2 Vehicle Plant: maintain at least MinT2VehicleConstructorCount T2 vehicle constructors
     IUnitTask@ Front_FactoryAiMakeTask(CCircuitUnit@ u)
     {
-        if (u is null) return aiFactoryMgr.DefaultMakeTask(u);
+        return Front_FactoryTask(u,false);
+    }
+    IUnitTask@ Front_ConstructionTask(CCircuitUnit@ u)
+    {
+        return Front_FactoryTask(u,true);
+    }
+    IUnitTask@ Front_FactoryTask(CCircuitUnit@ u,bool constructorsOnly)
+    {
+        if (u is null) return constructorsOnly ? null : aiFactoryMgr.DefaultMakeTask(u);
         const CCircuitDef@ facDef = u.circuitDef;
-        if (facDef is null) return aiFactoryMgr.DefaultMakeTask(u);
+        if (facDef is null) return constructorsOnly ? null : aiFactoryMgr.DefaultMakeTask(u);
 
         string factoryName = facDef.GetName();
         string side = UnitHelpers::GetSideForUnitName(factoryName);
@@ -454,18 +466,22 @@ namespace RoleFront {
             }
 
             // After constructor enforcement, try one-time scout rush for T1 bot lab
-            IUnitTask@ rushTask = Front_TryScoutRush(u, factoryName, side);
-            if (rushTask !is null) return rushTask;
+            if (!constructorsOnly) {
+                IUnitTask@ rushTask = Front_TryScoutRush(u, factoryName, side);
+                if (rushTask !is null) return rushTask;
 
             // After scout rush, try one-time T1 raider opener for T1 bot lab
-            IUnitTask@ raiderTask = Front_TryT1RaiderOpener(u, factoryName, side);
-            if (raiderTask !is null) return raiderTask;
+                IUnitTask@ raiderTask = Front_TryT1RaiderOpener(u, factoryName, side);
+                if (raiderTask !is null) return raiderTask;
+            }
             IUnitTask@ postRaidConstructor = Front_TryPostRaidConstructor(u, botConstructorNames);
             if (postRaidConstructor !is null) return postRaidConstructor;
 
             // Owner (2026-10-19): until a T2 factory stands, a roll every few minutes for a held bot wave
-            IUnitTask@ botWave = FrontTankMass::Try(u, factoryName, side, g_frontRaiderOpenerDone || FrontOpener::WasQueued("batch"));
-            if (botWave !is null) return botWave;
+            if (!constructorsOnly) {
+                IUnitTask@ botWave = FrontTankMass::Try(u, factoryName, side, g_frontRaiderOpenerDone || FrontOpener::WasQueued("batch"));
+                if (botWave !is null) return botWave;
+            }
         }
 
         // T1 Vehicle Plant enforcement
@@ -488,23 +504,29 @@ namespace RoleFront {
             }
 
             // After constructor enforcement, try one-time scout rush for T1 vehicle plant
-            IUnitTask@ rushTask2 = Front_TryScoutRush(u, factoryName, side);
-            if (rushTask2 !is null) return rushTask2;
+            if (!constructorsOnly) {
+                IUnitTask@ rushTask2 = Front_TryScoutRush(u, factoryName, side);
+                if (rushTask2 !is null) return rushTask2;
 
             // After scout rush, try one-time T1 raider opener for T1 vehicle plant
-            IUnitTask@ raiderTask2 = Front_TryT1RaiderOpener(u, factoryName, side);
-            if (raiderTask2 !is null) return raiderTask2;
+                IUnitTask@ raiderTask2 = Front_TryT1RaiderOpener(u, factoryName, side);
+                if (raiderTask2 !is null) return raiderTask2;
+            }
             IUnitTask@ postRaidConstructor2 = Front_TryPostRaidConstructor(u, vehicleConstructorNames);
             if (postRaidConstructor2 !is null) return postRaidConstructor2;
 
             // Owner (2026-10-19): until a T2 factory stands, a roll every few minutes for a held medium tank mass
-            IUnitTask@ massTask = FrontTankMass::Try(u, factoryName, side, g_frontRaiderOpenerDone || FrontOpener::WasQueued("batch"));
-            if (massTask !is null) return massTask;
+            if (!constructorsOnly) {
+                IUnitTask@ massTask = FrontTankMass::Try(u, factoryName, side, g_frontRaiderOpenerDone || FrontOpener::WasQueued("batch"));
+                if (massTask !is null) return massTask;
+            }
         }
 
         // Owner (2026-11-01): a FRONT gantry builds TECH's late heavies, one per ask (native gave it only waits)
-        IUnitTask@ heavy = FrontGantry::Produce(u, side);
-        if (heavy !is null) return heavy;
+        if (!constructorsOnly) {
+            IUnitTask@ heavy = FrontGantry::Produce(u, side);
+            if (heavy !is null) return heavy;
+        }
 
         // Owner (2026-10-31): extra T2 constructors (and assist bots) for converter blocks and mex upgrades
         IUnitTask@ extraBuilder = FrontOverflow::Recruit(u, factoryName, side);
@@ -529,7 +551,7 @@ namespace RoleFront {
         }
 
         // Owner (2026-10-31): while a T2 bot lab stands, a roll every few minutes for a held heavy or artillery bot squad
-        if (UnitHelpers::IsT2BotLab(factoryName) && !EdgeLanes::IsEdgeLab(u) && !Spam::routeByFactory.exists("" + u.id)) {
+        if (!constructorsOnly && UnitHelpers::IsT2BotLab(factoryName) && !EdgeLanes::IsEdgeLab(u) && !Spam::routeByFactory.exists("" + u.id)) {
             IUnitTask@ botSquad = FrontArtySquad::BotRoll(u, side);
             if (botSquad !is null) return botSquad;
         }
@@ -553,16 +575,18 @@ namespace RoleFront {
         }
 
         // Owner (2026-10-19): a T2 vehicle plant rolls every few minutes for a held Bull/Tiger/Prometheus mass
-        if (UnitHelpers::IsT2VehicleLab(factoryName)) {
+        if (!constructorsOnly && UnitHelpers::IsT2VehicleLab(factoryName)) {
             IUnitTask@ massT2 = FrontTankMass::Try(u, factoryName, side, true);
             if (massT2 !is null) return massT2;
         }
 
-        IUnitTask@ siege = LandSiege::Produce(u);
-        if (siege !is null) return siege;
+        if (!constructorsOnly) {
+            IUnitTask@ siege = LandSiege::Produce(u);
+            if (siege !is null) return siege;
+        }
 
         // Fall back to default when no rule triggers
-        return aiFactoryMgr.DefaultMakeTask(u);
+        return constructorsOnly ? null : aiFactoryMgr.DefaultMakeTask(u);
     }
 
     // Owner 2026-11-30 (Hades Ponds, team 11): an unfinished legavp frame went away, native's
@@ -775,6 +799,9 @@ namespace RoleFront {
         // Owner (2026-10-19): after losing the base, retake the mexes first (Front::Recovery)
         IUnitTask@ recovery=FrontRecovery::Work(builder);
         if (recovery !is null) return recovery;
+        // Owner (2026-12-09): a constructor native re-asks on our edge AA order keeps it (front_edge_aa.as)
+        IUnitTask@ edgeAA=FrontEdgeAA::Work(builder);
+        if (edgeAA !is null) return edgeAA;
         // Owner (2026-10-16, 2026-11-27): after the first fusion, winds, solars, advanced solars and T1 converters
         // come down, those on an ally's factory path first, then those round our factories (front_reclaim.as)
         IUnitTask@ reclaim=FrontReclaim::Work(builder);
@@ -1058,9 +1085,11 @@ namespace RoleFront {
         FrontAgitatorCounter::TaskRemoved(task, done);
         FrontPorcClusterCounter::TaskRemoved(task, done);
         FrontLongAA::TaskRemoved(task, done);
+        FrontEdgeAA::TaskRemoved(task, done);
         CommanderGroupAirAA::TaskRemoved(task, done);
         FrontOverflow::TaskRemoved(task, done);
         FrontEcoPad::TaskRemoved(task, done);
+        FrontReclaim::TaskRemoved(task, done);   // owner 2026-12-07: turrets take over a reclaim its constructor left
         Front_GantryTaskRemoved(task);
     }
 
@@ -1237,7 +1266,8 @@ namespace RoleFront {
     // The gantry's metal income: the ladder's (Front::EcoLadderGantryMetalIncome) or, without the ladder,
     // Front::MetalIncomeForGantry (owner, 2026-10-25: 225 in every profile)
     float Front_GantryMetalIncome() {
-        return FrontEcoLadder::On() ? Global::RoleSettings::Front::EcoLadderGantryMetalIncome : Global::RoleSettings::Front::MetalIncomeForGantry;
+        // owner 2026-12-06: with Brush Guard / the lane reserve well stocked the gantry goes up at +100 (t3_shift.as)
+        return T3Shift::GantryMetalIncome(FrontEcoLadder::On() ? Global::RoleSettings::Front::EcoLadderGantryMetalIncome : Global::RoleSettings::Front::MetalIncomeForGantry);
     }
     // Owner (2026-10-25): every FRONT orders its gantry once metal income passes the gate. With the ladder,
     // at its gantry step, or before it once income is there (a FRONT at +225 whose advanced fusion never

@@ -133,6 +133,10 @@ namespace Factory {
 		// constructor donations/recovery and spam. Checking only in the TECH
 		// delegate allowed these earlier providers to restart a retired lab.
 		if (Lifecycle::IsRetiring(u)) return null;
+        IUnitTask@ constructor = DefensiveGroups::ConstructorTask(u);
+        if (constructor !is null) return constructor;
+        IUnitTask@ defensive = DefensiveGroups::FactoryTask(u);
+        if (defensive !is null) return defensive;
 		// owner, 2026-12-01: a T2 factory stood 2 min -> T1 bot/vehicle labs build only constructors,
 		// Air Emergency defence and rez bots (t1_factory_lock.as), ahead of every other provider
 		if (T1FactoryLock::Locked(u)) return T1FactoryLock::MakeTask(u);
@@ -176,9 +180,13 @@ namespace Factory {
 		// owner, 2026-12-02: 5 free T1 vehicle artillery -> this T1 vehicle plant builds their screen and AA (t1_veh_arty_group.as)
 		IUnitTask@ artyGroup = T1VehArtyGroup::FactoryMakeTask(u);
 		if (artyGroup !is null) return artyGroup;
-		// owner, 2026-12-05: 3 unescorted Ambassador/Negotiator/Boreas -> this T2 vehicle plant builds 3 Bull/Tiger/Prometheus to escort them (rocket_arty_escort.as)
+		// owner, 2026-12-05/06: 3+ clustered unescorted T2 artillery (Ambassador/Negotiator/Boreas/Tremor, Arbiter/Thanatos) -> this T2 plant/lab
+		// builds one escort per launcher (2 per Tremor) plus a flak, radar and jammer (rocket_arty_escort.as)
 		IUnitTask@ rocketEscort = RocketArtyEscort::FactoryMakeTask(u);
 		if (rocketEscort !is null) return rocketEscort;
+		// owner, 2026-12-07: 2+ free Fatboys together -> this Armada T2 bot lab builds 4 Sharpshooters, 1 radar, 2 jammers, 2 flak (fatboy_group.as)
+		IUnitTask@ fatboyGroup = FatboyGroup::FactoryMakeTask(u);
+		if (fatboyGroup !is null) return fatboyGroup;
 		IUnitTask@ recovery = Team::Recovery::FactoryMakeTask(u);
 		if (recovery !is null) return recovery;
 		if (SeaFactories::Hold(u)) return aiFactoryMgr.Enqueue(TaskS::Wait(true, SECOND));
@@ -216,9 +224,15 @@ namespace Factory {
 		// Emergency AIR production must reach its role before optional spam.
 		if (AirBaseResponse::Emergency() && (UnitHelpers::IsT1AircraftPlant(u.circuitDef.GetName())
 			|| UnitHelpers::IsT2AircraftPlant(u.circuitDef.GetName()))) return AirProduction::MakeTask(u);
+		// owner, 2026-12-06: Brush Guard / lane reserve well stocked -> T2 vehicle plants build only Jaguar/Salamander/
+		// Gladiator (utility, constructors and escorts above still come first) and the gantry takes over (t3_shift.as)
+		@t = T3Shift::FactoryMakeTask(u);
+		if (t !is null) return t;
 		@t = BattleGroupAir::Produce(u);   // D-509: the anti-air escort a battle group is short of
 		if (t !is null) return t;
 		@t = BattleGroupCrew::Produce(u);  // D-514: the repair bot a battle group is short of
+		if (t !is null) return t;
+		@t = EcoRecovery::FactoryTask(u);   // owner 2026-12-10: rez bots for a wiped base's wrecks
 		if (t !is null) return t;
 		@t = RezReplenish::FactoryMakeTask(u);   // owner, 2026-10-26: T1 bot labs keep rez bots up once the army is big
 		if (t !is null) return t;

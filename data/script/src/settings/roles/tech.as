@@ -91,6 +91,14 @@ namespace Tech {
             float HeavyDeliveryAirPadding = 192.0f;
             float HeavyDeliveryAirThreat = 0.5f;
             float HeavyDeliveryBlockedSeconds = 90.0f;
+            // A forward flight that ends with the cargo still this far from its
+            // front drop (blocked corridor, failed run) may fly again, after a
+            // pause and a fresh front plan, up to this many flights per cargo.
+            // Darkside 2026-12-05: one 6 s corridor block walked a Mammoth
+            // ~4,300 elmos while its heavy transport sat idle.
+            int HeavyDeliveryFlightAttempts = 3;
+            float HeavyDeliveryReflySeconds = 30.0f;
+            float HeavyDeliveryReflyDistance = 1500.0f;
             float HeavyDeliveryFrontRadius = 128.0f;
             // Drop probes from the fog edge back toward the lane start (each one
             // FindSafeDropSpot); 12 was a fixed 64-elmo window that found nothing
@@ -478,6 +486,12 @@ namespace Tech {
             int SpamLabGapCells = 2;                        // D-109, D-114: cells between side-by-side search positions of a front cluster (a lane each)
             float SpamClusterRadius = 600.0f;               // D-109: forward constructors assist what goes up within this of the spam cluster
             int SpamPadsMax = 2;                            // D-109: small 2x2 forward turret pads at the lab row's ends
+            // owner 2026-12-08: a front cluster spot TECH's land constructors cannot walk to (an island or a
+            // cliff-ringed plateau) is never a land lab; the first such spot gets an air-built hovercraft plant
+            // instead, on repeat with the side's scout hovercraft down its spam lane (tech_island_hover.as)
+            bool IslandHoverLanes = true;
+            int IslandHoverLabs = 1;                        // island hover plants standing or ordered at a time
+            dictionary IslandHoverScout = { {"armada", "armsh"}, {"cortex", "corsh"}, {"legion", "legsh"} };
             float ConverterStarveEnergyShare = 0.5f;        // D-107: the energy bank under this share of storage (or stalling) means the converters cannot stay on (BAR's conversion level is 75% by default)
             // D-175: shared by ALL roles; keep the Tech namespace for existing overrides.
             float TeamShareMetalAbove = 0.95f;              // D-106: our metal bank over this share of storage triggers the team economy check and a donation
@@ -535,6 +549,10 @@ namespace Tech {
             int NukeRushT2Constructors = 2;                 // ordinary constructor scaling resumes when the silo stands
             int NukeRushTurrets = 5;                        // concentrated build power for fusion and silo
             int NukeRushFusionTurrets = 2;                  // start fusion while T1 workers finish the remaining support
+            // Live Proving Grounds 12-05 AI 8: no packed silo site within the 5 standing turrets' reach for
+            // 8+ min (layout reservations fill the ground there); every constructor idled, metal at 95%.
+            // After this many failed searches the silo goes to native placement beside the turrets.
+            int NukeRushSiloSiteFallbackTries = 3;
             int NukeRushEnergyStores = 2;                   // bank fusion surplus during silo construction for stockpile wind lulls
             int NukeRushStockpileBudgetSeconds = 300;       // spare-energy construction until first missile stocks; bounded recovery if silo stalls
             int NukeRushScouts = 2;                         // earn enemy-base vision before the first missile is ready

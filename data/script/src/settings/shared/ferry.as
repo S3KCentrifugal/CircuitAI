@@ -53,5 +53,42 @@ namespace Ferry {
         // AIR orders another. Only a safety net: the normal path clears the
         // latch the moment the unit appears.
         float OrderTimeoutSeconds = 120.0f;
+
+        // Trapped constructor airlift (owner 2026-12-06, systems/team/trapped_lift.as):
+        // an idle own light transport lifts a builder penned in by structures
+        // (Scylla and Charybdis: two legack in a converter-block pocket) and sets
+        // it down on open ground nearby, one at a time.
+        bool TrappedLiftEnabled = true;
+        int TrappedScanSeconds = 5;            // builder scan cadence
+        float TrappedRadius = 160.0f;          // "stayed put": within this of one spot...
+        int TrappedSeconds = 45;               // ...for this long
+        int TrappedFarChecks = 6;              // scans that found its build site out of reach
+        float TrappedSiteMargin = 64.0f;       // out of reach = beyond build distance + this
+        array<float> TrappedDropRings = {320.0f, 448.0f, 576.0f};   // drop search rings, nearest first
+        float TrappedDropOpen = 0.75f;         // a ring point needs this share of open buildable ground
+        float TrappedMinDrop = 256.0f;         // the landing is at least this far from the trap
+        float TrappedAirThreat = 0.5f;         // routed flight AA limit (native requires < 1)
+        int TrappedRunSeconds = 150;           // a run with no pickup by then is ended
+        int TrappedCooldownSeconds = 120;      // a lifted builder is not lifted again for this long
+        int TrappedMaxLifts = 3;               // lifts per builder per game
+
+        // Trapped commander airlift (owner 2026-12-07, systems/team/trapped_commander.as):
+        // after TrappedCommanderSeconds of its moves failing, a FRONT asks AIR for a
+        // heavy transport (AIR waits out an air emergency first), which lifts the
+        // commander a short way and retries a failed drop TrappedCommanderDropRetries times.
+        bool TrappedCommanderEnabled = true;
+        int TrappedCommanderSeconds = 20;                // movement failing this long = trapped
+        array<float> TrappedCommanderDropRings = {256.0f, 384.0f, 512.0f};   // nearest first
+        float TrappedCommanderDropOpen = 0.75f;          // share of open buildable ground at a drop
+        float TrappedCommanderMinDrop = 200.0f;          // the drop is at least this far from the trap
+        int TrappedCommanderDropRetries = 3;             // a failed drop is retried this many times
+        int TrappedCommanderRunSeconds = 150;            // a run with no pickup by then failed
+        int TrappedCommanderHoldSeconds = 5;             // controller hold, renewed every second of a run
+        int TrappedCommanderRequestSeconds = 240;        // re-ask AIR when no transport came by then
+        int TrappedCommanderCooldownSeconds = 120;       // after giving up
+        int TrappedCommanderAfterSeconds = 30;           // after a rescue, before watching again
+        int TrappedCommanderWalledMin = 5;                // sides of 8 walled (56/96 elmos) to call it trapped
+        int TrappedCommanderSameSpotSeconds = 300;       // stuck again where it was lifted from: no lift this long
+        bool RescueWaitsForAirEmergency = true;          // AIR: no rescue transport order during an air emergency
     }
 }

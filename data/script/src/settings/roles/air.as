@@ -144,6 +144,11 @@ int FusionsBeforeAfus = 2;
             float ConverterEnergyReserve = 150.0f;
             bool FloatingSupportFirst = true; // D-378: funded standing-plant support before discretionary expansion
             int T2NanoSoftLimit = 20;
+            // Owner 2026-12-07: a T2 air plant first gets T2HalfSupportFraction of its turret bank; the rest
+            // waits until the 10-second minimum metal income is T2HalfSupportMetalAbove over the income it had
+            // when its frame went down (per plant, latched once reached). 0: off (the full bank at once).
+            float T2HalfSupportFraction = 0.5f;
+            float T2HalfSupportMetalAbove = 30.0f;
             int T2ExpansionSupport = 20; // completed turrets per existing T2 air lab; banked metal cannot bypass
             int T1NanoLimit = 5;
             int OpeningNanoCount = 2; // completed support near the first T1 plant before the opening raid, and before the first T2 plant (D-365)
@@ -227,6 +232,38 @@ int FusionsBeforeAfus = 2;
             int EdgeWatchRestocks = 3;
             float EdgeWatchShadowRange = 3000.0f;   // a suspect transport this near: shadow it
             int EdgeWatchShadowSeconds = 20;        // keep following its track this long after the last sighting
+            // Drop intercept squad (owner 2026-12-09, AirDropIntercept): DropInterceptFighters T1 fighters ordered
+            // after the edge watch scouts, kept apart from the screen at our starts' centroid, sent together to a point
+            // ahead of any suspect transport heading our way (lead point + DropInterceptAheadSeconds of its track),
+            // predicted DropInterceptTrackSeconds past its last sighting. Glacial Gap 12-10: 3-5 escort Valiants.
+            bool DropInterceptEnabled = true;
+            // fixture 12-09 (Glacial Gap route, cheat-given Hephaestus + escort Valiants): 3 escorts: none -> drop
+            // landed 4:24; 6/launch 4 killed it 3:59; 8/6 at 3:43. 5 escorts: 8/6 at 4:12 (13 s short of the
+            // drop); 10/8 at 4:01 (24 s short), 3 lost, all 5 escorts down.
+            int DropInterceptFighters = 10;
+            int DropInterceptLaunchMin = 8;         // planes ready before it flies (the escorts win piecemeal fights)
+            // ...unless the track reaches an allied start within DropInterceptUrgentSeconds: then it flies with
+            // DropInterceptUrgentMin or more (fixture 12-10: a late AIR plant had 5 of 8 ready 25 s before the drop;
+            // 40 s launched 6-7 when 8 were 10 s away and lost to 5 escorts, d5 12-10)
+            int DropInterceptUrgentSeconds = 25;
+            int DropInterceptUrgentMin = 3;
+            int DropInterceptRestocks = 8;          // replacements after the first fill
+            int DropInterceptTrackSeconds = 45;
+            float DropInterceptAheadSeconds = 4.0f;
+            float DropInterceptEngageRange = 2500.0f;   // 1500 left the squad on lead routes at 1,500 while the escorts picked it off (d5 12-10)
+            int DropInterceptUpdateSeconds = 2;
+            // Edge infiltration scouts (owner 2026-12-05, AirEdgeInfiltrate): this many extra T1 scouts,
+            // built while TECH's first silo is built, sent at its half-stockpile call, half along each
+            // side edge (EdgeInfiltrateInset from the border, the pair's second EdgeInfiltratePairStep
+            // further in) to the enemy's back corner, along the back edge to its middle, then a patrol
+            // of the enemy starts for EdgeInfiltratePatrolSeconds. A start counts as seen within
+            // EdgeInfiltrateSpawnSeen of a plane.
+            bool EdgeInfiltrateEnabled = true;
+            int EdgeInfiltrateCount = 4;
+            float EdgeInfiltrateInset = 160.0f;
+            float EdgeInfiltratePairStep = 240.0f;
+            int EdgeInfiltratePatrolSeconds = 240;
+            float EdgeInfiltrateSpawnSeen = 700.0f;
             float WorkforceHorizonSeconds = 60.0f;
             float WorkforceReserveMetal = 100.0f;
             float WorkforceReserveEnergy = 200.0f;
@@ -321,6 +358,15 @@ int FusionsBeforeAfus = 2;
             int T1SupportCap = 16;
             float TransitionMinEnergy = 1200.0f;
             int TransitionEarliestSeconds = 8 * 60;
+            // Owner 2026-12-06 (Forge: the first T2 air plant at 16:40 on +11 metal, the bank capped under the
+            // plant's cost): the first advanced plant is admitted once min(FirstLabBankFraction x its metal
+            // cost, FirstLabBankStorageFraction x metal storage) is banked, with these incomes, from this time
+            // (AirEconomy::FirstLabBanked). 0 fraction: off (the full-cost bank rule only).
+            float FirstLabBankFraction = 0.5f;
+            float FirstLabBankStorageFraction = 0.8f;
+            float FirstLabBankMinMetal = 8.0f;
+            float FirstLabBankMinEnergy = 200.0f;
+            int FirstLabBankEarliestSeconds = 5 * 60;
             // D-368: the first-lab saving hold (transition.save) ends while the metal bank
             // is floating and holds the funded lab's remaining cost plus this fraction of
             // storage besides: what the hold protects is banked and the rest overflows.
@@ -331,7 +377,12 @@ int FusionsBeforeAfus = 2;
             int TransitionOverflowSeconds = 120;
             int HomeFighterFloor = 6;
             int HomeFighterCeiling = 60;
-            int OpeningAirConstructors = 3;
+            int OpeningAirConstructors = 4;   // owner 2026-12-06: was 3 (more air constructors)
+            // Owner 2026-12-06 (Forge: no air constructor until 2:15, then 3 for four minutes): the first
+            // EarlyAirConstructors right after the opening scout, before the edge scouts; the first-lab crew
+            // (FirstLabMinT1Constructors) ahead of the rest of the opening screen once this many fighters are ordered
+            int EarlyAirConstructors = 2;
+            int FirstLabCrewAfterFighters = 3;
             // Owner 2026-10-27 (Moonshine Run: the first T2 air plant started with 4 T1 air constructors
             // and took 200 s): the first T2 air plant waits for this many completed T1 air constructors,
             // and the T1 air plant keeps building them up to this count until it stands (0 = off).

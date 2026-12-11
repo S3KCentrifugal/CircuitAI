@@ -1552,6 +1552,9 @@ IBuilderTask* CBuilderManager::EnqueueBuild(const TaskB::SBuildTask& ti, int res
 			task = new CBMexUpTask(this, ti.priority, ti.buildDef, ti.i.spotId, ti.position, cost, ti.timeout);
 		} break;
 		case IBuilderTask::BuildType::REPAIR: {
+			if (ti.ref.target == nullptr) {
+				return nullptr;
+			}
 			auto it = repairUnits.find(ti.ref.target->GetId());
 			if ((it != repairUnits.end()) && (it->second != nullptr)) {
 				return it->second;
@@ -2474,6 +2477,17 @@ float CBuilderManager::GetRecoveryMetal(CCircuitUnit* worker, float radius)
             value+=feature.metal;
     }
     return value;
+}
+
+bool CBuilderManager::SetRepairArea(IUnitTask* task, const AIFloat3& centre, float radius)
+{
+	auto* repair=dynamic_cast<CBRepairTask*>(task);
+	if (repair == nullptr || repair->IsDead() || repair->GetManager()!=this
+		|| !geom::is_valid(centre) || !std::isfinite(radius) || radius<=0.f) {
+		return false;
+	}
+	repair->SetRepairArea(centre,radius);
+	return true;
 }
 
 bool CBuilderManager::ReceiveResurrectionClaim(const char* message)
@@ -3451,6 +3465,8 @@ void CBuilderManager::Log()
 } // namespace circuit
 
 int circuit::CBuilderManager::FrontCommanderId() const { return circuit->GetCommanderController()->FrontCommanderId(); }
+int circuit::CBuilderManager::CommanderMoveFailSeconds(int id) const { return circuit->GetCommanderController()->MoveFailSeconds(id); }
+void circuit::CBuilderManager::CommanderLiftHold(int id, int frames) { circuit->GetCommanderController()->LiftHold(id, frames); }
 // Owner 2026-12-02: commander group air-only high-ground asks, drained by script (AirBuildRequest)
 int circuit::CBuilderManager::CommanderAirAskCount() const { return circuit->GetCommanderController()->CommanderAirAskCount(); }
 int circuit::CBuilderManager::CommanderAirAskKey(int i) const { return circuit->GetCommanderController()->CommanderAirAskKey(i); }

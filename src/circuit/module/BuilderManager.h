@@ -348,6 +348,9 @@ public:
     int GetCommanderOperation() const;
     std::string DescribeCommanderFront(int id) const;
     int FrontCommanderId() const;
+    // Owner 2026-12-07: trapped commander airlift (script TrappedCommander)
+    int CommanderMoveFailSeconds(int id) const;
+    void CommanderLiftHold(int id, int frames);
     // Owner 2026-12-02: the commander group's air-only high-ground asks (CCommanderController::airAsksNew)
     int CommanderAirAskCount() const;
     int CommanderAirAskKey(int i) const;
@@ -403,6 +406,7 @@ public:
 	// mode 0: metal features, 1: completed naval repair (optional def filter),
 	// 2: naval wreck resurrection. Script orders the independent queries.
 	IBuilderTask* FindRecoveryTask(CCircuitUnit* unit, int mode, float radius, const CCircuitDef* preferred, int groupLimit = 1, bool highestValue = false, float combatClearance = 0.f);
+	bool SetRepairArea(IUnitTask* task, const springai::AIFloat3& centre, float radius);
     float GetRecoveryMetal(CCircuitUnit* worker, float radius);
     bool ReceiveResurrectionClaim(const char* message);
     // Rez bots only reclaim (never resurrect) inside the weapon reach of

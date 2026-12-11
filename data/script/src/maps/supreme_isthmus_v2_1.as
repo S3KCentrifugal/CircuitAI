@@ -14,21 +14,21 @@ namespace SupremeIsthmus {
 	// landLocked heuristic (initial): none flagged yet on this map; future pass may mark
 	// isolated peninsulas requiring hover/amph first. Pass false for all for now.
     StartSpot@[] spots = {
-    	StartSpot(AIFloat3(  711, 0,  7218), AiRole::TACTICAL, false), // P1 (sea)
+    	StartSpot(AIFloat3(  711, 0,  7218), AiRole::SEA, false), // P1 (sea)
     	StartSpot(AIFloat3(  837, 0, 10407), AiRole::TECH, false), // P2 (tech)
         StartSpot(AIFloat3( 2155, 0, 11747), AiRole::AIR, false), // P3 (air)
         StartSpot(AIFloat3( 2513, 0,  7983), AiRole::FRONT, false), // P4 (front)
         StartSpot(AIFloat3( 4595, 0,  7440), AiRole::FRONT, false), // P5 (front)
         StartSpot(AIFloat3( 4997, 0,  8570), AiRole::FRONT, false), // P6 (front)
-		StartSpot(AIFloat3( 4375, 0,  9800), AiRole::SUPPORT, false),   // P7 (front/tech -> SUPPORT)
+		StartSpot(AIFloat3( 4375, 0,  9800), AiRole::FRONT, false),   // P7 (front/tech -> SUPPORT)
     	StartSpot(AIFloat3( 4814, 0, 11077), AiRole::SEA, false),   // P8 (sea)
-    	StartSpot(AIFloat3(11579, 0,  5063), AiRole::TACTICAL, false),   // P9 (sea)
+    	StartSpot(AIFloat3(11579, 0,  5063), AiRole::SEA, false),   // P9 (sea)
     	StartSpot(AIFloat3(11456, 0,  1901), AiRole::TECH, false),   // P10 (tech)
         StartSpot(AIFloat3(10129, 0,   541), AiRole::AIR, false),   // P11 (air)
         StartSpot(AIFloat3( 9764, 0,  4339), AiRole::FRONT, false), // P12 (front)
         StartSpot(AIFloat3( 7729, 0,  4835), AiRole::FRONT, false), // P13 (front)
         StartSpot(AIFloat3( 7292, 0,  3727), AiRole::FRONT, false), // P14 (front)
-		StartSpot(AIFloat3( 7925, 0,  2500), AiRole::SUPPORT, false),   // P15 (front/tech -> SUPPORT)
+		StartSpot(AIFloat3( 7925, 0,  2500), AiRole::FRONT, false),   // P15 (front/tech -> SUPPORT)
     	StartSpot(AIFloat3( 7492, 0,  1220), AiRole::SEA, false)    // P16 (sea)
     };
 

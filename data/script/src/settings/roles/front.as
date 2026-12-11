@@ -213,6 +213,25 @@ namespace Front {
             int LongAAOrderTimeoutSeconds = 240;
             int LongAARetrySeconds = 20;        // after an order dies unbuilt
 
+            // Edge AA (owner 2026-12-09; systems/construction/front_edge_aa.as): against heavy transport commander drops
+            // that hug a side edge (Glacial Gap 12-10: Hephaestus loaded 2:10, flew the top edge 2:40-4:25, dropped
+            // in the AI's corner), the FRONT nearest each map edge (not the enemy's back edge) orders 2 T1 AA turrets (Nettle / Thistle / Bramble,
+            // range 765, air sight 700) EdgeAAInset in from that border beside its start, from EdgeAAOrderSeconds.
+            // Log [FRONT][EdgeAA].
+            bool EdgeAA = true;
+            int EdgeAAOrderSeconds = 120;        // 2:00, standing by ~3:00-3:30 (drops 4:25-8:40)
+            int EdgeAATickSeconds = 5;           // the order tick (one order at a time)
+            float EdgeAAMaxDistance = 3500.0f;   // an edge farther than this from its nearest FRONT start is left alone
+            int EdgeAAForceSeconds = 30;         // after this, a busy constructor not on a framed build takes it
+            float EdgeAAInset = 250.0f;          // range 765 reaches the border and 500 past the turret inland
+            float EdgeAAMaxInset = 600.0f;       // walking in from a wet border for a dry site, at most this far
+            float EdgeAASpacing = 400.0f;        // apart along the edge: both fire at a transport together
+            float EdgeAASiteRadius = 250.0f;     // a T1 AA of ours this near a site stands for it
+            int EdgeAAOrderTimeoutSeconds = 150;
+            int EdgeAARetrySeconds = 30;         // a site whose order died unbuilt
+            int EdgeAARebuildSeconds = 60;       // a lost turret is rebuilt after this
+            int EdgeAARebuilds = 2;              // at most this many rebuilds per FRONT
+
             // Dynamic Quota Settings
             float DynamicQuotaEnemyCostAttackThresholdMultiplier = 1.0f;
             float DynamicQuotaEnemyCostWithdrawThresholdMultiplier = 0.8f;
@@ -246,6 +265,13 @@ namespace Front {
             float ReclaimNearFactoryRadius = 900.0f;
             float ReclaimEnergyRadius = 3000.0f;   // from the worker
             int ReclaimEnergyConcurrent = 3;
+            // Owner (2026-12-07, Tartar Steppe AI 14: coracv 15866 left advanced solar 30028 for other work while
+            // construction turrets stood in reach): our construction turrets join every structure this reclaim
+            // retired, with or without a constructor on it. One target per ReclaimTurretSeconds, round robin;
+            // a turret helps when the target is within its build distance + ReclaimTurretMargin.
+            bool ReclaimTurretHelp = true;
+            int ReclaimTurretSeconds = 2;
+            float ReclaimTurretMargin = 64.0f;
             // Owner (2026-11-27): the bank also passes the test: energy at ReclaimBankFill of storage or more
             float ReclaimBankFill = 0.5f;
             // Owner (2026-11-27): once a fusion stands no wind, solar, advanced solar or T1 converter is
@@ -337,6 +363,10 @@ namespace Front {
             int EcoPadDriveFusionMinute = 12;      // a fusion on the pad while fewer than 2 fusions are built or started
             int EcoPadAfusMinEnergyIncome = 1000;  // owner 12-04: an AFUS needs 2 fusions' worth standing and at least this E/s income
             int EcoPadDriveAfus = 4;
+            // Owner 2026-12-07 (live Cells, AI 14: first T2 plant 21:49, its 4 T2 constructors held by 2 mex upgraders and
+            // 2 commander-group seats, fusion ordered 30:12 by the 5th): until the first fusion stands, 1 dedicated mex
+            // upgrader and no commander-group T2 seat, so the next T2 constructor reaches FrontEcoPad::FirstFusion
+            bool FusionBeforeT2Programs = true;
             int MexUpgradersAllied = 1;   // owner 12-04: at most this many dedicated T2 mex upgraders do allied mexes; the rest go to the eco pad
             float EcoPadDriveBankShare = 0.3f;     // ... when the bank holds this share of the reactor's metal cost
             float EcoPadDriveMetalIncome = 40.0f;  // ... or metal income reaches this
@@ -385,6 +415,13 @@ namespace Front {
             float RebuildMetalIncome = 10.0f;            // mexes keep coming until metal income reaches this
             float RebuildHomeThreat = 8.0f;              // the start counts as enemy-held above this surface threat
             int RebuildStaleSeconds = 30;                // a rebuild energy/factory order not started by then is aborted
+            // Owner 2026-12-06 (Forge team 11, Plains and Passes team 15): a FRONT whose lab stood and then died
+            // rebuilds it with every T1 constructor, recovering or not, before more mexes once the bank covers
+            // RebuildLabBankFraction of the lab, the start mexes stand or no mex was added for RebuildMexStallSeconds
+            bool RebuildLostLab = true;
+            int RebuildLostLabDelaySeconds = 5;          // no factory this long after one had stood
+            float RebuildLabBankFraction = 0.5f;         // of the cheapest T1 lab's metal cost
+            int RebuildMexStallSeconds = 60;             // no new mex of ours this long: the mex step yields
             bool EcoLadderLaterAdvFusionAtStart = false;  // second and later advanced fusions tried at the start before the eco anchor
             float EcoLadderGantryMetalIncome = 225.0f;    // the gantry waits for this metal income (owner, 2026-10-16; 225 since 2026-10-25)
             float EcoLadderFusionReclaimMargin = 1.0f;    // income without the fusion covers the pull (always once the second advanced fusion stands)
@@ -403,6 +440,11 @@ namespace Front {
             // D-471: Cortex vehicle labs keep the Rascal scout, then open with
             // the RaiderOpenerCount batch as Incisors (corgator), not Rascals.
             float VehicleTankOpenerChanceCortex = 1.0f;
+            // Owner (2026-12-07): Legion vehicle plants keep the one Wheelie scout, then open with the
+            // RaiderOpenerCount batch as tanks, not ten Wheelies: all Alaris (leghades) or all Helios
+            // (leghelios), VehicleTankOpenerHeliosShareLegion of games Helios.
+            float VehicleTankOpenerChanceLegion = 1.0f;
+            float VehicleTankOpenerHeliosShareLegion = 0.5f;
             // Owner (2026-11-08): an Armada T1 vehicle plant holds its RaiderOpenerCount Blitzes at the plant
             // (FrontOpener gather) and sends them out together as one raid, instead of the native raid squads
             // that trickle out after the first group leaves. Off here, on in experimental_balanced.
@@ -790,6 +832,41 @@ namespace Front {
             bool AirBuildTrade = true;
             int AirBuildReaskSeconds = 20;
             int AirBuildJobSeconds = 900;
+            // owner 2026-12-07 (live game, AI 12 Persecutor built below the high ground at (4961,6774)): an AIR with no free
+            // air constructor of the tier no longer refuses at once. While it owns an aircraft plant of that tier it answers
+            // "wait", queues the request (oldest first), builds up to AirBuildWaitExtraCons constructors over its own count
+            // rule, and trades the first one free. The FRONT holds the gun for up to AirBuildWaitSeconds (+ ack) before the
+            // ground site. AirBuildWaitSeconds <= 0: refuse at once (old behaviour).
+            int AirBuildWaitSeconds = 150;
+            int AirBuildWaitExtraCons = 2;
+            // a commander group ask within AirBuildMergeRadius of a pending ask of the same tier rides on that ask (one gun,
+            // one crew) instead of asking the AIR again; 0: every ask is sent
+            float AirBuildMergeRadius = 400.0f;
+            // owner 2026-12-07: "With actual enemies shooting or anti air in range of building constructor, the job should
+            // be finished with nanos in range. If no nanos are building in range, the search should be run a second time
+            // rejecting spots within 100 elmos of the previous spot." Traded crew on a placed frame: a crew member lost
+            // AirBuildHitDrop of its health in a second, or AirBuildThreatMax+ air threat (1 = a seen enemy AA range,
+            // aiBattle.AirThreatAlong) at a crew member or the site, is danger for AirBuildDangerHoldSeconds. In danger,
+            // with a finished nano turret of ours in range of the frame, the crew flies home and the nanos finish it.
+            // No nano in range (and none being built, the nano order older than AirBuildNanoGraceSeconds): the nano site
+            // search runs once more, skipping ring points within AirBuildNanoAvoidRadius of the previous nano site.
+            bool AirBuildThreatCheck = true;
+            float AirBuildThreatMax = 1.0f;
+            float AirBuildThreatPadding = 64.0f;
+            float AirBuildHitDrop = 0.02f;
+            int AirBuildDangerHoldSeconds = 20;
+            int AirBuildNanoGraceSeconds = 60;
+            float AirBuildNanoAvoidRadius = 100.0f;
+            // owner 2026-12-08 (All That Glitters, Rattlesnake #6018 asked on a pillar at 532, the order slid 260 elmos
+            // down to 210): an unplaced air-built gun whose order moved more than AirBuildSiteDrift from the asked site,
+            // or AirBuildSiteDrop or more below it, is dropped (the request fails: the commander group's ground site).
+            // The order's own site search is limited to AirBuildSiteDrift (native default: 1600 elmos).
+            float AirBuildSiteDrift = 160.0f;
+            float AirBuildSiteDrop = 48.0f;
+            // a request that lost this many traded air constructors fails (its site is retried only after
+            // AirBuildRetrySeconds; the gun goes on the ground site). 0: no cap. (All That Glitters test 12-08: one site
+            // under enemy AA took 10 air constructors in 10 minutes.)
+            int AirBuildMaxLost = 4;
             float PorcClusterT2JoinRadius = 1200.0f;      // a T2 seat this near the group centre has reached it
             float PorcClusterT2MinMetalIncome = 65.0f;    // 10 s minimum, exclusive ("> 65")
             // owner 2026-11-18: a T1 gun this rule built is flagged; once the T2 gate passes and a T2 seat is at the group,
@@ -894,9 +971,10 @@ int TacticalTradeDonorKeep = 1;            // a donor gives an idle T2 construct
             float AirEmergencyDefenseGroupRally = 1000.0f;
             float AirEmergencyDefenseGroupRadius = 350.0f;
             // Grunt, Pawn, Blitz, Incisor, Phobos, Alaris, Fiend, Tiger, Bull, Gunslinger, Sprinter, Banisher,
-            // Welder, Hoplite, Gladiator. Each lab makes the ones it can build, in turn.
+            // Welder, Hoplite, Gladiator, Mammoth (owner 2026-12-05). Each lab makes the ones it can build, in turn.
             array<string> AirEmergencyDefenseUnits = { "corak", "armpw", "armflash", "corgator", "legcen", "leghades",
-                "corpyro", "correap", "armbull", "armmav", "armfast", "corban", "armzeus", "legstr", "legaskirmtank" };
+                "corpyro", "correap", "armbull", "armmav", "armfast", "corban", "armzeus", "legstr", "legaskirmtank",
+                "corsumo" };
             // T3 response (owner, 2026-11-24). While an emergency this AI answers is on, its finished T3 gantries
             // (FRONT and TECH) build AirEmergencyDefenseT3Units (Razorback, Demon, Praetorian: each gantry the one
             // it can build), over their normal production; the units join the emergency's patrol squad.
@@ -917,6 +995,18 @@ int TacticalTradeDonorKeep = 1;            // a donor gives an idle T2 construct
             // to normal army control (Military::AiMakeTask). A released unit never rejoins a squad by itself; a
             // TECH heavy can be sent again by a later emergency. 0 = never released (the old behaviour).
             int AirEmergencyDefenseReleaseSeconds = 600;
+            // Battlegroup (owner 2026-12-07, Pawn Retreat): every emergency squad is a native battle squad of this
+            // behaviour.json "squad_formations" template in Brush Guard site defense (BattleSquadDefense mode 2) on
+            // the spot: it seeks and brushes the enemy within the template's engage/seek radius of the spot, peels
+            // on losses and repairs, instead of the old move-and-patrol route. A big attack (GroupMetal) holds the
+            // squad at the rally until it is assembled (GroupMin, GroupCostRatio) or GroupMaxWaitSeconds; a small
+            // one launches at once. No such template in the profile: this AI does not answer (logged once).
+            string AirEmergencyDefenseTemplate = "brush_guard";
+            // Tank masses (owner 2026-12-07, Pawn Retreat: three answering labs were each held by an open tank-mass
+            // batch and sent nothing): a FRONT that answers hands its open FrontTankMass batch's gathered units to the
+            // emergency squad, cancels the batch's unstarted recruits and closes it, so the lab builds the response.
+            // The game opener batch still holds its lab. false: tank masses hold their lab (the old rule).
+            bool AirEmergencyDefenseTakeTankMass = true;
         }
 }
 }

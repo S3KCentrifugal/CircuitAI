@@ -11,6 +11,7 @@
 #include "module/TaskModule.h"
 #include "setup/DefenceData.h"
 #include "task/fighter/FighterTask.h"
+#include "task/fighter/SquadRecovery.h"
 #include "task/static/DebugStrike.h"
 #include "task/static/StrategicTargeting.h"
 #include "unit/CircuitDef.h"
@@ -34,10 +35,12 @@ class CBDefenceTask;
 class IBuilderTask;
 class CFGuardTask;
 class CRangedWorld;
+class CAssaultMicro;
+class CEngageMicro;
+class CBattleSquads;
 class CLeaseTask;
 class IUnitController;
-class CAssaultMicro;
-class CBattleSquads;
+class ISquadTask;
 
 namespace TaskF {
 	struct SFightTask {
@@ -46,6 +49,7 @@ namespace TaskF {
 		IFighterTask::FightType promote;
 		float power;
 		CCircuitUnit* vip;
+		bool persistent;
 	};
 
 	static inline SFightTask Common(IFighterTask::FightType type)
@@ -64,6 +68,13 @@ namespace TaskF {
 		SFightTask ti{};
 		ti.type = IFighterTask::FightType::GUARD;
 		ti.vip = vip;
+		ti.persistent = false;
+		return ti;
+	}
+	static inline SFightTask PersistentGuard(CCircuitUnit* vip)
+	{
+		SFightTask ti = Guard(vip);
+		ti.persistent = true;
 		return ti;
 	}
 	static inline SFightTask Defend(IFighterTask::FightType promote, float power)
@@ -127,6 +138,32 @@ public:
 	IFighterTask* Enqueue(const TaskF::SFightTask& ti);
 	IFighterTask* EnqueueGather(const TaskF::SFightTask& ti, const springai::AIFloat3& pos, int deadline);
 	bool SetGatherPower(IUnitTask* task, float power);
+	bool SetGatherPosition(IUnitTask* task, const springai::AIFloat3& pos);
+    bool SetGatherFocus(IUnitTask* task, const springai::AIFloat3& focus, float radius);
+	bool SetNavalCombat(IUnitTask* task, const springai::AIFloat3& home, float localRadius, float homeRadius, bool defend);
+	bool SetSquadSupportAsCombat(IUnitTask* task, bool enabled);
+	bool IsSquadSupportAsCombat(const IUnitTask* task) const;
+	bool SetSquadCombatRetreat(IUnitTask* task, bool enabled);
+	bool IsSquadCombatRetreat(const IUnitTask* task) const;
+	bool SetSquadCasualtyRecovery(IUnitTask* task, const springai::AIFloat3& home,
+		float lossShare, float overfillShare, float regroupRadius, int moveSeconds,
+		int quietSeconds);
+	bool SetSquadLargeFleetRecovery(IUnitTask* task, int fleetShips, float lossShare);
+	int ClaimSquadCasualtyRecovery(ISquadTask* caller);
+	bool ReleaseSquadCasualtyRecovery(ISquadTask* caller, bool allowDispersed);
+	bool GroupSquadStaticDefence(ISquadTask* caller);
+	int CountSquadStaticDefenceShips(const ISquadTask* caller) const;
+	bool SetSquadStaticDefencePolicy(IUnitTask* task, int minimumShips, float rangeMargin);
+	bool SetSquadMinimumAttackShips(IUnitTask* task, int minimumShips);
+	bool SetSquadAttackPermission(IUnitTask* task, bool enabled);
+	bool SetSquadNavalFormation(IUnitTask* task, int columns,
+		float laneSpacing, float rowSpacing, float legLength);
+	bool SetScoutStaticAvoidance(IUnitTask* task, bool enabled, float margin);
+	bool ReleaseGather(IUnitTask* task, const std::vector<int>& unitIds);
+	void SetSeaDebug(bool enabled, int leaseFrames);
+	bool IsSeaDebugEnabled() const;
+	int AllocateSeaDebugId() { return ++seaDebugSerial; }
+	std::string DescribeSeaDebug() const;
 	IUnitTask* EnqueueExternalControl(const std::string& ownerRule);
 	IUnitTask* EnqueueEscortStrike();  // AirLiches: strikers that guard a raid (CEscortStrikeTask)
 	IUnitTask* EnqueueCargoHold(int transportId);
@@ -583,6 +620,9 @@ public:
 	struct SArtySnipeInfo {
 		bool isEnabled = false;
 		std::unordered_set<CCircuitDef::Id> defs;     // the artillery that snipes
+		// Owner 2026-12-07 (join_units): artillery that never starts a snipe of its own but is
+		// recruited and answers "join me" calls like the launchers (Vanguard, Catapult, any faction).
+		std::unordered_set<CCircuitDef::Id> joinDefs;
 		std::unordered_set<CCircuitDef::Id> threats;  // what it snipes
 		std::unordered_map<CCircuitDef::Id, int> threatRank;  // fallback tier ("fallback_tiers", else position in "threats"): lower goes first
 		float syncHoldBand = 150.f;  // synced volley: wait this far outside own range (owner 2026-11-24)
@@ -628,6 +668,16 @@ public:
 		// target (LOS, identified or unidentified radar, slow) or a ghost
 		// structure still owed its blind volleys is in weapon range.
 		bool holdBeforeMove = true;
+		// Owner 2026-12-08 (fix 4, Tartar 12-07: Boreas picked and dropped a never-seen Warden every
+		// 3-10 s with a stop each time). A radar contact standing still (true speed, which carries no
+		// radar error) drifts by the radar error of our ally team (engine: 96 elmos, halved by each
+		// targeting facility, e.g. Pinpointer); its in-range test is widened by that error, and a
+		// picked target is kept radar_keep_seconds after it drops out, with no stop order.
+		bool radarDriftPad = true;
+		int radarKeepFrames = 3 * 30;
+		std::vector<int> targetingFacilityDefs;
+		mutable float radarError = 96.f;     // cached OwnRadarError (ArtilleryTask.cpp)
+		mutable int radarErrorFrame = -100000;
 		int visibleMaxVolleys = 0;    // 0: seen porc until dead (owner 01:43Z)
 		int confirmFrames = 3 * 30;
 		int repeatFrames = 60 * 30;
@@ -677,6 +727,7 @@ public:
 		int nextScan = -1;      // stage 0: threat scans at most every 0.5 s per unit
 		int recruitScan = -1;   // stage 2 gathering: recruitment scans at most every 0.5 s
 		int callScan = -1;      // owner 2026-11-24: join-a-call scan at most every 0.5 s
+		int joinNext = -1;      // owner 2026-12-07: a free ranged joiner (Catapult) runs the snipe step at most every 0.5 s
 		int callLogged = -1;    // owner 2026-11-24: last called threat logged by FindTarget
 		int lockId = -1;        // owner 2026-11-04 16:58Z: locked target (enemy id), -1 none
 		int lockOrderUntil = -1;  // next re-issue of the lock's attack / step-in order
@@ -684,6 +735,7 @@ public:
 		bool lockStepping = false;
 		int lockSeen = -1;      // last frame the lock was evaluated (task Execute / route update)
 		int missileTarget = -1, missileOrderUntil = -1;
+		int missileLastOk = -1, missileGraceFrom = -1;  // fix 4: last frame the target was eligible; keep (grace) start
 		int dotId = -1;         // owner 2026-11-04 20:03Z: unidentified radar dot fired on, -1 none
 		int dotOrderUntil = -1; // next re-issue of the attack on it
 		int dotScan = -1;       // no dot found: next scan frame
@@ -832,6 +884,7 @@ public:
 	// spam is in reach, else keeps its default fire state.
 	void UpdateSpamFireHold();
 	void UpdateAssaultMicro();
+	void UpdateEngageMicro();
 	// Debug goal: takes the military non-spam units in reach into one
 	// CDebugGoalTask while it is on, ends the task when it is off
 	void UpdateDebugGoal();
@@ -857,6 +910,13 @@ public:
 	bool IsListedPorc(const CCircuitDef* d) const { return rangedPorcDefs.empty() || (d != nullptr && rangedPorcDefs.count(d->GetId()) > 0); }
 	float GetAttackWaitSeconds() const { return attackWaitSeconds; }
 	float GetAttackScale() const { return attackScale; }
+	/*
+	 * Influence of the strongest enemy group the unit's movement area can
+	 * reach, else the legacy map-wide second-strongest group. The same bar a
+	 * DEFEND squad must reach to promote when attackScale > 0; exposed so SEA
+	 * script squads gate on identical numbers. O(enemy groups).
+	 */
+	float GetReachableGroupThreat(CCircuitUnit* leader) const;
 	void UpdateDefence();
 	void MakeBaseDefence(const springai::AIFloat3& pos);
 
@@ -919,6 +979,7 @@ public:
 private:
 	std::shared_ptr<CRangedWorld> rangedWorld;
 	std::shared_ptr<CAssaultMicro> assaultMicro;  // owner 2026-11-08
+	std::shared_ptr<CEngageMicro> engageMicro;    // owner 2026-12-07 (Juggernaut/Titan laser)
 	struct SStealthDodge {
 		float radius = 0.f;
 		int until = 0;           // dodge holds until this frame
@@ -958,6 +1019,9 @@ private:
 	EHandlers destroyedHandler;
 
 	std::vector<std::set<IFighterTask*>> fightTasks;
+	std::vector<std::shared_ptr<squad_recovery::SState>> seaCasualtyRecoveries;
+	int seaDebugUntil = -1;
+	int seaDebugSerial = 0;
 
 	CDefenceData* defence;
 	unsigned int defenceIdx;

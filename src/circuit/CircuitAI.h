@@ -166,6 +166,7 @@ private:
 	CCircuitUnit* RegisterTeamUnit(ICoreUnit::Id unitId);
 	CCircuitUnit* RegisterTeamUnit(ICoreUnit::Id unitId, springai::Unit* u);
 	void UnregisterTeamUnit(CCircuitUnit* unit);
+	int ReconcileTeamUnits();
 	void DeleteTeamUnit(CCircuitUnit* unit);
 public:
 	void GiveUnits(std::vector<CCircuitUnit*>&& units, int newTeamId);
@@ -465,6 +466,7 @@ private:
 	std::vector<std::shared_ptr<IModule>> modules;
 
 	friend class CInitScript;
+	friend class CWidgetState;  // widget command file -> LuaMessage
 	CInitScript* script;  // owner
 	struct SCategoryInfo {
 		int air;  // over surface

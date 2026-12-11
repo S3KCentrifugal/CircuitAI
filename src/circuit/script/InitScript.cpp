@@ -1168,18 +1168,28 @@ static void CCircuitUnit_SetLagRepeat(CCircuitUnit* unit, bool on)
 // D-111: a factory's route: the move orders every unit it builds leaves with.
 // The first replaces the factory's previous orders; the rest are queued behind.
 // Build orders are the factory's own queue and are untouched.
-static void CCircuitUnit_CmdFactoryRoute(CCircuitUnit* unit, const CScriptArray* route)
+static void CCircuitUnit_CmdFactoryRouteFull(CCircuitUnit* unit, const CScriptArray* route, bool full)
 {
 	if (route == nullptr) {
 		return;
 	}
 	// Owner 2026-11-30: at most MAX_MOVE_WAYPOINTS points; the route task
 	// that takes each new unit sends the rest of its lane 2 at a time.
-	const asUINT count = std::min(route->GetSize(), asUINT(MAX_MOVE_WAYPOINTS));
+	// Owner 2026-12-06 (Proving Grounds, AI 14 legvp): a T1 factory doing spam
+	// production (`full`, set by Spam:: / EdgeLanes::) is exempt: its rally
+	// carries the whole jackknife lane (end, corner, back, home), the same
+	// lane its units get from their cap-exempt route task.
+	const asUINT count = full ? route->GetSize() : std::min(route->GetSize(), asUINT(MAX_MOVE_WAYPOINTS));
+	CCircuitUnit::MoveCapBypass bypass(unit, full);
 	for (asUINT i = 0; i < count; ++i) {
 		const AIFloat3& p = *static_cast<const AIFloat3*>(route->At(i));
 		unit->CmdMoveTo(p, (i == 0) ? 0 : UNIT_COMMAND_OPTION_SHIFT_KEY);
 	}
+}
+
+static void CCircuitUnit_CmdFactoryRoute(CCircuitUnit* unit, const CScriptArray* route)
+{
+	CCircuitUnit_CmdFactoryRouteFull(unit, route, false);
 }
 
 void CInitScript::RegisterCore()
@@ -1443,6 +1453,7 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectMethod("CCircuitAI", "CCircuitUnit@ GetTeamUnit(Id)", asMETHOD(CCircuitAI, GetTeamUnit), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitAI", "bool IsOwnedUnit(const CCircuitUnit@) const", asMETHOD(CCircuitAI, IsOwnedUnit), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitAI", "array<Id>@ GetOwnedUnitIds() const", asFUNCTION(CCircuitAI_GetOwnedUnitIds), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitAI", "int ReconcileTeamUnits()", asMETHOD(CCircuitAI, ReconcileTeamUnits), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CCircuitAI", "uint GetOwnedUnitRevision() const", asMETHOD(CCircuitAI, GetOwnedUnitRevision), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CCircuitAI", "void GetOwnedUnitIdsForDef(const CCircuitDef@, array<Id>& inout) const", asFUNCTION(CCircuitAI_GetOwnedUnitIdsForDef), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CCircuitAI", "uint64 GetOwnedDefinitionRevision(const CCircuitDef@) const", asMETHOD(CCircuitAI, GetOwnedDefinitionRevision), asCALL_THISCALL); ASSERT(r >= 0);
@@ -1559,6 +1570,8 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectMethod("CCircuitUnit", "bool IsProductionEnabled() const", asMETHOD(CCircuitUnit, IsProductionEnabled), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectProperty("CCircuitUnit", "const CCircuitDef@ circuitDef", asOFFSET(CCircuitUnit, circuitDef)); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "const AIFloat3& GetPos(int)", asMETHODPR(CCircuitUnit, GetPos, (int), const AIFloat3&), asCALL_THISCALL); ASSERT(r >= 0);
+	// owner 2026-12-06: after CCircuitUnit is a registered type (registered earlier, the declaration is invalid and init aborts)
+	r = engine->RegisterGlobalFunction("float AiTrueReach(CCircuitUnit@, const AIFloat3& in)", asMETHOD(CInitScript, TrueReach), asCALL_THISCALL_ASGLOBAL, this); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void AddAttribute(Type)", asMETHOD(CCircuitUnit, AddAttribute), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "float GetHealthPercent()", asMETHOD(CCircuitUnit, GetHealthPercent), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "float GetBuildProgress()", asFUNCTION(CCircuitUnit_GetBuildProgress), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-105
@@ -1579,6 +1592,7 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdMoveTo(const AIFloat3& in)", asFUNCTION(CCircuitUnit_CmdMoveTo), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-112
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdRepeat(bool)", asFUNCTION(CCircuitUnit_CmdRepeat), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-111
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdFactoryRoute(const array<AIFloat3>@+)", asFUNCTION(CCircuitUnit_CmdFactoryRoute), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-111
+	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdFactoryRoute(const array<AIFloat3>@+, bool)", asFUNCTION(CCircuitUnit_CmdFactoryRouteFull), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // owner 2026-12-06: spam factories keep the full lane
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetLagRepeat(bool)", asFUNCTION(CCircuitUnit_SetLagRepeat), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "bool IsLagRepeat() const", asMETHOD(CCircuitUnit, IsLagRepeat), asCALL_THISCALL); ASSERT(r >= 0);
 	// Auto-handle retains only a generation-validated task; preserve unit.task syntax.
@@ -1746,6 +1760,7 @@ void CInitScript::RegisterMgr()
 	r = engine->RegisterObjectMethod("CTerrainManager", "CCircuitUnit@ GetReservationUnit(int) const", asMETHOD(CTerrainManager, GetReservationUnit), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CTerrainManager", "float FlatFraction(const AIFloat3& in centre, int facing, float halfAcross, float halfAlong, float maxSlope) const", asMETHOD(CTerrainManager, FlatFraction), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CTerrainManager", "string DescribeLayout() const", asMETHOD(CTerrainManager, DescribeLayout), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CTerrainManager", "string DescribeBuildIntents(int) const", asMETHOD(CTerrainManager, DescribeBuildIntents), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CTerrainManager", "void ResetLayout()", asMETHOD(CTerrainManager, ResetLayout), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterGlobalFunction("bool AiPreferFactoryFacing(IUnitTask@, int)", asFUNCTION(IBuilderTask_PreferFactoryFacing), asCALL_CDECL); ASSERT(r >= 0);
 	r = engine->RegisterGlobalFunction("bool AiPinReservation(IUnitTask@, int)", asFUNCTION(IBuilderTask_PinReservation), asCALL_CDECL); ASSERT(r >= 0);
@@ -1921,6 +1936,7 @@ void CInitScript::RegisterMgr()
     r = engine->RegisterObjectMethod("CBattleAnalysis", "int GetSeaForceBody(int) const", asMETHOD(CBattleAnalysis, GetSeaForceBody), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "float GetSeaForceCost(int) const", asMETHOD(CBattleAnalysis, GetSeaForceCost), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "AIFloat3 GetSeaForcePos(int) const", asMETHOD(CBattleAnalysis, GetSeaForcePos), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CBattleAnalysis", "int GetSeaForceTeam(int) const", asMETHOD(CBattleAnalysis, GetSeaForceTeam), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "int GetNavalForceCount()", asMETHOD(CBattleAnalysis, GetNavalForceCount), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "int GetNavalForceId(int) const", asMETHOD(CBattleAnalysis, GetNavalForceId), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "int GetNavalForceDefId(int) const", asMETHOD(CBattleAnalysis, GetNavalForceDefId), asCALL_THISCALL); ASSERT(r >= 0);
@@ -2101,6 +2117,7 @@ void CInitScript::RegisterIBuilderTask(asIScriptEngine* engine, const char* cls)
 	r = engine->RegisterObjectProperty(cls, "CCircuitUnit@ const target", asOFFSET(T, target)); ASSERT(r >= 0);
 	r = engine->RegisterObjectProperty(cls, "bool canAutoAbort", asOFFSET(T, canAutoAbort)); ASSERT(r >= 0);
 	r = engine->RegisterObjectProperty(cls, "float siteRadius", asOFFSET(T, siteRadius)); ASSERT(r >= 0);
+	r = engine->RegisterObjectProperty(cls, "bool siteIgnoreThreat", asOFFSET(T, siteIgnoreThreat)); ASSERT(r >= 0);  // owner 2026-12-08
 	r = engine->RegisterObjectMethod(cls, "int GetGuardTargetId() const", asFUNCTION(IBuilderTask_GuardTargetId), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 }
 
@@ -2176,6 +2193,7 @@ void CInitScript::RegisterCRouteTask(asIScriptEngine* engine)
 	r = engine->RegisterObjectMethod("CRouteTask", "bool IsAtEnd(CCircuitUnit@) const", asMETHOD(CRouteTask, IsAtEnd), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CRouteTask", "void SetLanes(int, float, float)", asMETHOD(CRouteTask, SetLanes), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CRouteTask", "void SetTraversal(bool, float, bool)", asMETHOD(CRouteTask, SetTraversal), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CRouteTask", "void SetStallSkip(float)", asMETHOD(CRouteTask, SetStallSkip), asCALL_THISCALL); ASSERT(r >= 0);  // owner 2026-12-07: cliff walkers skip unreachable waypoints
 	r = engine->RegisterObjectMethod("CRouteTask", "void SetPatrol(bool)", asMETHOD(CRouteTask, SetPatrol), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CRouteTask", "void SetResumeAhead(bool)", asMETHOD(CRouteTask, SetResumeAhead), asCALL_THISCALL); ASSERT(r >= 0);  // spam lanes
 	r = engine->RegisterObjectMethod("CRouteTask", "void SetMoveCapExempt(bool)", asMETHOD(CRouteTask, SetMoveCapExempt), asCALL_THISCALL); ASSERT(r >= 0);  // owner 2026-12-02: spam lanes keep full routes
@@ -2183,8 +2201,10 @@ void CInitScript::RegisterCRouteTask(asIScriptEngine* engine)
     r = engine->RegisterObjectMethod("CRouteTask", "void SetAirControl(bool)", asMETHOD(CRouteTask, SetAirControl), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CRouteTask", "void SetSeaControl(bool)", asMETHOD(CRouteTask, SetSeaControl), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CRouteTask", "void SetMoveCompaction(bool)", asMETHOD(CRouteTask, SetMoveCompaction), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CRouteTask", "void SetDispatchLimit(int)", asMETHOD(CRouteTask, SetDispatchLimit), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CRouteTask", "void SetRowSpacing(float)", asMETHOD(CRouteTask, SetRowSpacing), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CRouteTask", "bool SetNavalTarget(int)", asMETHOD(CRouteTask, SetNavalTarget), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CRouteTask", "bool SetNavalAttack(int)", asMETHOD(CRouteTask, SetNavalAttack), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CRouteTask", "bool SetLandTarget(int)", asMETHOD(CRouteTask, SetLandTarget), asCALL_THISCALL); ASSERT(r >= 0); // D-296
     r = engine->RegisterObjectMethod("CRouteTask", "int GetPriorityTarget() const", asMETHOD(CRouteTask, GetPriorityTarget), asCALL_THISCALL); ASSERT(r >= 0); // D-296
     r = engine->RegisterObjectMethod("CRouteTask", "void SetRepairThreshold(float)", asMETHOD(CRouteTask, SetRepairThreshold), asCALL_THISCALL); ASSERT(r >= 0);
@@ -2310,6 +2330,15 @@ void CInitScript::PerfBegin(int phase) const { performance::Begin(circuit, phase
 void CInitScript::PerfEnd(int phase) const { performance::End(circuit, phase); }
 void CInitScript::PerfBeginLabel(const std::string& label) const { performance::BeginLabel(circuit, label); }
 void CInitScript::PerfEndLabel() const { performance::EndLabel(circuit); }
+
+float CInitScript::TrueReach(CCircuitUnit* unit, const AIFloat3& to) const
+{
+	if (unit == nullptr) return 0.f;
+	const CCircuitDef* cdef = unit->GetCircuitDef();
+	const float flat = cdef->GetMaxRange();
+	const float real = circuit->GetBattle()->EffectiveRange(cdef, unit->GetPos(circuit->GetLastFrame()), to);
+	return (real > 0.f) ? real : flat;
+}
 
 void CInitScript::Log(const std::string& msg) const
 {

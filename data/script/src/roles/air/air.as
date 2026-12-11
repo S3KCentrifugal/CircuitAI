@@ -544,6 +544,8 @@ namespace RoleAir {
                 && energyIncome >= Global::RoleSettings::Air::ThirdT1AirConstructorEnergyIncome) {
                 desiredT1Builders = maxT1Builders;
             }
+            // owner 2026-12-07: a FRONT's high-ground gun request waits for a T1 air constructor: build it (capped)
+            desiredT1Builders += AirArtillery::WantedT1();
             if (t1BuildersTotal < desiredT1Builders
                 && t1BuilderDef !is null && t1BuilderDef.IsAvailable(ai.frame)) {
                 return aiFactoryMgr.Enqueue(
@@ -583,6 +585,8 @@ namespace RoleAir {
             }
             // owner 2026-12-01: T2 air constructors lent to a FRONT's high-ground artillery (AirArtillery) are replaced at once
             minT2Cons += AirArtillery::LentT2();
+            // owner 2026-12-07: a FRONT's high-ground gun request waits for a T2 air constructor: build it (capped)
+            minT2Cons += AirArtillery::WantedT2();
             if (minT2Cons > 0) {
                 array<string> t2AirCons; t2AirCons = { "armaca", "coraca", "legaca" };
                 int haveT2Cons = UnitDefHelpers::SumUnitDefCounts(t2AirCons);
@@ -713,8 +717,12 @@ namespace RoleAir {
     {
         IUnitTask@ picketTask = AirRadarPickets::TaskFor(u);   // owner 2026-11-24: lane radar pickets
         if (picketTask !is null) return picketTask;
+        IUnitTask@ infiltrateTask = AirEdgeInfiltrate::TaskFor(u);   // owner 2026-12-05: pre-nuke edge scouts
+        if (infiltrateTask !is null) return infiltrateTask;
         IUnitTask@ edgeTask = AirEdgeWatch::TaskFor(u);   // owner 2026-12-04: edge watch scouts
         if (edgeTask !is null) return edgeTask;
+        IUnitTask@ dropTask = AirDropIntercept::TaskFor(u);   // owner 2026-12-09: drop intercept fighter squad
+        if (dropTask !is null) return dropTask;
         IUnitTask@ defenceTask = AirBaseResponse::TaskFor(u);
         if (defenceTask !is null) { AirScoutSweep::Exclude(u); return defenceTask; }
         IUnitTask@ sweepTask = AirScoutSweep::TaskFor(u);
@@ -742,6 +750,8 @@ namespace RoleAir {
         AirProduction::Removed(unit);
         AirRadarPickets::Removed(unit);
         AirEdgeWatch::Removed(unit);
+        AirDropIntercept::Removed(unit);
+        AirEdgeInfiltrate::Removed(unit);
         AirWaves::OnUnitRemoved(unit);
         AirLiches::Removed(unit);
     }

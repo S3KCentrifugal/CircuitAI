@@ -215,6 +215,9 @@ protected:
 	bool pinFailed;
 	bool layoutOwned;
 	float siteRadius;  // > 0: the site search stays this close to position, and an empty search aborts the task
+	// Owner 2026-12-08: air-built high-ground guns: the site search does not refuse spots under threat (the AA that
+	// covers the high ground slid a Rattlesnake order 260 elmos down to low ground); the script's crew rules handle fire
+	bool siteIgnoreThreat = false;
 	void TakeReservation(CTerrainManager* terrainMgr);  // after a FindBuildSite that may have served one
 public:
 	bool PinReservation(int id);
@@ -222,6 +225,7 @@ public:
 	bool IsLayoutOwned() const { return layoutOwned; }
 	int GetReservationId() const { return reservationId; }
     void RefreshBuildSiteClaim();
+	bool HasBuildSiteClaim() const { return buildSiteClaim != 0; }  // overlay (DescribeBuildIntents)
 	// Called by the existing watchdog, only for script-opted-in roles.
 	void RecoverConstruction(CCircuitUnit* unit, int retryFrames, int releaseFrames);
 protected:

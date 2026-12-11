@@ -15,6 +15,11 @@ namespace CommanderGroup {
     int economy=-1,desired=0,next=0;
     float decoyM=100,decoyE=2000,decoySeconds=60,decoyReserveM=500,decoyReserveE=2000;
     float firstM=50,firstE=1000,secondM=120,secondE=2500,thirdM=240,thirdE=5000;
+    // Owner 2026-12-07 (live Cells, AI 14): seats 0-2 (T2 constructors) wait for the first fusion
+    // (Front::FusionBeforeT2Programs); radar, jammer and decoy seats are unchanged. O(reactor names).
+    bool HoldT2() {
+        return Global::RoleSettings::Front::FusionBeforeT2Programs && FrontEcoPad::FinishedFusions()==0;
+    }
     bool Eligible(CCircuitUnit@ unit) {
         return unit !is null && !unit.circuitDef.IsAbleToFly()
             && !Team::Ferry::IsGift(unit.id) && !Team::Recovery::IsGift(unit.id);
@@ -117,6 +122,7 @@ namespace CommanderGroup {
                     || FrontPorcClusterCounter::IsDedicated(members[i]))?-1:members[i]));   // owner 2026-11-23: cluster seat never takes native group work
         // owner 2026-11-01: the group's T1 constructor also builds forward agitators (front_agitator.as GroupPull);
         // while it is on one, native group work must not take it back, so it is unpublished meanwhile
+        FrontAgitator::HelpReclaim();   // owner 2026-12-06: construction turrets in reach help reclaim the furthest-back agitator
         CCircuitUnit@ con=ai.GetTeamUnit(FrontConstructors::seats[2]);
         if(Eligible(con) && !FrontPorcClusterCounter::Holds(con.id)) {
             IUnitTask@ agit=FrontAgitator::GroupPull(con);
@@ -145,6 +151,10 @@ namespace CommanderGroup {
         if(t2.find(name)>=0) {
             seat=CommanderGroupMath::Admission(ai.GetTeamUnit(economy)!is null,members,desired);
             if(seat==-2) {economy=unit.id;aiTerrainMgr.SetLayoutInt("front.group.economy",economy);return false;}
+            if(seat>=0 && HoldT2()) {
+                GenericHelpers::LogUtil("[CommanderGroup] T2 "+name+" "+unit.id+" not admitted to seat "+seat+": no fusion stands yet",1);
+                return false;
+            }
         } else if(radars.find(name)>=0 && members[3]<0) seat=3;
         else if(jammers.find(name)>=0 && members[4]<0) seat=4;
         else if(decoys.find(name)>=0 && members[5]<0) seat=5;
@@ -164,6 +174,7 @@ namespace CommanderGroup {
     IUnitTask@ RecruitSeat(CCircuitUnit@ factory,int seat,const array<string>& in names) {
         if(members[seat]>=0) return null;
         if(recruits[seat]!is null && !recruits[seat].IsDead()) return null;
+        if(seat<3 && HoldT2()) return null;
         @recruits[seat]=null;
         // One T2 admission at a time: the first completion can refill economy.
         if(seat<3) for(uint i=0;i<3;++i) if(recruits[i]!is null && !recruits[i].IsDead()) return null;
@@ -206,11 +217,25 @@ namespace CommanderGroup {
             && CommanderGroupMath::ReplacementResource(aiEconomyMgr.energy.current,decoyReserveE,
                 aiEconomyMgr.energy.income,aiEconomyMgr.energy.pull,def.costE,seconds);
     }
-    IUnitTask@ Recruit(CCircuitUnit@ factory) {
+    IUnitTask@ RecruitConstructors(CCircuitUnit@ factory) {
         Update();
         IUnitTask@ task=FrontConstructors::Recruit(factory,enabled);
         if(task !is null || !enabled) return task;
         for(int i=0;i<desired;++i) {@task=RecruitSeat(factory,i,t2);if(task !is null) return task;}
+        return null;
+    }
+    IUnitTask@ Recruit(CCircuitUnit@ factory) {
+        IUnitTask@ task=RecruitConstructors(factory);
+        if(task !is null || !enabled) return task;
+        return RecruitSupport(factory);
+    }
+    // Finite radar/jammer/decoy seats, separately callable after constructor
+    // providers and before a defensive formation takes over combat production.
+    IUnitTask@ RecruitSupport(CCircuitUnit@ factory) {
+        if(Global::AISettings::Role!=AiRole::FRONT) return null;
+        Update();
+        if(!enabled) return null;
+        IUnitTask@ task;
         if(desired>0) {
             @task=RecruitSeat(factory,3,radars);if(task !is null) return task;
             @task=RecruitSeat(factory,4,jammers);if(task !is null) return task;

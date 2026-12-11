@@ -85,6 +85,10 @@ namespace AirScoutSweep {
     // every enemy spawn spot (map file, enemy box: Lanes::EnemyStarts) nearest first, then
     // flies home. tours: planes still due their tour. <= 8 spots, once per arrival.
     dictionary tours, touring;  // touring: on the tour now (its end is logged with the reason)
+    // last seen place of each flying plane and its launch frame (owner 2026-12-05,
+    // Coastlines Dry): a lost plane logs where it died, how far along the wave axis
+    // and the known air threat there, so a sweep that falls short shows where and why
+    dictionary lastSeen, launched;
     array<AIFloat3>@ Tour(const AIFloat3 &in from) {
         array<AIFloat3> left = Lanes::EnemyStarts();
         array<AIFloat3> route;
@@ -122,6 +126,52 @@ namespace AirScoutSweep {
         firstPlantFrame = ai.frame;
         nextPeriodic = ai.frame + Global::RoleSettings::Air::ScoutSweepFirstSeconds * SECOND;
         GenericHelpers::LogUtil("[AIR][ScoutSweep] first T2 plant=" + u.id + " due=" + nextPeriodic, 1);
+        RadarJoin();
+    }
+    // Radar for a nuke wave that began before the first T2 plant (owner 2026-12-05,
+    // Coastlines_Dry 11:26: TECH's silo call came at 14:00, AIR's T2 plant at 14:56, and
+    // the 10 Blinks crossed alone at 15:20; all were shot down by 81% of the way, none
+    // reached the far edge). A radar plane has ~10x a Blink's health and 2400-2500
+    // radar, so from where the Blinks died it covers the far end. A wave still forming
+    // takes NukeScoutRadarCount radar planes (its lanes re-planned for the larger
+    // package) and waits for them or TECH's half-stockpile call; a wave that already
+    // flew without radar is followed by a radar-only one (RadarFollow).
+    int radarlessWave = -1;  // frame a nuke wave with T1 and no radar flew; -1 none
+    void RadarJoin() {
+        const int radar = Global::RoleSettings::Air::NukeScoutRadarCount;
+        if (radar <= 0) return;
+        if (forming && !dispatching && wantUrgent && !Targeted() && !wantMini && !released && Wanted(1) == 0 && Wanted(0) > 0) {
+            const int before = wantRadar;
+            wantRadar = radar;
+            if (!Plan()) {
+                wantRadar = before;
+                GenericHelpers::LogUtil("[AIR][ScoutSweep] T2 plant up: no lanes for radar planes, the nuke wave stays T1="+Count(0)+"/"+Wanted(0),1);
+                return;
+            }
+            // every member takes a slot of the new plan and flies to its staging point again
+            array<string>@ ids = members.getKeys();
+            for (uint i = 0; i < ids.length(); ++i) members.set(ids[i], -1);
+            arrived.deleteAll();
+            if (assembly !is null && !assembly.IsDead()) assembly.SetRoute(array<AIFloat3> = {starts[0]});
+            GenericHelpers::LogUtil("[AIR][ScoutSweep] T2 plant up: radar planes join the forming nuke wave T1="+Count(0)+"/"+Wanted(0)
+                +" radar=0/"+Wanted(1),1);
+            return;
+        }
+        if (radarlessWave >= 0 && ai.frame-radarlessWave <= Global::RoleSettings::Air::ScoutSweepTimeoutSeconds*SECOND)
+            RadarFollow(radar, "the nuke wave flew without radar planes "+(ai.frame-radarlessWave)/SECOND+" s ago");
+    }
+    // A radar-only nuke wave: across to the far edge like the T1, flying when full or
+    // at the form timeout with what is built. Never chained: a radar-only wave queues none.
+    void RadarFollow(int radar, const string &in why) {
+        radarlessWave = -1;
+        if (radar <= 0 || firstPlantFrame < 0) return;
+        if (forming || requested) {
+            GenericHelpers::LogUtil("[AIR][ScoutSweep] radar follow-up skipped ("+why+"): a package is already due",1);
+            return;
+        }
+        pendT1 = 0; pendRadar = radar; pendAt = AIFloat3(-1,0,-1); pendSpread = 0.0f;
+        pendUrgent = true; pendFull = false; pendMini = false; requested = true;
+        GenericHelpers::LogUtil("[AIR][ScoutSweep] radar follow-up: radar="+radar+" across to the far edge ("+why+")",1);
     }
     void Request() { if (Enabled() && AirEconomy::Active()) requested = true; }
     void Request(int t1, int radar, const AIFloat3 &in at, float spread) {
@@ -146,7 +196,7 @@ namespace AirScoutSweep {
         nukedAt = at; nukedSpread = spread;
     }
     bool Draftable(CCircuitUnit@ u, dictionary@ picked, bool ownMembers) {
-        if (u is null || u.GetBuildProgress() < 1.0f || !AirRecon::Controlled(u) || picked.exists(""+u.id) || AirRadarPickets::Owns(u.id) || AirEdgeWatch::Owns(u.id)
+        if (u is null || u.GetBuildProgress() < 1.0f || !AirRecon::Controlled(u) || picked.exists(""+u.id) || AirRadarPickets::Owns(u.id) || AirEdgeWatch::Owns(u.id) || AirEdgeInfiltrate::Owns(u.id)
             || Flying(u.id) || (!ownMembers && members.exists(""+u.id)) || AirOperations::Committed(u.id)) return false;
         IUnitTask@ task = u.task;
         if (task !is null && (task.GetType() == int(Task::Type::RETREAT) || task.IsExternalControlled())) return false;
@@ -354,6 +404,49 @@ namespace AirScoutSweep {
         }
         heldUntil = -1; untilFull = false; released = true;
         GenericHelpers::LogUtil("[AIR][ScoutSweep] half-stockpile call releases the forming package T1="+Count(0)+"/"+Wanted(0)+" radar="+Count(1)+"/"+Wanted(1),1);
+        FighterFill();
+    }
+    // A nuke wave the half-stockpile call finds short of T1 scouts (owner 2026-12-05:
+    // "scouts, or fighters if lacking scouts", the sweep at the far map end before the
+    // first stockpile finishes; headless Coastlines_Dry had 2-6 of 10 Blinks then): home
+    // fighters fly the missing lanes now, out to the far edge and back like the scouts.
+    // Never during a base emergency (the base keeps its fighters, as the emergency draft).
+    bool NukeWaveForming() { return forming && !dispatching && wantUrgent && !Targeted() && !wantMini; }
+    void FighterFill() {
+        if (!NukeWaveForming()) return;
+        const int missing = Wanted(0) - Count(0);
+        if (missing <= 0) return;
+        if (AirBaseResponse::Emergency()) {
+            GenericHelpers::LogUtil("[AIR][ScoutSweep] fighter fill skipped: base contact (T1 "+Count(0)+"/"+Wanted(0)+")",1);
+            return;
+        }
+        int lanes = int(starts.length());
+        if (int(edges.length()) < lanes) lanes = int(edges.length());
+        array<bool> used(lanes, false);
+        array<string>@ keys = members.getKeys();
+        for (uint i = 0; i < keys.length(); ++i) { int slot = -1; members.get(keys[i], slot); if (slot >= 0 && slot < lanes) used[slot] = true; }
+        // free lanes, T1 lanes first (radar lanes stay for the radar planes still due)
+        array<int> lanesFree;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int n = 0; n < lanes; ++n) {
+                if (used[n]) continue;
+                const int kind = ((n+1)*Wanted(1)/lanes != n*Wanted(1)/lanes) ? 1 : 0;
+                if ((pass == 0) == (kind == 0)) lanesFree.insertLast(n);
+            }
+        dictionary picked;
+        int sent = 0;
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        for (uint i = 0; i < ids.length() && sent < missing && sent < int(lanesFree.length()); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (!Draftable(u, picked, false) || !AirScreen::IsFighter(u.circuitDef)) continue;
+            picked.set(""+u.id, true);
+            const int slot = lanesFree[sent];
+            array<AIFloat3>@ route = array<AIFloat3>();
+            route.insertLast(edges[slot]); route.insertLast(starts[lanes > 1 ? (slot + lanes / 2) % lanes : slot]);
+            Fly(u, route);
+            if (Flying(u.id)) { turning.set(""+u.id, edges[slot]); ++sent; }
+        }
+        GenericHelpers::LogUtil("[AIR][ScoutSweep] fighter fill: "+sent+" fighters fly the wave's missing T1 lanes ("+Count(0)+"/"+Wanted(0)+" scouts built)",1);
     }
 
     AIFloat3 Mean(const array<AIFloat3> &in points, const AIFloat3 &in fallback) {
@@ -427,10 +520,32 @@ namespace AirScoutSweep {
         const int total = Wanted(0)+Wanted(1);
         if (total <= 0 || int(staging.length()) < total) return false;
         starts.resize(0); goals.resize(0); edges.resize(0);
+        // A wave picks, in each of its `total` equal bands across the map, the candidate
+        // lane with the least known air threat out to the far edge (owner 2026-12-05,
+        // Coastlines Dry: Blinks flying the band centres died at 62-87% of the way over
+        // the enemy's air defence). A band with no known threat keeps its centre lane.
+        const int n = int(staging.length());
+        array<float> threat(n, 0.0f);
+        // padding 96: the rim stands 128 inside the map edge and AirThreatAlong returns
+        // infinity for a corridor that touches the edge (every lane read inf at 128)
+        if (wave) for (int c = 0; c < n; ++c) threat[c] = aiBattle.AirThreatAlong(staging[c], rims[c], 96.0f);
+        float centreSum = 0.0f, pickedSum = 0.0f; int moved = 0;
         for (int i = 0; i < total; ++i) {
-            const int index = AiMin(int(staging.length())-1,int((float(i)+0.5f)*float(staging.length())/float(total)));
+            const int mid = AiMin(n-1,int((float(i)+0.5f)*float(n)/float(total)));
+            int index = mid;
+            if (wave) {
+                const int lo = AiMin(n-1,int(float(i)*float(n)/float(total)));
+                const int hi = AiMax(lo+1,AiMin(n,int(float(i+1)*float(n)/float(total))));
+                for (int c = lo; c < hi; ++c)
+                    if (threat[c] < threat[index] - 0.001f
+                        || (threat[c] <= threat[index] + 0.001f && AiMax(c-mid,mid-c) < AiMax(index-mid,mid-index))) index = c;
+                centreSum += threat[mid]; pickedSum += threat[index];
+                if (index != mid) ++moved;
+            }
             starts.insertLast(staging[index]); goals.insertLast(targets[index]); edges.insertLast(rims[index]);
         }
+        if (wave) GenericHelpers::LogUtil("[AIR][ScoutSweep] wave lanes: "+moved+"/"+total+" moved off their band centre for less known air threat"
+            +" (sum "+centreSum+" -> "+pickedSum+")",1);
         return true;
     }
     void Begin() {
@@ -457,7 +572,7 @@ namespace AirScoutSweep {
         GenericHelpers::LogUtil("[AIR][ScoutSweep] package requested scouts="+Wanted(0)+" radar="+Wanted(1)+(wantUrgent ? " (nuke, ungated)" : ""),1);
     }
     IUnitTask@ TaskFor(CCircuitUnit@ u) {
-        if (!Enabled() || !AirEconomy::Active() || !AirRecon::Controlled(u) || AirRadarPickets::Owns(u.id) || AirEdgeWatch::Owns(u.id)) return null;
+        if (!Enabled() || !AirEconomy::Active() || !AirRecon::Controlled(u) || AirRadarPickets::Owns(u.id) || AirEdgeWatch::Owns(u.id) || AirEdgeInfiltrate::Owns(u.id)) return null;
         CRouteTask@ task;
         const string key=""+u.id;
         if (flying.get(key,@task) && task !is null && !task.IsDead()) return task;
@@ -476,6 +591,7 @@ namespace AirScoutSweep {
             || Lifecycle::IsRetiring(plant) || (!wantUrgent && !Gate())) return null;
         const string side=UnitHelpers::GetSideForUnitName(plant.circuitDef.GetName());
         const int kind=UnitHelpers::IsT1AircraftPlant(plant.circuitDef.GetName()) ? 0 : 1;
+        if (Wanted(kind)<=0) return null;   // a radar-only package builds no T1 (outside can exceed projected)
         CCircuitDef@ def=ai.GetCircuitDef(kind==0 ? UnitHelpers::GetT1AirScoutForSide(side) : AirRecon::Name(side));
         if (def is null || !plant.circuitDef.CanBuild(def)) return null;
         // Native definition counts cover finished aircraft and factory frames;
@@ -544,6 +660,17 @@ namespace AirScoutSweep {
             +" radar="+Count(1)+"/"+Wanted(1)+" past80="+NukeScoutProbe::Clock(probe80)
             +" latest call "+NukeScoutProbe::Clock(probeCall)+" furthest="+(probeCallBest > -1000.0f ? int(probeCallBest)+"%" : "none")+" pass80="+(probeBest >= 80.0f ? "yes" : "NO"),1);
     }
+    void Lost(const string &in key) {
+        AIFloat3 at;
+        if (!lastSeen.get(key, at)) return;
+        int64 from = -1;  // int64: dictionary::get into an int can read garbage
+        launched.get(key, from);
+        const bool outward = turning.exists(key);
+        GenericHelpers::LogUtil("[AIR][ScoutSweep] lost unit="+key+" at x="+int(at.x)+" z="+int(at.z)
+            +" axis="+int(NukeScoutProbe::Progress(at))+"% "+(outward ? "outbound" : "homebound")
+            +(from >= 0 ? " after "+(ai.frame-int(from))/SECOND+" s" : "")
+            +" known air threat="+aiBattle.AirThreatAlong(at, at, 0.0f),1);
+    }
     void Tick() {
         if (!Enabled() || !AirEconomy::Active() || ai.frame-checked<SECOND) return;
         checked=ai.frame;
@@ -560,6 +687,8 @@ namespace AirScoutSweep {
         for (uint i=0;i<away.length();++i) {
             CCircuitUnit@ u=ai.GetTeamUnit(parseInt(away[i])); CRouteTask@ task; flying.get(away[i],@task);
             AIFloat3 end; endpoints.get(away[i],end); int deadline=0; expires.get(away[i],deadline);
+            if (u !is null) lastSeen.set(away[i], u.GetPos(ai.frame));
+            else Lost(away[i]);
             AIFloat3 rim;
             if (turning.get(away[i],rim)) {
                 // out to the edge first: home is the route's end, not yet its arrival
@@ -595,6 +724,7 @@ namespace AirScoutSweep {
             }
             if (u !is null && u.task is task) { u.SetIdleMode(1); u.SetFireState(u.circuitDef.GetFireState()); }
             flying.delete(away[i]); endpoints.delete(away[i]); expires.delete(away[i]); turning.delete(away[i]); tours.delete(away[i]);
+            lastSeen.delete(away[i]); launched.delete(away[i]);
             if (task !is null && !task.IsDead()) task.Abort();
         }
         if (!forming && requested && ((firstPlantFrame>=0 && Gate()) || pendUrgent)) Begin();
@@ -656,6 +786,13 @@ namespace AirScoutSweep {
         if (!dispatching && owedNuke && wantUrgent && Targeted() && nukedAt.x>=0.0f) { wantAt=nukedAt; wantSpread=nukedSpread; }
         if (!dispatching && wantUrgent) owedNuke=false;
         if (!dispatching && owedEmergency) { owedEmergency=false; GenericHelpers::LogUtil("[AIR][ScoutSweep] the owed emergency package flies",1); }
+        // a nuke wave with T1 leaving short of radar planes (owner 2026-12-05): before the
+        // T2 plant RadarJoin sends them later; with it, the missing ones follow at once
+        int radarShort = -1;
+        if (!dispatching && wantUrgent && !Targeted() && !wantMini && Wanted(0) > 0) {
+            if (firstPlantFrame < 0) radarlessWave = ai.frame;
+            else if (Wanted(1) > 0 && Count(1) < Wanted(1)) radarShort = Wanted(1)-Count(1);
+        }
         dispatching=true;
         // One task per aircraft lets a surviving route be released independently.
         for (uint i=0;i<ids.length();++i) {
@@ -681,6 +818,7 @@ namespace AirScoutSweep {
             task.SetAirControl(true); task.SetTraversal(true,256,false); task.SetRoute(route);
             if (!aiMilitaryMgr.TransferUnit(u,task)) { task.Abort(); continue; }
             flying.set(ids[i],@task); endpoints.set(ids[i],end); expires.set(ids[i],ai.frame+Global::RoleSettings::Air::ScoutSweepTimeoutSeconds*SECOND);
+            lastSeen.set(ids[i], u.GetPos(ai.frame)); launched.set(ids[i], int64(ai.frame));
             members.delete(ids[i]); arrived.delete(ids[i]);
             GenericHelpers::LogUtil("[AIR][ScoutSweep] crossing unit="+u.id+" def="+u.circuitDef.GetName()+" x="+int(route[0].x)+" z="+int(route[0].z)
                 +(route.length()>1 ? " then x="+int(end.x)+" z="+int(end.z) : ""),1);
@@ -695,6 +833,7 @@ namespace AirScoutSweep {
             }
         }
         if (members.isEmpty()) { assembly.Abort(); @assembly=null; forming=false; excluded.deleteAll(); wantT1=-1; wantRadar=-1; wantAt=AIFloat3(-1,0,-1); wantUrgent=false; released=false; untilFull=false; wantMini=false; }
+        if (radarShort > 0) RadarFollow(radarShort, "the nuke wave flew with "+(Global::RoleSettings::Air::NukeScoutRadarCount-radarShort)+" radar planes");
     }
     void Reset() {
         array<string>@ controlled=members.getKeys();
@@ -712,8 +851,8 @@ namespace AirScoutSweep {
         for(uint i=0;i<ids.length();++i) { CCircuitDef@ def=ai.GetCircuitDef(ids[i]); int cap=0; if(def !is null && caps.get(ids[i],cap)) def.maxThisUnit=cap; }
         pendT1=-1; pendRadar=-1; wantT1=-1; wantRadar=-1; pendAt=AIFloat3(-1,0,-1); wantAt=AIFloat3(-1,0,-1); pendUrgent=false; wantUrgent=false;
         draftT1=-1; draftRadar=0; formedAt=-1; probeSince=-1; probe80=-1; probeBestId=-1; probeBest=-1000.0f; probeCall=-1; probeCallBest=-1000.0f; nukedAt=AIFloat3(-1,0,-1); nukedSpread=0.0f; owedNuke=false; heldUntil=-1; released=false; pendFull=false; untilFull=false;
-        emergencyDraftFrame=-1; owedEmergency=false; miniDone=false; pendMini=false; wantMini=false;
+        emergencyDraftFrame=-1; owedEmergency=false; miniDone=false; pendMini=false; wantMini=false; radarlessWave=-1;
         @assembly=null; forming=false; dispatching=false; requested=false; firstPlantFrame=-1; nextPeriodic=-1; checked=-SECOND; planAfter=0;
-        excluded.deleteAll(); members.deleteAll(); arrived.deleteAll(); flying.deleteAll(); endpoints.deleteAll(); expires.deleteAll(); caps.deleteAll(); starts.resize(0); goals.resize(0); edges.resize(0); turning.deleteAll(); tours.deleteAll(); touring.deleteAll();
+        excluded.deleteAll(); members.deleteAll(); arrived.deleteAll(); flying.deleteAll(); endpoints.deleteAll(); expires.deleteAll(); caps.deleteAll(); starts.resize(0); goals.resize(0); edges.resize(0); turning.deleteAll(); tours.deleteAll(); touring.deleteAll(); lastSeen.deleteAll(); launched.deleteAll();
     }
 }

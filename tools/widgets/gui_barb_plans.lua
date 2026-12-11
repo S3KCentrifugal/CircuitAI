@@ -70,7 +70,14 @@ end
 -- variables directly. Here they are locals mirrored from WG.barb once a
 -- second (refreshTeams); the closures see each reassignment. Without the hub
 -- the roster is empty and nothing is requested from any AI.
-local spEcho, spGetGameFrame, spSendSkirmishAIMessage = Spring.Echo, Spring.GetGameFrame, Spring.SendSkirmishAIMessage
+local spEcho, spGetGameFrame = Spring.Echo, Spring.GetGameFrame
+-- BAR PR #10241 (2026-11-30): user widgets cannot call Spring.SendSkirmishAIMessage; the hub's
+-- SendAI writes the AI's command file instead (gui_barb_team_link.lua, cmdOutbox).
+local function spSendSkirmishAIMessage(team, msg)
+	local h = WG.barb
+	if h and h.SendAI then return h.SendAI(team, msg) end
+	return Spring.SendSkirmishAIMessage(team, msg)
+end
 local aiOrder, ais = {}, {}
 local selected, selectedAlly = nil, nil
 
@@ -2047,6 +2054,9 @@ do
     local colours = {zone={0.18,0.55,0.9,0.5}, corridor={0.45,0.8,1,0.6},
         p={0.3,0.8,1,0.9}, h={0.35,0.55,0.75,0.6}, c={1,0.85,0.35,0.95},
         s={0.4,1,0.8,0.95}, b={0.3,0.55,0.7,0.35}, t={1,0.65,0.3,0.8},
+        q={0.8,0.8,0.9,0.45},   -- a pad's blueprint bay not held yet (its ground still blocked)
+        i={1,0.45,0.85,0.85},   -- a queued job's site claim (FRONT eco ladder, converters, porc, tactical, AA)
+        x={1,0.25,0.2,0.9},     -- a queued job whose site claim was refused (it waits)
         resource={1,0.55,0.25,0.9}}
     local dirs = {[0]={0,1}, {1,0}, {0,-1}, {-1,0}}
     local function dispose(d) if d and d.list then gl.DeleteList(d.list); d.list=nil end end
@@ -2205,9 +2215,12 @@ local shownLayout = {}    -- team -> the layout state value last handed to the b
 -- Lanes: the request and the five-second reply watch, as in the team link.
 local theatrePending = {}
 local theatreStatus = ""
+local theatreMessagesUnavailable = false
 local function setTheatres(value)
 	theatrePending = {}
-	theatreStatus = value and "Requesting lanes..." or ""
+	theatreStatus = value and
+		(theatreMessagesUnavailable and "State-file lanes active; theatre messages unavailable in this BAR build."
+			or "Requesting lanes...") or ""
 	local ids = {}
 	-- Keep the old all-player API for benchmark fixtures. The visible Team
 	-- control requests/draws only the selected ally team, even for spectators.
@@ -2216,6 +2229,7 @@ local function setTheatres(value)
 	end
 	theatres.SetMode(value, ids)
 	if value ~= nil then lanes.EnableLanes() end
+	if theatreMessagesUnavailable then return end
 	local function request(id)
 		theatrePending[id] = { time = Spring.GetTimer(), frame = spGetGameFrame() }
 		theatres.Requested(id)
@@ -2530,7 +2544,7 @@ function tabUI.drawBlueprints(K, left, right, top, bottom)
 		{ I.close, "Hide", "plansOff", A.plansOff, "Hide blueprints and stop requesting snapshots", mode == nil },
 	})
 	y = K.statusLine(left, right, y, blueprints.Status(), nil, nil)
-	y = K.statusLine(left, right, y, "cyan = planned, grey = held or built, yellow = claimed, mint = under construction", nil, "planLegend")
+	y = K.statusLine(left, right, y, "cyan = planned, grey = held or built, yellow = claimed, mint = under construction, pale = pad bay waiting, pink = queued job, red = job blocked", nil, "planLegend")
 	y = K.statusLine(left, right, y, "orange X = protected metal or geo, arrows = factory exit; updates within 4 game seconds", nil, nil)
 	return y
 end
@@ -2668,10 +2682,11 @@ function widget:Update()
 		if result and result.frame >= p.frame then theatrePending[id] = nil
 		elseif Spring.DiffTimers(now, p.time) > 5 then
 			theatrePending[id] = nil
-			theatreStatus = "No lane reply: this BAR build does not pass AI messages to widgets (KI-617)."
-			local h = hub()
-			if h then h.AddEvent("Player " .. id .. ": " .. theatreStatus, "warn") end
-			spEcho("[BARb plans] " .. theatreStatus)
+			theatreStatus = "State-file lanes active; theatre messages unavailable in this BAR build (KI-617)."
+			if not theatreMessagesUnavailable then
+				theatreMessagesUnavailable = true
+				spEcho("[BARb plans] " .. theatreStatus)
+			end
 		else waiting = true end
 	end
 	if not waiting and next(theatrePending) == nil and theatreStatus == "Requesting lanes..." then theatreStatus = "" end
