@@ -1,9 +1,12 @@
 // Economy recovery after a base wipe (owner 2026-12-10; systems/construction/eco_recovery.as).
-// Off by default; a profile turns it on. Every part has its own switch so headless tests can
-// measure each one against the baseline (BAR\eco-recovery-runs).
+// Every part has its own switch so headless tests can measure each one against the baseline.
+// On for TECH T1 wipes only (owner 2026-12-10): the headless suite showed TECH T1 back to full
+// output in ~255 s vs 480-800 s; FRONT/AIR T1 and T2 wipes showed no clear gain yet.
 namespace Global {
 namespace EcoRecovery {
-        bool Enabled = false;
+        bool Enabled = true;
+        bool TechOnly = true;              // only the TECH role runs it
+        int MaxTier = 1;                   // only while no factory above this tier stands (T1 wipes)
         // The lost factory comes back at its old site once the ground there is clear of enemies
         // (the defensive groups swept it), by up to FactoryCrew builders, after the mex spots.
         bool Rebuild = true;
@@ -21,7 +24,8 @@ namespace EcoRecovery {
         // worth at least RezOwnLabMinMetal.
         bool Rez = true;
         // Cratered sites are handed to the native terrain restore before they are rebuilt.
-        bool Restore = true;
+        // Off: with it off all three T1 scenarios recovered fastest (headless 2026-12-10).
+        bool Restore = false;
 
         float BaseRadius = 2500.0f;        // losses this close to the start count
         int TriggerLosses = 5;             // eco structures lost within TriggerSeconds start a recovery

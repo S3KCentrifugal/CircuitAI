@@ -66,7 +66,12 @@ namespace EcoRecovery {
     array<float> histM, histE;  // last 60 s of income
     int episodes = 0;
 
-    bool On() { return Global::EcoRecovery::Enabled; }
+    bool On() { return Global::EcoRecovery::Enabled && (!Global::EcoRecovery::TechOnly || Global::AISettings::Role == AiRole::TECH); }
+    // No finished factory above MaxTier stands (a T1-only recovery skips teams already on T2).
+    bool TierAllowed(int deadId) {
+        for (int t = Global::EcoRecovery::MaxTier + 1; t <= 3; ++t) if (OtherFactoryOfTier(t, deadId)) return false;
+        return true;
+    }
     bool Active() { return On() && active; }
     void Log(const string &in s) { GenericHelpers::LogUtil("[EcoRecovery] " + s, 1); }
 
@@ -131,13 +136,13 @@ namespace EcoRecovery {
         if (sites.length() >= 80) { Prune(); if (sites.length() >= 80) sites.removeAt(0); }
         sites.insertLast(s);
         if (k == K_FACTORY) {
-            if (!OtherFactoryOfTier(s.tier, u.id)) Start("T" + s.tier + " factory " + u.circuitDef.GetName() + " lost");
+            if (s.tier <= Global::EcoRecovery::MaxTier && TierAllowed(u.id) && !OtherFactoryOfTier(s.tier, u.id)) Start("T" + s.tier + " factory " + u.circuitDef.GetName() + " lost");
             return;
         }
         lossFrames.insertLast(ai.frame);
         const int window = Global::EcoRecovery::TriggerSeconds * SECOND;
         while (lossFrames.length() > 0 && ai.frame - lossFrames[0] > window) lossFrames.removeAt(0);
-        if (int(lossFrames.length()) >= Global::EcoRecovery::TriggerLosses) Start(lossFrames.length() + " eco buildings lost in " + Global::EcoRecovery::TriggerSeconds + " s");
+        if (int(lossFrames.length()) >= Global::EcoRecovery::TriggerLosses && TierAllowed(-1)) Start(lossFrames.length() + " eco buildings lost in " + Global::EcoRecovery::TriggerSeconds + " s");
     }
 
     void Prune() {
