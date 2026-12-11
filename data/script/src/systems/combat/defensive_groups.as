@@ -14,7 +14,9 @@
 
 namespace DefensiveGroups {
     const string MSG = "defgrp";
-    class Ready { int frame = -1, count = 0; float metal = 0.0f; }
+    // committed/committedMetal: every living member of the reporting AI's battlegroup, wherever it stands
+    // (owner 2026-12-11 coalition); -1 from an older build (its count at the rally is used instead).
+    class Ready { int frame = -1, count = 0, committed = -1; float metal = 0.0f, committedMetal = -1.0f; }
     class Crew { int id = -1, target = -1; IUnitTask@ task; AIFloat3 sent(-1.0f,0.0f,-1.0f); }
     class Operation {
         string key;
@@ -31,6 +33,9 @@ namespace DefensiveGroups {
         int recruited = 0;          // kind 2: members this AI ever admitted (standing + produced)
         bool filled = false;        // kind 2: reached BrushMaxMembers once; never recruits again
         int lostSince = -1;   // kind 1, launched: first frame the commander was not in sight (-1 seen)
+        // Owner 2026-12-11 coalition: FRONT lanes answering (0 = the default cap; the leader widens it), the
+        // frame of the last widening (or the open), the last standing-unit pull.
+        int lanes = 0, widenAt = -1, lastPull = -100000, peakAt = -100000;
         int underSince = -1;  // kind 1: first frame the native read the commander as under water (state 3)
         AIFloat3 site, home, enemy;
         float enemyMetal = 0.0f;
@@ -47,6 +52,9 @@ namespace DefensiveGroups {
     dictionary factoryTurn;
     int nextTick = 0, nextDetect = 0;
     int lastPruneLog = -100000;
+    // Owner 2026-12-11 coalition: lane battlegroups this AI made (Intercept Lane Attack, Idle Sweep); a gathering
+    // defense operation near one takes it over whole. Pruned when the squad is gone. O(lane squads).
+    array<int> laneSquads;
 
     void Log(const string &in s) { GenericHelpers::LogUtil("[DefensiveGroups] " + s, 1); }
     bool Enabled() { return Global::DefensiveGroups::Enabled; }
@@ -94,8 +102,9 @@ namespace DefensiveGroups {
     // can never send a unit (Brush Guard refused every recruit from it and waited on its 75% muster for ever).
     // Every AI computes the same list: starts are whole elmos (the roster's), sites are whole elmos (Call).
     // `pruned` lists the skipped seats for the log. O(FRONT seats) cached route lookups.
-    array<int> Responders(const AIFloat3 &in site, bool vehicle) { string pruned; return Responders(site,vehicle,pruned); }
-    array<int> Responders(const AIFloat3 &in site, bool vehicle, string &out pruned) {
+    array<int> Responders(const AIFloat3 &in site, bool vehicle, int lanes=0) { string pruned; return Responders(site,vehicle,pruned,lanes); }
+    // lanes > 0 (owner 2026-12-11 coalition): the leader widened the response to this many FRONT lanes.
+    array<int> Responders(const AIFloat3 &in site, bool vehicle, string &out pruned, int lanes=0) {
         array<int> ids; array<float> distances;
         pruned="";
         vehicle=vehicle && Global::DefensiveGroups::BrushVehicleOnly;
@@ -121,7 +130,7 @@ namespace DefensiveGroups {
             while (at<distances.length() && (distances[at]<d || (distances[at]==d && ids[at]<e.teamId))) ++at;
             distances.insertAt(at,d); ids.insertAt(at,e.teamId);
         }
-        const uint cap=uint(AiMax(1,vehicle ? Global::DefensiveGroups::BrushLanes : Global::DefensiveGroups::InterceptFronts));
+        const uint cap=uint(AiMax(1,lanes>0 ? lanes : (vehicle ? Global::DefensiveGroups::BrushLanes : Global::DefensiveGroups::InterceptFronts)));
         if (ids.length()>cap) ids.resize(cap);
         return ids;
     }
@@ -194,7 +203,9 @@ namespace DefensiveGroups {
     }
     // Leaves its air emergency battlegroup for good (AirEmergencyDefense::Detach removes it natively).
     void DetachAir(CCircuitUnit@ u) { AirEmergencyDefense::Detach(u); }
-    bool Add(Operation@ op,CCircuitUnit@ u,bool factoryRecruit=false) {
+    // whole (owner 2026-12-11 coalition): a lane battlegroup taken over whole; the caller checked the fill cap for
+    // the whole squad, so neither the mix share nor the fill refuses one of its units.
+    bool Add(Operation@ op,CCircuitUnit@ u,bool factoryRecruit=false,bool whole=false) {
         if (!Eligible(u,op.kind==1)) return false;
         // Owner 2026-12-09: long-range launchers stay on their siege job (Swirly Rock 12-08 Ambassadors).
         if (op.kind==1 && !factoryRecruit && Global::DefensiveGroups::InterceptSkip.find(u.circuitDef.GetName())>=0) return false;
@@ -202,11 +213,11 @@ namespace DefensiveGroups {
         if (op.kind!=1 && !aiTerrainMgr.CanReachAt(u,op.site,250.0f)) return false;
         // Owner 2026-12-08: no unit type over MixMaxShare of the group. A factory recruit was
         // counted as pending when it was queued, so only standing/gifted units are checked here.
-        if (!factoryRecruit && !MixAllows(op,u.circuitDef.GetName())) return false;
+        if (!factoryRecruit && !whole && !MixAllows(op,u.circuitDef.GetName())) return false;
         // Mix test 2026-12-08 (Forge, team 11: brush-9 filled at 45 at 17:31, then 80 more units joined by
         // 32:00 through MilitaryTask): a filled Brush Guard takes no standing unit on any path. A factory
         // recruit's ticket was already counted against the cap, so it still joins.
-        if (!factoryRecruit && op.kind==2 && BrushFull(op)) return false;
+        if (!factoryRecruit && !whole && op.kind==2 && BrushFull(op)) return false;
         // an air emergency member leaves its battlegroup first, or the add is refused (one squad per unit)
         if (op.kind==1 && AirEmergencyDefense::Owns(u)) {
             if (aiMilitaryMgr.BattleSquadSize(op.squad)<0) return false;
@@ -237,34 +248,181 @@ namespace DefensiveGroups {
             // Owner 2026-12-06: bot FRONTs answer pushes without a commander too.
             || (!Global::DefensiveGroups::BrushVehicleOnly && Global::RoleSettings::Front::AirEmergencyDefenseUnits.find(n)>=0);
     }
-    Operation@ Open(int kind,int target,const AIFloat3 &in site,float metal,int count,int started,int leader,const string &in key) {
+    // A standing unit a Brush Guard takes: the response lists, and with Coalition (owner 2026-12-11, "combined
+    // armies ... with their full units") the MixFill fighters too (Mace, Centurion, Thug, ...).
+    bool StandingType(const string &in n) {
+        return BrushUnit(n) || (Global::DefensiveGroups::Coalition && Global::DefensiveGroups::MixFill.find(n)>=0);
+    }
+    // ---- Coalition (owner 2026-12-11). Every helper is O(operations) or O(operations x members). ----
+    // FRONT lanes the operation answers with: the leader's widened count, else the default cap.
+    int LanesOf(Operation@ op) {
+        return op.lanes>0 ? op.lanes : AiMax(1,op.kind==2 && Global::DefensiveGroups::BrushVehicleOnly
+            ? Global::DefensiveGroups::BrushLanes : Global::DefensiveGroups::InterceptFronts);
+    }
+    // Another operation of ours shares this squad.
+    bool Shared(Operation@ op) {
+        for (uint i=0; i<operations.length(); ++i) if (operations[i] !is op && operations[i].squad==op.squad) return true;
+        return false;
+    }
+    // The operation that drives a squad's defense mode, crew and relocation: a Commander Intercept first
+    // (commander protection outranks Brush Guard), else the earliest opened. null: none.
+    Operation@ Host(int squad) {
+        Operation@ best=null;
+        for (uint i=0; i<operations.length(); ++i) {
+            Operation@ o=operations[i];
+            if (o.squad!=squad) continue;
+            if (best is null || (o.kind==1 && best.kind!=1)) @best=o;
+        }
+        return best;
+    }
+    // Our operation nearest `site` within CoalitionRadius whose squad still stands and that has not become a
+    // Frontline Assault; null with Coalition off.
+    Operation@ Nearby(const AIFloat3 &in site) {
+        if (!Global::DefensiveGroups::Coalition) return null;
+        const float r=Global::DefensiveGroups::CoalitionRadius;
+        Operation@ best=null; float nearest=r*r;
+        for (uint i=0; i<operations.length(); ++i) {
+            Operation@ o=operations[i];
+            if (o.assault || o.squad<0 || aiMilitaryMgr.BattleSquadSize(o.squad)<0) continue;
+            const float d=o.site.SqDistance2D(site);
+            if (d<=nearest) { nearest=d; @best=o; }
+        }
+        return best;
+    }
+    // The squad's living members of every operation sharing it: at the rally (count, metal) and anywhere
+    // (committed). O(operations x members).
+    void Strength(int squad,const AIFloat3 &in rally,int &out count,float &out metal,int &out committed,float &out committedMetal) {
+        count=0; metal=0.0f; committed=0; committedMetal=0.0f;
+        for (uint k=0; k<operations.length(); ++k) {
+            Operation@ o=operations[k];
+            if (o.squad!=squad) continue;
+            for (uint i=0; i<o.members.length(); ++i) {
+                CCircuitUnit@ u=ai.GetTeamUnit(o.members[i]);
+                if (u is null || aiMilitaryMgr.BattleSquadOf(u.id)!=squad) continue;
+                ++committed; committedMetal+=u.circuitDef.costM;
+                if (u.GetPos(ai.frame).SqDistance2D(rally)>350.0f*350.0f) continue;
+                ++count; metal+=u.circuitDef.costM;
+            }
+        }
+    }
+    // After `op` left `operations`: the members it admitted go to the operation still sharing its squad, which
+    // then drives it. False: no operation shares it (the caller releases or converts the squad).
+    bool HandOver(Operation@ op,const string &in why) {
+        Operation@ heir=Host(op.squad);
+        if (heir is null) return false;
+        int moved=0;
+        for (uint i=0; i<op.members.length(); ++i) {
+            CCircuitUnit@ u=ai.GetTeamUnit(op.members[i]);
+            if (u is null || aiMilitaryMgr.BattleSquadOf(u.id)!=op.squad || heir.members.find(u.id)>=0) continue;
+            heir.members.insertLast(u.id); ++moved;
+        }
+        Log(op.key+" ended ("+why+"): squad="+op.squad+" stays with "+heir.key+", "+moved+" of its unit(s) with it");
+        return true;
+    }
+    // Standing recruitment near the site (two passes: a type refused over MixMaxShare on the first pass can
+    // join once other types came in). O(2 x army x members).
+    int Standing(Operation@ op) {
+        const float radius=Global::DefensiveGroups::Coalition ? Global::DefensiveGroups::CoalitionPullRadius : 5000.0f;
+        int added=0;
+        for (int pass=0; pass<2; ++pass) for (uint i=0; i<army.length(); ++i) {
+            CCircuitUnit@ u=ai.GetTeamUnit(army[i]);
+            if (u is null || (op.kind==2 && !StandingType(u.circuitDef.GetName()))) continue;
+            if (aiMilitaryMgr.BattleSquadOf(u.id)==op.squad) continue;
+            // Standing units near the threatened front; production can reinforce from farther away.
+            if (u.GetPos(ai.frame).SqDistance2D(op.site)>radius*radius) continue;
+            if (BrushFull(op)) return added;
+            if (Add(op,u)) ++added;
+        }
+        return added;
+    }
+    // Lane battlegroups of ours standing within CoalitionRadius of the site join whole, or not at all (a Brush
+    // Guard with no room left for the whole squad leaves it). O(lane squads x army).
+    void Absorb(Operation@ op) {
+        const float radius=Global::DefensiveGroups::CoalitionRadius;
+        const int cap=Global::DefensiveGroups::BrushMaxMembers;
+        for (int k=int(laneSquads.length())-1; k>=0; --k) {
+            const int squad=laneSquads[uint(k)];
+            const int size=aiMilitaryMgr.BattleSquadSize(squad);
+            if (size<0) { laneSquads.removeAt(uint(k)); continue; }
+            if (size==0 || squad==op.squad) continue;
+            const AIFloat3 at=aiMilitaryMgr.BattleSquadPosition(squad);
+            if (at.x<0.0f || at.SqDistance2D(op.site)>radius*radius) continue;
+            if (op.kind==2 && cap>0 && (op.filled || op.recruited+PendingAll(op)+size>cap)) continue;
+            array<CCircuitUnit@> units;
+            for (uint i=0; i<army.length(); ++i) {
+                CCircuitUnit@ u=ai.GetTeamUnit(army[i]);
+                if (u !is null && aiMilitaryMgr.BattleSquadOf(u.id)==squad) units.insertLast(u);
+            }
+            int moved=0;
+            for (uint i=0; i<units.length(); ++i) {
+                CCircuitUnit@ u=units[i];
+                if (!aiMilitaryMgr.BattleSquadRemove(squad,u)) continue;
+                if (Add(op,u,false,true)) { ++moved; continue; }
+                // refused (out of reach, a skipped launcher): back to its lane battlegroup
+                if (aiMilitaryMgr.BattleSquadAdd(squad,u)) {
+                    IUnitTask@ route=aiMilitaryMgr.BattleSquadTask(u);
+                    if (route !is null && u.task !is route) aiMilitaryMgr.TransferUnit(u,route);
+                }
+            }
+            Log(op.key+" coalition takes lane battlegroup squad="+squad+": "+moved+" of "+units.length()+" unit(s)");
+            if (aiMilitaryMgr.BattleSquadSize(squad)==0) { aiMilitaryMgr.BattleSquadRelease(squad); laneSquads.removeAt(uint(k)); }
+        }
+    }
+    // While gathering, every CoalitionPullSeconds: whole lane battlegroups, then standing fighters. The squad's
+    // driving operation only. O(lane squads x army + 2 x army x members).
+    void Pull(Operation@ op) {
+        if (!Global::DefensiveGroups::Coalition || ai.frame-op.lastPull<Global::DefensiveGroups::CoalitionPullSeconds*SECOND) return;
+        op.lastPull=ai.frame;
+        Absorb(op);
+        const int added=Standing(op);
+        if (added>0) Log(op.key+" coalition pulls "+added+" standing unit(s) within "+int(Global::DefensiveGroups::CoalitionPullRadius)+" of the site");
+    }
+    string CallMessage(Operation@ op) {
+        return MSG+"|call|"+op.key+"|"+op.kind+"|"+op.target+"|"+op.site.x+"|"+op.site.z+"|"+op.enemyMetal+"|"+op.started+"|"+op.enemyCount
+            +(Global::DefensiveGroups::Coalition ? "|"+op.lanes : "");
+    }
+    Operation@ Open(int kind,int target,const AIFloat3 &in site,float metal,int count,int started,int leader,const string &in key,int lanes=0) {
         Operation@ op=Find(key);
-        if (op !is null) { op.site=site; op.enemyMetal=metal; op.enemyCount=count; op.seen=ai.frame; return op; }
-        const array<int> fronts=Responders(site,kind==2);
+        if (op !is null) {
+            op.site=site; op.seen=ai.frame;
+            // Coalition: an escort that steps out of sight for a moment is still there. Before launch keep the
+            // biggest estimate seen in the last CoalitionEnemyHoldSeconds, so 5 units never go at 21 that vanished.
+            const bool hold=Global::DefensiveGroups::Coalition && !op.launched
+                && ai.frame-op.peakAt<Global::DefensiveGroups::CoalitionEnemyHoldSeconds*30;
+            if (!hold || (count>=op.enemyCount && metal>=op.enemyMetal)) op.peakAt=ai.frame;
+            if (!hold) { op.enemyMetal=metal; op.enemyCount=count; }
+            else { op.enemyMetal=AiMax(op.enemyMetal,metal); op.enemyCount=AiMax(op.enemyCount,count); }
+            if (lanes>op.lanes) op.lanes=lanes;
+            return op;
+        }
+        const array<int> fronts=Responders(site,kind==2,lanes);
         const bool mine=fronts.find(ai.teamId)>=0;
         if (!mine && (kind!=1 || !HasGantry() || !GantryReaches(site))) return null;
         const string tmpl=kind==1 ? Global::DefensiveGroups::InterceptTemplate : Global::DefensiveGroups::BrushTemplate;
         if (!BattleSquads::Has(tmpl)) return null;
         @op=Operation(); op.kind=kind; op.target=target; op.key=key; op.site=site;
         op.enemyMetal=metal; op.enemyCount=count; op.started=started; op.seen=ai.frame; op.leader=leader; op.front=mine; op.fronts=fronts;
+        op.lanes=lanes; op.widenAt=ai.frame; op.lastPull=ai.frame; op.peakAt=ai.frame;
         Axes(op.home,op.enemy);
-        const AIFloat3 rally=SafeRally(site,Global::Map::StartPos,key);
-        op.squad=aiMilitaryMgr.BattleSquadCreate(tmpl,kind==1 ? "Commander Intercept" : "Brush Guard",rally);
-        if (op.squad<0) return null;
-        aiMilitaryMgr.BattleSquadDefense(op.squad,kind,target,site);
-        operations.insertLast(op);
-        // Two passes (owner 2026-12-08 mix share): a unit refused on the first pass because its type was
-        // over MixMaxShare can join once other types have come in. O(2 x army x members).
-        for (int pass=0; pass<2; ++pass) for (uint i=0; i<army.length(); ++i) {
-            CCircuitUnit@ u=ai.GetTeamUnit(army[i]);
-            if (u is null || (kind==2 && !BrushUnit(u.circuitDef.GetName()))) continue;
-            if (aiMilitaryMgr.BattleSquadOf(u.id)==op.squad) continue;
-            // Standing units near the threatened front; production can reinforce from farther away.
-            if (u.GetPos(ai.frame).SqDistance2D(site)>5000.0f*5000.0f) continue;
-            if (BrushFull(op)) break;
-            Add(op,u);
+        // Owner 2026-12-11 coalition: one battlegroup per AI per front. Near an operation we already answer, the
+        // new one shares that squad (its own key, leader and ready reports; Host decides who drives it).
+        Operation@ near=Nearby(site);
+        if (near !is null) {
+            op.squad=near.squad;
+            operations.insertLast(op);
+            Log("coalition: "+key+" shares the battlegroup of "+near.key+" squad="+op.squad+" ("+int(sqrt(near.site.SqDistance2D(site)))
+                +" elmos apart; driven by "+Host(op.squad).key+")");
+        } else {
+            const AIFloat3 rally=SafeRally(site,Global::Map::StartPos,key);
+            op.squad=aiMilitaryMgr.BattleSquadCreate(tmpl,kind==1 ? "Commander Intercept" : "Brush Guard",rally);
+            if (op.squad<0) return null;
+            aiMilitaryMgr.BattleSquadDefense(op.squad,kind,target,site);
+            operations.insertLast(op);
         }
-        Log("opened "+key+" squad="+op.squad+" members="+op.members.length()+" target="+target);
+        Absorb(op);
+        Standing(op);
+        Log("opened "+key+" squad="+op.squad+" members="+op.members.length()+" target="+target
+            +(Global::DefensiveGroups::Coalition ? " lanes="+LanesOf(op) : ""));
         return op;
     }
     void Call(int kind,int target,const AIFloat3 &in siteIn,float metal,int count) {
@@ -282,7 +440,7 @@ namespace DefensiveGroups {
         const string key=kind==1 ? "comm-"+target : "brush-"+fronts[0];
         Operation@ op=Open(kind,target,site,metal,count,ai.frame,ai.teamId,key);
         if (op is null) return;
-        AiSendMessage(MSG+"|call|"+key+"|"+kind+"|"+target+"|"+site.x+"|"+site.z+"|"+metal+"|"+op.started+"|"+count);
+        AiSendMessage(CallMessage(op));
     }
     bool Handle(const string &in msg,int from) {
         if (msg.findFirst(MSG+"|")!=0) return false;
@@ -290,23 +448,33 @@ namespace DefensiveGroups {
         if (p.length()<3) return true;
         if (BotMessage(p,from)) return true;
         // p[9], the attacking escort count, was added 2026-12-06; a 9-field call is an older build.
-        if (p[1]=="call" && (p.length()==9 || p.length()==10)) {
+        // p[10], the leader's coalition lane count, was added 2026-12-11.
+        if (p[1]=="call" && (p.length()==9 || p.length()==10 || p.length()==11)) {
             const int kind=parseInt(p[3]);
             const AIFloat3 at(parseFloat(p[5]),0.0f,parseFloat(p[6]));
-            const array<int> fronts=Responders(at,kind==2);
+            const int lanes=p.length()==11 ? parseInt(p[10]) : 0;
+            const array<int> fronts=Responders(at,kind==2,lanes);
             Team::Roster::Entry@ sender=Team::Roster::Get(from);
             if ((kind!=1 && kind!=2) || fronts.length()==0 || sender is null || sender.role!=AiRole::FRONT) return true;
             Operation@ existing=Find(p[2]);
             if (existing !is null && existing.leader!=from) return true;
-            Open(kind,parseInt(p[4]),at,parseFloat(p[7]),p.length()==10 ? parseInt(p[9]) : 0,parseInt(p[8]),from,p[2]);
+            Open(kind,parseInt(p[4]),at,parseFloat(p[7]),p.length()>=10 ? parseInt(p[9]) : 0,parseInt(p[8]),from,p[2],lanes);
         } else {
             Operation@ op=Find(p[2]);
             if (op is null) return true;
-            if (p[1]=="ready" && p.length()==5) {
+            if (p[1]=="ready" && (p.length()==5 || p.length()==7)) {
                 Ready@ ready=Ready(); ready.frame=ai.frame; ready.count=parseInt(p[3]); ready.metal=parseFloat(p[4]);
+                if (p.length()==7) { ready.committed=parseInt(p[5]); ready.committedMetal=parseFloat(p[6]); }
                 op.ready.set(""+from,@ready);
             } else if (p[1]=="go" && p.length()==4 && from==op.leader && !op.launched) {
                 op.launchAt=AiMax(ai.frame,parseInt(p[3]));
+            } else if (p[1]=="launched" && p.length()==3 && Global::DefensiveGroups::Coalition
+                && op.leader==ai.teamId && op.launchAt<0 && from!=ai.teamId) {
+                // Owner 2026-12-11: a coalition partner committed its battlegroup (another leader's go reached the
+                // squad it shares with this operation). Every responder of ours commits now, not later.
+                op.launchAt=((ai.frame+SECOND-1)/SECOND)*SECOND;
+                Log(op.key+" coalition: team "+from+" committed its battlegroup; every responder goes at "+op.launchAt);
+                AiSendMessage(MSG+"|go|"+op.key+"|"+op.launchAt);
             } else if (p[1]=="end" && from==op.leader) op.seen=-1000000;
         }
         return true;
@@ -698,7 +866,7 @@ namespace DefensiveGroups {
             if (air !is null && Add(operations[i],u)) return aiMilitaryMgr.BattleSquadTask(u);
         }
         for (uint i=0; i<operations.length(); ++i) if (operations[i].kind==2
-            && BrushUnit(u.circuitDef.GetName()) && Add(operations[i],u)) return aiMilitaryMgr.BattleSquadTask(u);
+            && StandingType(u.circuitDef.GetName()) && Add(operations[i],u)) return aiMilitaryMgr.BattleSquadTask(u);
         return null;
     }
     void UnitRemoved(CCircuitUnit@ u) {
@@ -794,24 +962,37 @@ namespace DefensiveGroups {
             if (c.task !is null && u.task !is c.task) aiBuilderMgr.AssignTask(u,c.task);
         }
     }
-    void Muster(Operation@ op) {
-        int count=0; float metal=0.0f;
-        const AIFloat3 rally=aiMilitaryMgr.BattleSquadPosition(op.squad);
-        for (uint i=0; i<op.members.length(); ++i) {
-            CCircuitUnit@ u=ai.GetTeamUnit(op.members[i]);
-            if (u is null || aiMilitaryMgr.BattleSquadOf(u.id)!=op.squad) continue;
-            if (u.GetPos(ai.frame).SqDistance2D(rally)>350.0f*350.0f) continue;
-            ++count; metal+=u.circuitDef.costM;
+    // Commit the squad: every operation sharing it is launched, and (coalition) each one's leader hears it, so
+    // its other responders get their go at once. O(operations).
+    void Launch(Operation@ op) {
+        aiMilitaryMgr.BattleSquadLaunch(op.squad);
+        string with="";
+        for (uint i=0; i<operations.length(); ++i) {
+            Operation@ o=operations[i];
+            if (o.squad!=op.squad || o.launched) continue;
+            o.launched=true;
+            if (o !is op) with+=(with=="" ? "" : ",")+o.key;
+            if (Global::DefensiveGroups::Coalition) AiSendMessage(MSG+"|launched|"+o.key);
         }
+        Log(op.key+" launched together at "+op.launchAt+" team="+ai.teamId+(with!="" ? " (coalition: also "+with+")" : ""));
+    }
+    void Muster(Operation@ op) {
+        int count=0, committed=0; float metal=0.0f, committedMetal=0.0f;
+        const AIFloat3 rally=aiMilitaryMgr.BattleSquadPosition(op.squad);
+        // Owner 2026-12-11 coalition: the whole squad, whichever of our operations admitted its units.
+        Strength(op.squad,rally,count,metal,committed,committedMetal);
+        const bool coalition=Global::DefensiveGroups::Coalition;
         if (ai.frame-op.lastReady>=3*SECOND) {
             op.lastReady=ai.frame;
             Ready@ ready=Ready(); ready.frame=ai.frame; ready.count=count; ready.metal=metal;
+            ready.committed=committed; ready.committedMetal=committedMetal;
             op.ready.set(""+ai.teamId,@ready);
-            AiSendMessage(MSG+"|ready|"+op.key+"|"+count+"|"+metal);
+            AiSendMessage(MSG+"|ready|"+op.key+"|"+count+"|"+metal+(coalition ? "|"+committed+"|"+committedMetal : ""));
         }
         if (op.leader==ai.teamId && op.launchAt<0) {
-            bool enough=false, timeout=false; float total=0.0f; int units=0;
+            bool enough=false, timeout=false; float total=0.0f, committedTotal=0.0f; int units=0, committedUnits=0;
             int need=0; float needMetal=0.0f;
+            int teams=0;
             {
                 // Owner 2026-12-06: both defense groups (with and without a commander) launch on
                 // one rule: every AI answering the push counts, gantry responders included,
@@ -820,37 +1001,60 @@ namespace DefensiveGroups {
                 for (uint i=0; i<keys.length(); ++i) {
                     Ready@ ready=null;
                     if (!op.ready.get(keys[i],@ready) || ready is null || ai.frame-ready.frame>10*SECOND) continue;
-                    units+=ready.count; total+=ready.metal;
+                    units+=ready.count; total+=ready.metal; ++teams;
+                    committedUnits+=ready.committed>=0 ? ready.committed : ready.count;
+                    committedTotal+=ready.committedMetal>=0.0f ? ready.committedMetal : ready.metal;
                 }
-                // 75% of the escort's count and metal, commander excluded; the floor
-                // only matters for a nearly unescorted commander.
+                // Owner 2026-12-11: InterceptCountRatio (0.60) of the local enemy's count and InterceptCostRatio
+                // (0.75) of its metal, commander excluded; the floor only matters for a nearly unescorted
+                // commander. With Coalition the local enemy is the largest any operation sharing our squad saw.
+                int enemyCount=op.enemyCount; float enemyMetal=op.enemyMetal;
+                if (coalition) for (uint i=0; i<operations.length(); ++i) if (operations[i].squad==op.squad) {
+                    enemyCount=AiMax(enemyCount,operations[i].enemyCount);
+                    enemyMetal=AiMax(enemyMetal,operations[i].enemyMetal);
+                }
                 need=AiMax(Global::DefensiveGroups::InterceptMinGroup,
-                    int(float(op.enemyCount)*Global::DefensiveGroups::InterceptCountRatio+0.999f));
-                needMetal=op.enemyMetal*Global::DefensiveGroups::InterceptCostRatio;
+                    int(float(enemyCount)*Global::DefensiveGroups::InterceptCountRatio+0.999f));
+                needMetal=enemyMetal*Global::DefensiveGroups::InterceptCostRatio;
                 enough=units>=need && total>=needMetal;
                 timeout=Global::DefensiveGroups::InterceptGatherSeconds>0
                     && ai.frame-op.started>=Global::DefensiveGroups::InterceptGatherSeconds*SECOND
                     && units>=Global::DefensiveGroups::InterceptTimeoutMinGroup;
                 if (op.kind==2) timeout=false; // Brush Guard has never had a gather timeout
+                // Owner 2026-12-11: "count their combined strength to determine whether or not they need more
+                // units": the coalition's committed strength (every member, at the rally or on its way) still
+                // short of the ratios after CoalitionWidenSeconds calls one more FRONT lane.
+                if (coalition && !enough && !timeout && (committedUnits<need || committedTotal<needMetal)) {
+                    const int lanes=LanesOf(op);
+                    if (lanes<Global::DefensiveGroups::CoalitionMaxLanes
+                        && ai.frame-op.widenAt>=Global::DefensiveGroups::CoalitionWidenSeconds*SECOND) {
+                        op.lanes=lanes+1; op.widenAt=ai.frame;
+                        Log(op.key+" coalition short: committed "+committedUnits+"/"+need+" units, "+int(committedTotal)+"/"+int(needMetal)
+                            +" metal from "+teams+" team(s); calls one more FRONT lane ("+op.lanes+" lanes)");
+                        AiSendMessage(CallMessage(op));
+                    }
+                }
                 if (!enough && !timeout && ai.frame-op.lastStatus>=15*SECOND) {
                     op.lastStatus=ai.frame;
                     Log(op.key+" gathering "+units+"/"+need+" units, "+int(total)+"/"+int(needMetal)
-                        +" metal vs escort "+op.enemyCount+" units "+int(op.enemyMetal)+" metal");
+                        +" metal vs escort "+enemyCount+" units "+int(enemyMetal)+" metal"
+                        +(coalition ? "; committed "+committedUnits+" units "+int(committedTotal)+" metal from "+teams+" team(s), "+LanesOf(op)+" lanes" : ""));
                 }
             }
             if (enough || timeout) {
                 Log(op.key+" musters "+units+" units, "+int(total)+" metal"
                     +" vs escort "+op.enemyCount+" units "+int(op.enemyMetal)+" metal"
+                    +(coalition ? " from "+teams+" team(s)" : "")
                     +(timeout ? " (gather timeout)" : ""));
                 op.launchAt=((ai.frame+3*SECOND-1)/SECOND)*SECOND;
                 AiSendMessage(MSG+"|go|"+op.key+"|"+op.launchAt);
             }
         }
-        const bool crewReady=op.kind!=2 || int(op.crew.length())>=Global::DefensiveGroups::CrewMin;
-        if (op.launchAt>=0 && ai.frame>=op.launchAt && aiMilitaryMgr.BattleSquadSize(op.squad)>0 && crewReady) {
-            aiMilitaryMgr.BattleSquadLaunch(op.squad); op.launched=true;
-            Log(op.key+" launched together at "+op.launchAt+" team="+ai.teamId);
-        }
+        // Owner 2026-12-11 coalition: a Brush Guard short of its repair crew still commits with the others,
+        // CoalitionCrewWaitSeconds after the go (the crew follows).
+        const bool crewReady=op.kind!=2 || int(op.crew.length())>=Global::DefensiveGroups::CrewMin
+            || (coalition && op.launchAt>=0 && ai.frame>=op.launchAt+Global::DefensiveGroups::CoalitionCrewWaitSeconds*SECOND);
+        if (op.launchAt>=0 && ai.frame>=op.launchAt && aiMilitaryMgr.BattleSquadSize(op.squad)>0 && crewReady) Launch(op);
     }
     bool AlternateLane(Operation@ op) {
         // Candidate ground lanes sorted by distance to the impacted lane. Only
@@ -912,6 +1116,7 @@ namespace DefensiveGroups {
         Operation@ op=operations[index];
         // Remove policy ownership before Abort can synchronously ask for a task.
         operations.removeAt(index);
+        const bool shared=Host(op.squad) !is null;
         if (op.kind==1) AiSendMessage(MSG+"|botend|"+op.key);
         for (int k=int(tickets.length())-1; k>=0; --k) if (tickets[k].key==op.key) {
             Ticket@ ticket=tickets[k]; tickets.removeAt(uint(k));
@@ -919,6 +1124,8 @@ namespace DefensiveGroups {
             SquadUtility::Unhold(ticket.name);
         }
         for (uint k=0; k<op.crew.length(); ++k) if (op.crew[k].task !is null && !op.crew[k].task.IsDead()) op.crew[k].task.Abort();
+        // Owner 2026-12-11 coalition: a squad another operation of ours shares stays with it.
+        if (shared && HandOver(op,"released")) return;
         aiMilitaryMgr.BattleSquadRelease(op.squad);
         Log("released "+op.key);
     }
@@ -940,6 +1147,8 @@ namespace DefensiveGroups {
             SquadUtility::Unhold(ticket.name);
         }
         for (uint k=0; k<op.crew.length(); ++k) if (op.crew[k].task !is null && !op.crew[k].task.IsDead()) op.crew[k].task.Abort();
+        // Owner 2026-12-11 coalition: survivors in a squad another operation of ours shares keep fighting there.
+        if (HandOver(op,why)) return;
         // The survivors, before the squad goes. Most expensive first, so the reserve share is whole units.
         array<CCircuitUnit@> units;
         for (uint k=0; k<op.members.length(); ++k) {
@@ -979,6 +1188,7 @@ namespace DefensiveGroups {
         if (added==0) { aiMilitaryMgr.BattleSquadRelease(squad); Log(op.key+" ended ("+why+"): survivors refused the lane battlegroup"); return; }
         aiMilitaryMgr.BattleSquadLaunch(squad);
         BattleSquads::TrackNearestLane(squad,at);
+        laneSquads.insertLast(squad);
         Log(op.key+" ended ("+why+"): "+added+" unit(s) form lane battlegroup squad="+squad+" ("+tmpl+"), "
             +donated+" unit(s) ("+int(given)+" of "+int(total)+" metal) to the lane reserve of lane "+lane);
     }
@@ -1034,6 +1244,7 @@ namespace DefensiveGroups {
         if (added==0) { aiMilitaryMgr.BattleSquadRelease(squad); return; }
         aiMilitaryMgr.BattleSquadLaunch(squad);
         aiMilitaryMgr.BattleSquadDefense(squad,4,-1,enemy);
+        laneSquads.insertLast(squad);
         const int lane=BattleSquads::HomeLane(Global::Map::StartPos);
         BattleSquads::TrackAssault(squad,enemy,lane);
         Log("idle sweep: "+added+" unit(s) idle "+Global::DefensiveGroups::IdleSweepSeconds+"+ s near our start become lane battlegroup squad="
@@ -1081,7 +1292,10 @@ namespace DefensiveGroups {
         for (int i=int(operations.length())-1; i>=0; --i) {
             Operation@ op=operations[i];
             const int nativeState=aiMilitaryMgr.BattleSquadDefenseState(op.squad);
-            if (op.kind==2 && nativeState>=4 && !op.assault) {
+            // Owner 2026-12-11 coalition: one operation drives a shared squad (mode, crew, relocation, pulls);
+            // the others keep their own call, ready reports and go. Always true with Coalition off.
+            const bool drives=Host(op.squad) is op;
+            if (op.kind==2 && drives && nativeState>=4 && !op.assault) {
                 op.assault=true; op.guard=-1; op.needsArtillery=false; op.artyFactory=-1; op.relocating=false;
                 BattleSquads::TrackAssault(op.squad,op.enemy,op.lane>=0 ? op.lane : BattleSquads::LaneAt(op.site));
                 Log(op.key+" converted to Frontline Assault");
@@ -1120,16 +1334,17 @@ namespace DefensiveGroups {
             }
             if (op.kind==1 && op.leader==ai.teamId && ai.frame-op.lastCall>=3*SECOND) {
                 op.lastCall=ai.frame;
-                AiSendMessage(MSG+"|call|"+op.key+"|1|"+op.target+"|"+op.site.x+"|"+op.site.z+"|"+op.enemyMetal+"|"+op.started+"|"+op.enemyCount);
+                AiSendMessage(CallMessage(op));
                 // A gantry may have completed since the initial muster. Late
                 // responders get the original common launch clock as well.
                 if (op.launchAt>=0) AiSendMessage(MSG+"|go|"+op.key+"|"+op.launchAt);
             }
             if (op.kind==1) RequestBots(op);
             if (op.assault) {
-                RepairCrew(op);
+                if (drives) RepairCrew(op);
                 continue;
             }
+            if (!drives) { if (!op.launched) Muster(op); continue; }
             aiMilitaryMgr.BattleSquadDefense(op.squad,op.guard!=-1 ? 3 : op.kind,op.guard!=-1 ? op.guard : op.target,
                 op.laneSite.x>=0.0f ? op.laneSite : op.site);
             if (op.kind==2) {
@@ -1175,13 +1390,13 @@ namespace DefensiveGroups {
                     }
                 }
             }
-            if (!op.launched) Muster(op);
+            if (!op.launched) { Pull(op); Muster(op); }
         }
     }
     void Load() {
         BotClear();
         while (operations.length()>0) Close(operations.length()-1);
-        army.resize(0); nextTick=0; nextDetect=0;
+        army.resize(0); nextTick=0; nextDetect=0; laneSquads.resize(0);
         const array<Id>@ ids=ai.GetOwnedUnitIds();
         for (uint i=0; i<ids.length(); ++i) { CCircuitUnit@ u=ai.GetTeamUnit(ids[i]); if (u !is null) UnitAdded(u); }
     }

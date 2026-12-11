@@ -56,8 +56,36 @@ namespace Global { namespace DefensiveGroups {
     // pressure scan already counts only the armed mobile ground units around it). Every responder
     // launches on the leader's common clock. InterceptMinGroup is only a floor for a near-lone commander.
     // InterceptGatherSeconds 0 = no timeout (launch only on the ratio rule).
-    float InterceptCountRatio = 0.75f;
+    // Owner 2026-12-11: count 0.75 -> 0.60 ("minimum 60% of local enemy unit count, and minimum 75% of
+    // local enemy metal value").
+    float InterceptCountRatio = 0.60f;
     float InterceptCostRatio = 0.75f;
+    // Owner 2026-12-11 (Hera Planum live, teams 10 and 12: each AI answered three or four defense operations at
+    // once, brush-10, brush-12, comm-27111 and comm-9538, each in its own squad with its own leader and launch
+    // clock, so part of an army held at a rally while another part attacked; team 12's main army never joined
+    // and held while teams 10 and 11 lost theirs): "the lane under threat and 1 nearby lane (sometimes more)
+    // should already count their combined strength ... then coordinate their combined armies to attack at the
+    // same time with their full units". With Coalition on:
+    //   - one battlegroup per AI per front: a defense operation opening within CoalitionRadius of one this AI
+    //     already answers shares that operation's squad (a Commander Intercept drives it over a Brush Guard);
+    //   - while an operation gathers, every CoalitionPullSeconds this AI pulls its standing fighters within
+    //     CoalitionPullRadius of the site (MixFill types count for Brush Guard too) and whole lane battlegroups
+    //     (Intercept Lane Attack, Idle Sweep) standing within CoalitionRadius, each one whole or not at all;
+    //   - each AI reports its committed strength (all members, wherever they are) beside its strength at the
+    //     rally; a leader whose coalition is still short of the ratios after CoalitionWidenSeconds calls one
+    //     more FRONT lane, up to CoalitionMaxLanes;
+    //   - the launch needs the ratios at the rallies; once any member of the coalition launches, every leader
+    //     sharing that squad gives its own go, so all squads commit together with all their units; a Brush
+    //     Guard launches without its repair crew CoalitionCrewWaitSeconds after the go.
+    bool Coalition = true;
+    float CoalitionRadius = 3500.0f;
+    float CoalitionPullRadius = 5000.0f;
+    int CoalitionPullSeconds = 5;
+    int CoalitionWidenSeconds = 30;
+    int CoalitionMaxLanes = 3;
+    int CoalitionCrewWaitSeconds = 5;
+    // Before launch, hold the biggest escort estimate this long when the escort drops out of sight.
+    int CoalitionEnemyHoldSeconds = 30;
     int InterceptMinGroup = 5;
     int InterceptGatherSeconds = 0;
     int InterceptTimeoutMinGroup = 8;
