@@ -671,7 +671,11 @@
             "probe_min_ghosts": 3,
             "probe_radius": 700,
             "probe_clear_radius": 400,
-            "probe_repeat_seconds": 600
+            "probe_repeat_seconds": 600,
+            // owner 2026-12-11 King's Assault: identified structure images out of our radar and LOS
+            // inside a known enemy static jammer's jam radius + probe_jammer_margin also count
+            "probe_jammer_images": true,
+            "probe_jammer_margin": 100
 		},
 
 		// EMP weapons (Paralyzer). A paralyzer deals no health damage, so a shot

@@ -227,6 +227,17 @@ public:
 		float probeClearRadius = 400.f;  // a contact this close is the image's signature
 		int probeRepeatFrames = 600 * FRAMES_PER_SEC;
 		int probeRefreshFrames = 5 * FRAMES_PER_SEC;
+		/*
+		 * Owner 2026-12-11 (King's Assault): a jammed block our radar does not
+		 * reach was never a probe cluster, because only images inside our radar
+		 * coverage count as unsigned. A known (once seen) enemy static jammer is
+		 * the evidence instead: identified structure images out of radar and LOS
+		 * within its jam radius + probeJammerMargin count as jammed ghosts, and
+		 * so does the jammer image itself.
+		 */
+		bool probeJammerImages = true;
+		float probeJammerMargin = 100.f;
+		std::unordered_map<int, float> staticJammerRadius;  // def id -> radardistancejam, static defs only
 	};
 	const SPulseInfo& GetPulseInfo() const { return pulseInfo; }
 	// Jammed-ghost clusters, best first; recomputed at most every probeRefreshFrames.
@@ -1094,6 +1105,8 @@ private:
 
 	SPulseInfo pulseInfo;
 	std::vector<strategic::ProbeCluster> probeClusters;
+	struct SProbeJammer { float x, z, sqRadius; };
+	std::vector<SProbeJammer> probeJammers;  // GetProbeClusters scratch, reused
 	int probeNextFrame = 0;
 	struct SProbeOrder { springai::AIFloat3 site, aim; int expires; };
 	std::vector<SProbeOrder> probeOrders;

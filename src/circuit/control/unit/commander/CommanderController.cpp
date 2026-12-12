@@ -234,6 +234,9 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Group<&GC::junoBehind>("commander_group_juno_behind",0,1000),
         Group<&GC::junoHoldSeconds>("commander_group_juno_hold_seconds",0,1800),
         Group<&GC::junoMax>("commander_group_juno_max",0,20),
+        Group<&GC::junoBankMetal>("commander_group_juno_bank_metal",0,100000),   // owner 2026-12-11 King's Assault
+        Group<&GC::junoBankEnergy>("commander_group_juno_bank_energy",0,1000000),
+        Group<&GC::junoBankScale>("commander_group_juno_bank_scale",0,1),
         Group<&GC::defenceMetal>("commander_group_defence_metal",0,100000),
         Group<&GC::defenceEnergy>("commander_group_defence_energy",0,1000000),
         Group<&GC::budgetSeconds>("commander_group_budget_seconds",0,120),

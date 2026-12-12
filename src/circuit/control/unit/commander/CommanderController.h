@@ -386,6 +386,11 @@ struct CommanderGroupConfig {
     // constructor builds a Juno junoBehind behind the porc nearest them.
     float junoProbe=0,junoMetal=45,junoEnergy=1200,junoSeconds=10,junoPorcRange=1200;
     float junoBehind=250,junoHoldSeconds=180,junoMax=2;
+    // Owner 2026-12-11 (King's Assault): a FRONT with metal and energy banked
+    // (junoBankMetal / junoBankEnergy) may build the probe Juno on junoBankScale
+    // of the income gate; team 15 sat at ~1000-1150 E/s with 3800 M banked for
+    // 90 s while a jammed cluster blocked its lane.
+    float junoBankMetal=1500,junoBankEnergy=6000,junoBankScale=0.75f;
     float rebaseGap=0,rebaseBehind=300,rebaseSeconds=10;
     // D-475 tactical queue: launchers in a reserved block, once the group has
     // tacticalT2 T2 members (0: off), more than tacticalMetal stored metal and
