@@ -266,7 +266,7 @@ namespace DefensiveGroups {
         }
         if (!aiMilitaryMgr.BattleSquadAdd(op.squad,u)) return false;
         op.members.insertLast(u.id);
-        if (op.kind==2) ++op.recruited;
+        if (op.kind==2 && !Light(u.circuitDef.GetName())) ++op.recruited;   // owner 2026-12-11: light units are free
         if (factoryRecruit && op.kind==2 && Global::DefensiveGroups::T2Opening.find(u.circuitDef.GetName())>=0) {
             const string name=u.circuitDef.GetName();
             // Numeric dictionary storage is int64; int out-arguments can read
@@ -438,7 +438,7 @@ namespace DefensiveGroups {
             if (size==0 || squad==op.squad) continue;
             const AIFloat3 at=aiMilitaryMgr.BattleSquadPosition(squad);
             if (at.x<0.0f || at.SqDistance2D(op.site)>radius*radius) continue;
-            if (op.kind==2 && cap>0 && (op.filled || op.recruited+PendingAll(op)+size>cap)) continue;
+            if (op.kind==2 && cap>0 && (op.filled || op.recruited+PendingAll(op,true)+size>cap)) continue;
             array<CCircuitUnit@> units;
             for (uint i=0; i<army.length(); ++i) {
                 CCircuitUnit@ u=ai.GetTeamUnit(army[i]);
@@ -616,10 +616,11 @@ namespace DefensiveGroups {
     // plus factory recruits; pending recruits count against the cap). Filled is permanent for the operation:
     // losses are not replaced, no recruit path builds for it again, and its factories go back to normal
     // production while the group fights on. 0 = no cap. O(tickets).
-    int PendingAll(Operation@ op) {
+    int PendingAll(Operation@ op,bool skipLight=false) {
         int count=0;
         for (uint i=0; i<tickets.length(); ++i)
-            if (tickets[i].key==op.key && tickets[i].task !is null && !tickets[i].task.IsDead()) ++count;
+            if (tickets[i].key==op.key && tickets[i].task !is null && !tickets[i].task.IsDead()
+                && !(skipLight && Light(tickets[i].name))) ++count;
         return count;
     }
     bool BrushFull(Operation@ op) {
@@ -629,7 +630,39 @@ namespace DefensiveGroups {
             op.filled=true;
             Log(op.key+" filled: "+op.recruited+" units admitted (max "+cap+"); its factories return to normal production");
         }
-        return op.filled || op.recruited+PendingAll(op)>=cap;
+        return op.filled || op.recruited+PendingAll(op,true)>=cap;
+    }
+    bool Light(const string &in n) { return Global::DefensiveGroups::LightUnits.find(n)>=0; }
+    // Owner 2026-12-11: this AI's light units in all its battlegroups, living members plus pending recruits,
+    // each counted once (operations can share a squad). O(operations x members + tickets).
+    int LightTotal() {
+        array<int> seen; int count=0;
+        for (uint i=0; i<operations.length(); ++i) {
+            Operation@ op=operations[i];
+            for (uint k=0; k<op.members.length(); ++k) {
+                const int id=op.members[k];
+                if (seen.find(id)>=0) continue;
+                CCircuitUnit@ u=ai.GetTeamUnit(id);
+                if (u is null || u.circuitDef is null || !ai.IsOwnedUnit(u) || aiMilitaryMgr.BattleSquadOf(id)!=op.squad
+                    || !Light(u.circuitDef.GetName())) continue;
+                seen.insertLast(id); ++count;
+            }
+        }
+        for (uint i=0; i<tickets.length(); ++i)
+            if (tickets[i].task !is null && !tickets[i].task.IsDead() && Light(tickets[i].name)) ++count;
+        return count;
+    }
+    int lastLightLog=-100000;
+    bool LightAllowed(const string &in n) {
+        const int cap=Global::DefensiveGroups::LightMaxPerAI;
+        if (cap<=0 || !Light(n)) return true;
+        const int have=LightTotal();
+        if (have<cap) return true;
+        if (ai.frame-lastLightLog>=60*SECOND) {
+            lastLightLog=ai.frame;
+            Log("light units at "+have+" (max "+cap+" per AI): battlegroup factories build other units");
+        }
+        return false;
     }
     bool Reachable(CCircuitDef@ d,const AIFloat3 &in from,const AIFloat3 &in site) {
         if (aiTerrainMgr.CanTraverse(d,from,site)) return true;
@@ -708,7 +741,7 @@ namespace DefensiveGroups {
             const string n=i<own ? names[i] : Global::DefensiveGroups::MixFill[i-own];
             if (n==skip || pool.find(n)>=0) continue;
             CCircuitDef@ d=ai.GetCircuitDef(n);
-            if (d is null || !f.circuitDef.CanBuild(d) || !MixAllows(op,n)) continue;
+            if (d is null || !f.circuitDef.CanBuild(d) || !MixAllows(op,n) || !LightAllowed(n)) continue;
             pool.insertLast(n); have.insertLast(Count(op,n));
         }
         while (pool.length()>0) {
@@ -739,8 +772,9 @@ namespace DefensiveGroups {
         CCircuitDef@ d=ai.GetCircuitDef(n);
         if (d is null || !f.circuitDef.CanBuild(d) || (op.kind!=1 && !Reachable(d,f.GetPos(ai.frame),op.site))) return null;
         if (BrushFull(op)) return null;
-        if (!MixAllows(op,n)) {
+        if (!MixAllows(op,n) || !LightAllowed(n)) {
             // Owner 2026-12-08: over the share, build the least-represented other fighter instead.
+            // Owner 2026-12-11: likewise once this AI has LightMaxPerAI light units in its battlegroups.
             // RecruitDiverse only calls back with types under the share, so this does not recurse twice.
             const array<string> none;
             return RecruitDiverse(op,f,none,n);

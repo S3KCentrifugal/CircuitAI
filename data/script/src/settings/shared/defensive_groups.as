@@ -46,7 +46,9 @@ namespace Global { namespace DefensiveGroups {
         "legaskirmtank",
         // Owner 2026-12-11: "add hounds recluse Sheldon's and Arquebus to both battlegroups" (T2 ranged bots;
         // checked against language/en/units.json: Hound armfido, Recluse armsptk, Sheldon cormort, Arquebus legsrail).
-        "armfido", "armsptk", "cormort", "legsrail" };
+        "armfido", "armsptk", "cormort", "legsrail",
+        // Owner 2026-12-11: Goblin (leggob, units.json) added so both battlegroups can use it.
+        "leggob" };
     // Owner 2026-12-11: "have the sending FRONTS build fewer grunt/pawm/goblin/blitz/incisor when the enemy is
     // composed of over 33% of centurion + pounder. They are antispam weapons and trade too well against those
     // units. Cap the listed 5 at 25% of battle group composition until centurion and pounder percent diminishes."
@@ -72,6 +74,16 @@ namespace Global { namespace DefensiveGroups {
     // units in one game and only 2 were Sheldons.
     array<string> RangedT2Bots = {"armfido", "armsptk", "cormort", "legsrail"};
     float RangedT2Share = 0.3f;
+    // Owner 2026-12-11: "Don't count the grunts, pawns, incisors, blitzes, alaris, Phobos, Helios, and goblins ...
+    // against the unit caps for both groups. They are good for vision and damage absorb. But the main killing
+    // power will be from the t2 units ... Commander intercept and brush guard should stop building them when
+    // each AI has at most 40 of them per AI." LightUnits never count toward BrushMaxMembers; factories stop
+    // building them for either battlegroup once this AI has LightMaxPerAI of them in its battlegroups (living
+    // members plus pending recruits) and build the group's other units instead. 0 = no limit.
+    // Names checked against language/en/units.json 2026-12-11: Grunt corak, Pawn armpw, Incisor corgator,
+    // Blitz armflash, Alaris leghades, Phobos legcen, Helios leghelios, Goblin leggob.
+    array<string> LightUnits = {"corak", "armpw", "corgator", "armflash", "leghades", "legcen", "leghelios", "leggob"};
+    int LightMaxPerAI = 40;
     int MinGroup = 5;                 // same muster as air emergency
     float GroupCostRatio = 0.5f;
     float BrushCostRatio = 1.1f;       // unused since 2026-12-06: Brush Guard launches on the Intercept ratios below
