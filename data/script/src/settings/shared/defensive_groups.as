@@ -64,6 +64,14 @@ namespace Global { namespace DefensiveGroups {
     float AntiSpamEnemyRadius = 2500.0f;
     int AntiSpamSampleSeconds = 5;
     int AntiSpamMinEnemies = 6;       // fewer mobile ground enemies in reach: the last reading stays
+    // Owner 2026-12-11: "I'd like more unit variety in the groups such that units like arquebus, hounds, and
+    // Sheldon's, and recluses regularly get built for both battlegroups by fronts that have made it to t2."
+    // A T2 bot lab answering either battlegroup builds the least-represented RangedT2Bots unit it can (ties keep
+    // this order) while those units are under RangedT2Share of the group (living plus pending, the new one
+    // counted); then it goes back to the mixed list. Hera 12-11: before this, T2 bot labs made 24 battlegroup
+    // units in one game and only 2 were Sheldons.
+    array<string> RangedT2Bots = {"armfido", "armsptk", "cormort", "legsrail"};
+    float RangedT2Share = 0.3f;
     int MinGroup = 5;                 // same muster as air emergency
     float GroupCostRatio = 0.5f;
     float BrushCostRatio = 1.1f;       // unused since 2026-12-06: Brush Guard launches on the Intercept ratios below

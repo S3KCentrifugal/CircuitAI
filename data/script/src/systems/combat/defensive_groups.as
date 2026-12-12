@@ -718,6 +718,21 @@ namespace DefensiveGroups {
         }
         return null;
     }
+    // Owner 2026-12-11 (RangedT2Bots): a T2 bot lab keeps the group's ranged T2 bots at RangedT2Share.
+    // O(R x (members + tickets)) per T2 bot lab ask.
+    IUnitTask@ RangedVariety(Operation@ op,CCircuitUnit@ f) {
+        if (!UnitHelpers::IsT2BotLab(f.circuitDef.GetName())) return null;
+        const array<string>@ kinds=@Global::DefensiveGroups::RangedT2Bots;
+        if (float(CountKinds(op,kinds)+1)>Global::DefensiveGroups::RangedT2Share*float(MixTotal(op)+1)+0.001f) return null;
+        string best=""; int fewest=0x7fffffff;
+        for (uint k=0; k<kinds.length(); ++k) {
+            CCircuitDef@ d=ai.GetCircuitDef(kinds[k]);
+            if (d is null || !f.circuitDef.CanBuild(d) || !MixAllows(op,kinds[k])) continue;
+            const int have=Count(op,kinds[k]);
+            if (have<fewest) { fewest=have; best=kinds[k]; }
+        }
+        return best=="" ? null : Recruit(op,f,best);
+    }
     IUnitTask@ Recruit(Operation@ op,CCircuitUnit@ f,const string &in n) {
         CCircuitDef@ d=ai.GetCircuitDef(n);
         if (d is null || !f.circuitDef.CanBuild(d) || (op.kind!=1 && !Reachable(d,f.GetPos(ai.frame),op.site))) return null;
@@ -862,6 +877,7 @@ namespace DefensiveGroups {
                     continue;
                 }
                 if (!gantry) {
+                    IUnitTask@ ranged=RangedVariety(op,f); if (ranged !is null) return ranged;   // owner 2026-12-11
                     // Owner 2026-12-08: ground labs mix the response list with MixFill, least-represented first.
                     IUnitTask@ task=RecruitDiverse(op,f,names);
                     if (task !is null) return task;
@@ -876,6 +892,7 @@ namespace DefensiveGroups {
             } else if (!Global::DefensiveGroups::BrushVehicleOnly && (UnitHelpers::IsT1BotLab(n) || UnitHelpers::IsT2BotLab(n))) {
                 // Owner 2026-12-06: a bot FRONT answering a push without a commander
                 // builds the same fast-defense rotation as a Commander Intercept.
+                IUnitTask@ ranged=RangedVariety(op,f); if (ranged !is null) return ranged;   // owner 2026-12-11
                 // Owner 2026-12-08: mixed with MixFill (Thug, Karkinos, ...), least-represented first.
                 IUnitTask@ task=RecruitDiverse(op,f,Global::RoleSettings::Front::AirEmergencyDefenseUnits);
                 if (task !is null) return task;
