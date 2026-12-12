@@ -1,4 +1,6 @@
 #include "module/EconomyManager.h"
+#include <algorithm>
+#include <iterator>
 #include "resource/MexNavigation.h"
 #include "resource/MetalManager.h"
 #include "terrain/TerrainManager.h"
@@ -265,7 +267,7 @@ float CEconomyManager::PorcKeepRadius(const CCircuitUnit* unit, const SMexPorc& 
     return IsRezPorcGuarded(unit) ? porc.range * rezPorcKeepout.fraction : porc.reach;
 }
 
-bool CEconomyManager::IsPorcPathBlocked(const CCircuitUnit* unit, const AIFloat3& from, const AIFloat3& to) {
+bool CEconomyManager::IsPorcPathBlocked(const CCircuitUnit* unit, const AIFloat3& from, const AIFloat3& to, float extra) {
     // Rez bots (owner 2026-11-15); listed construction vehicles and T2 cons too
     // (owner 2026-11-18, Stronghold: T2 cons walked into Beamer/Annihilator
     // reach and their wrecks fed the enemy's reclaim and resurrection).
@@ -274,7 +276,7 @@ bool CEconomyManager::IsPorcPathBlocked(const CCircuitUnit* unit, const AIFloat3
     const float dx = to.x - from.x, dz = to.z - from.z;
     const float lenSq = dx * dx + dz * dz;
     for (const SMexPorc& porc : KeepList(unit)) {
-        const float keep = PorcKeepRadius(unit, porc);
+        const float keep = PorcKeepRadius(unit, porc) + extra;
         const float keepSq = keep * keep;
         if (porc.pos.SqDistance2D(from) < keepSq) continue;  // already inside: walking out is allowed
         // Nearest point of the leg to the porc
@@ -282,6 +284,50 @@ bool CEconomyManager::IsPorcPathBlocked(const CCircuitUnit* unit, const AIFloat3
         t = std::max(0.f, std::min(1.f, t));
         const float px = from.x + dx * t - porc.pos.x, pz = from.z + dz * t - porc.pos.z;
         if (px * px + pz * pz < keepSq) return true;
+    }
+    return false;
+}
+
+// Owner 2026-12-12 (King's Assault min 12, AI 14 + 15): rez bots flip-flopped between a job
+// just outside a moving enemy's sight disc and the patrol fallback when the disc drifted over it
+// (assign, refuse on the next update, assign again; up to 3 fallbacks in 0.3 s in the replay).
+// A new job for a rez bot needs pick_margin clearance along its leg and at its spot, and none
+// within refuse_radius of a spot it was pulled off in the last refuse_seconds. The keep check
+// on a job already held stays at the edge (no margin), so the margin is the hysteresis band.
+// Cost: O(keep list) like EnemyPorcClearance, plus O(refused spots of this unit) (a handful).
+bool CEconomyManager::IsPorcPickBlocked(const CCircuitUnit* unit, const AIFloat3& from, const AIFloat3& at) {
+    if (!IsPorcGuarded(unit)) return false;
+    const float margin = IsRezPorcGuarded(unit) ? rezPorcKeepout.pickMargin : 0.f;
+    if (EnemyPorcClearance(unit, at) < margin) return true;
+    if (IsPorcPathBlocked(unit, from, at, margin)) return true;
+    return IsPorcRefused(unit, at);
+}
+
+void CEconomyManager::NotePorcRefused(const CCircuitUnit* unit, const AIFloat3& spot) {
+    if ((unit == nullptr) || !IsRezPorcGuarded(unit) || (rezPorcKeepout.refuseFrames <= 0)) return;
+    if (!std::isfinite(spot.x) || !std::isfinite(spot.z) || (spot.x < 0.f)) return;
+    const int frame = circuit->GetLastFrame();
+    std::vector<SPorcRefused>& v = porcRefused[unit->GetId()];
+    v.erase(std::remove_if(v.begin(), v.end(), [frame](const SPorcRefused& r) { return r.until <= frame; }), v.end());
+    if (v.size() >= 8) v.erase(v.begin());  // bounded: the oldest goes
+    v.push_back({spot, frame + rezPorcKeepout.refuseFrames});
+    if (porcRefused.size() > 256) {  // dead units: sweep the expired
+        for (auto it = porcRefused.begin(); it != porcRefused.end();) {
+            auto& w = it->second;
+            w.erase(std::remove_if(w.begin(), w.end(), [frame](const SPorcRefused& r) { return r.until <= frame; }), w.end());
+            it = w.empty() ? porcRefused.erase(it) : std::next(it);
+        }
+    }
+}
+
+bool CEconomyManager::IsPorcRefused(const CCircuitUnit* unit, const AIFloat3& spot) {
+    if ((unit == nullptr) || porcRefused.empty()) return false;
+    auto it = porcRefused.find(unit->GetId());
+    if (it == porcRefused.end()) return false;
+    const int frame = circuit->GetLastFrame();
+    const float rSq = rezPorcKeepout.refuseRadius * rezPorcKeepout.refuseRadius;
+    for (const SPorcRefused& r : it->second) {
+        if ((r.until > frame) && (r.pos.SqDistance2D(spot) < rSq)) return true;
     }
     return false;
 }
