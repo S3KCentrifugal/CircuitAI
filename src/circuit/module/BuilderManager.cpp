@@ -163,6 +163,11 @@ void CBuilderManager::InitHandlers()
 		//        Unfortunately can't use EVENT_COMMAND_FINISHED because there is no unique commandId like unitId
 		if (this->circuit->GetLastFrame() > unit->GetTaskFrame()/* + FRAMES_PER_SEC*/) {
 			IUnitTask* task = unit->GetTask();  // 2026-10-22: no handler or expired task -> skip
+			// A fallback patrol or a wait is not a finished job: no fast re-task after it
+			// (a bot with nothing to do would otherwise be re-offered nothing every idle).
+			const bool realJob = (task != nullptr) && !task->IsDead() && (task->GetType() == IUnitTask::Type::BUILDER)
+				&& (static_cast<IBuilderTask*>(task)->GetBuildType() != IBuilderTask::BuildType::PATROL)
+				&& (static_cast<IBuilderTask*>(task)->GetBuildType() != IBuilderTask::BuildType::WAIT);
 			if (task != nullptr) task->OnUnitIdle(unit);
 			// Owner 2026-12-12 (King's Assault min 12, AI 14 + 15 rez bots idle for seconds):
 			// a finished repair / reclaim / move ends the task and the bot joins the idle
@@ -171,7 +176,7 @@ void CBuilderManager::InitHandlers()
 			// 46% of rez idle after a repair, 24% after a reclaim, 21% after a move).
 			// A rez bot asks for its next job at once. Cost: one MakeTask per finished job.
 			const auto id = unit->GetId();
-			if (rezFastRetask && !unit->IsDead() && unit->GetCircuitDef()->IsAbleToResurrect()
+			if (rezFastRetask && realJob && !unit->IsDead() && unit->GetCircuitDef()->IsAbleToResurrect()
 				&& (unit->GetLiveTask() == GetIdleTask()))
 			{
 				AssignTask(unit);
