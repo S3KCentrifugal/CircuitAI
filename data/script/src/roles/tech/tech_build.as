@@ -866,7 +866,7 @@ namespace TechBuild {
             }
             const bool dueNow = (t2 !is null) && !EcoOnline() && !protectedLab && !TechBaseResponse::Emergency()
                 && ((AfusUnderWay() && !funded) || rushRelease)
-                && TechReclaim::Fits(t2, fitsWhy);
+                && TechReclaim::FitsToStart(t2, fitsWhy);
             const bool due = dueNow && (rushRelease || Lifecycle::IsRetiring(t2) || !LabOwesConstructors(t2));
             if (due && !Lifecycle::IsRetiring(t2)) {
                 if (!rushRelease) fusionRetirementFunded.set("" + t2.id, funded);

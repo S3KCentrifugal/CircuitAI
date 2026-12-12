@@ -617,6 +617,7 @@ namespace Tech {
             // D-290 (owner): one reclaim gate, TechReclaim::Allowed. A reclaim of our own structure is
             // ordered (and kept running) only while current + inflow + refund <= (storage - the target's
             // own storage) x ReclaimBankHeadroom; energy storage is never reclaimed (script and native).
+            float ReclaimStartHeadroom = 0.85f;             // owner 2026-12-12: a new reclaim starts only under this share (hysteresis below the pause)
             float ReclaimBankHeadroom = 0.95f;              // D-290: share of the post-reclaim metal storage the refund must fit under
             float ReclaimProjectionSeconds = 0.0f;          // D-290: seconds of net metal inflow (income - pull) added to the bank before the refund lands; 0 = the bank now (the 1 s pause check covers inflow while reclaiming)
             bool ReclaimProtectEnergyStorage = true;        // D-290 (owner): TECH marks every energy storage def reclaim-protected natively (the watchdog repairs, never reclaims, such a frame)
