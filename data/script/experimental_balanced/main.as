@@ -480,6 +480,14 @@ namespace Main {
         Global::RoleSettings::Sea::RecoveryMetalLowFraction = 0.25f;
         Global::RoleSettings::Sea::RecoveryMetalResumeFraction = 0.25f;
         Global::RoleSettings::Sea::TidalEnergyIncomeMinimum = 2400.0f;
+        // Ally clear message protocol (owner, 2026-10-17; src/systems/team/ally_clear.as), used here by T3 unstick
+        Global::Team::AllyClearEnabled = true;
+        // T3 unstick (owner, 2026-10-20): a T3 that stops moving while ordered out is freed by reclaiming the T1 porc,
+        // T1 eco, T1 construction turrets, T2 flak and T2 pop-up artillery around it (src/settings/shared/t3_unstick.as, off there)
+        Global::T3Unstick::Enabled = true;
+        // Gantry front clear (owner, 2026-11-27): TECH clears the reserved ground in front of an activated gantry of our own and
+        // allied SMRTBARbs' structures before its T3s need T3 unstick (src/roles/tech/tech_gantry_front.as, off there)
+        Global::GantryFrontClear::Enabled = true;
         Global::RoleSettings::Tech::EarlyGantryEnabled = true;
         // Gantry turrets (owner, 2026-10-26; tested 2026-10-27 in 69 headless 8v8 games): every builder and
         // turret builds the gantry block's turret frames first, the block opens at 80% of the gantry's income gate, and
