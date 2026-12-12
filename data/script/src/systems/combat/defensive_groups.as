@@ -670,7 +670,8 @@ namespace DefensiveGroups {
             ++all;
             if (Global::DefensiveGroups::AntiSpamUnits.find(d.GetName())>=0) ++anti;
         }
-        if (all==0) return op.antiSpam;   // nothing in sight: keep the last reading
+        // Too few in sight to judge (ghost Hera 12-11: 1 Centurion of 2 units switched the cap on): keep the last reading.
+        if (all<Global::DefensiveGroups::AntiSpamMinEnemies) return op.antiSpam;
         const bool heavy=float(anti)>Global::DefensiveGroups::AntiSpamEnemyShare*float(all);
         if (heavy!=op.antiSpam || first || ai.frame-op.antiSpamLog>=60*SECOND) {
             op.antiSpamLog=ai.frame;

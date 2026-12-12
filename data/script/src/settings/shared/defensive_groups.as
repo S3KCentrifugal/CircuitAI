@@ -63,6 +63,7 @@ namespace Global { namespace DefensiveGroups {
     float AntiSpamPreyMaxShare = 0.25f;
     float AntiSpamEnemyRadius = 2500.0f;
     int AntiSpamSampleSeconds = 5;
+    int AntiSpamMinEnemies = 6;       // fewer mobile ground enemies in reach: the last reading stays
     int MinGroup = 5;                 // same muster as air emergency
     float GroupCostRatio = 0.5f;
     float BrushCostRatio = 1.1f;       // unused since 2026-12-06: Brush Guard launches on the Intercept ratios below
