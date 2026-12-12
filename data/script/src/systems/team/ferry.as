@@ -476,6 +476,9 @@ namespace Ferry {
         if (!IsFerryTransport(unit.circuitDef)) return;
 
         if (Global::AISettings::Role == AiRole::AIR) {
+            // Owner 2026-12-12: the heavy transport AIR ordered for its own trapped commander
+            // (only that one: the heavy transports built for allies stay the ferry's)
+            if (TrappedCommander::OwnAdded(unit)) return;
             if (requestPending && buildingId < 0 && unit.circuitDef.GetName() == TransportForSide(Global::AISettings::Side)) {
                 buildingId = unit.id;
                 orderedFrame = -1;   // the order produced its unit

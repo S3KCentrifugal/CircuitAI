@@ -42,10 +42,25 @@ is retried with the next drop point, TrappedCommanderDropRetries times. Then the
 rescue gives up for TrappedCommanderCooldownSeconds. The heavy transport stays
 with this FRONT (held at its start) for the next rescue.
 
+AIR (owner 2026-12-12, Eight Horses: AI 8 = AIR team 8, its commander stuck
+among its own turrets): AIR runs the same watch on its own commander
+(TrappedCommanderAirSelf). It asks nobody: once trapped, its own T1 air plant
+builds one heavy transport (FactoryTask, before every other factory order but
+after an air emergency, RescueWaitsForAirEmergency), OwnAdded claims it ahead
+of the ferry's obligations to other teams, and the run is the FRONT's. The drop
+is walked on to our start (the air plants) rather than a front goal. The
+transport stays as AIR's standby carrier, parked at our start.
+
+A drop is never another pocket: at most TrappedCommanderDropWalledMax of its
+8 sides walled (16 BuildableFraction calls per candidate that passed the
+cheaper tests, at most 24 candidates, once per drop search).
+
 Cost: one native O(1) query per second while idle; a drop search of at most
 8 x rings BuildableFraction/CanTraverse calls per drop; one CFerryTask poll per
 second while a run is active. Messages: one request per trap (re-sent after
-TrappedCommanderRequestSeconds with no transport). No per-frame work.
+TrappedCommanderRequestSeconds with no transport); AIR sends none. AIR's
+factory hook is O(1) per factory poll (a stage test) until it is trapped. No
+per-frame work.
 
 ******************************************************************************/
 namespace Team {
@@ -73,11 +88,18 @@ namespace TrappedCommander {
     int requestedProvider = -1;
     int requestFrame = -1;
     bool noProviderLogged = false;
+    // AIR (owner 2026-12-12): its own heavy transport. Kept across _Clear: a
+    // transport ordered for a commander that then walked out is still claimed,
+    // as the standby carrier for the next rescue.
+    int ownOrderFrame = -1;      // our recruit order, until its unit exists
+    int ownBuiltId = -1;         // that unit, until it is finished and a carrier
+    bool ownWaitLogged = false;
 
+    bool _Air() { return Global::AISettings::Role == AiRole::AIR; }
     bool Enabled()
     {
-        return Global::Ferry::Enabled && Global::Ferry::TrappedCommanderEnabled
-            && Global::AISettings::Role == AiRole::FRONT;
+        if (!Global::Ferry::Enabled || !Global::Ferry::TrappedCommanderEnabled) return false;
+        return Global::AISettings::Role == AiRole::FRONT || (_Air() && Global::Ferry::TrappedCommanderAirSelf);
     }
     bool IsCargo(int id) { return stage == Lifting && id == cmdId; }
 
@@ -95,6 +117,7 @@ namespace TrappedCommander {
     void CarrierRemoved(CCircuitUnit@ unit)
     {
         if (unit is null) return;
+        if (unit.id == ownBuiltId) ownBuiltId = -1;   // AIR: lost before or after it finished
         const int i = carriers.find(unit.id);
         if (i >= 0) carriers.removeAt(i);
         const int j = parked.find(unit.id);
@@ -171,11 +194,94 @@ namespace TrappedCommander {
     }
 
     /**************************************************************************
+     AIR (owner 2026-12-12): our own heavy transport for our own commander
+     **************************************************************************/
+    string _OwnCarrierName()
+    {
+        string name;
+        if (!Global::Ferry::HeavyTransportBySide.get(Global::AISettings::Side, name)) return "";
+        return name;
+    }
+    // Factory::AiMakeTask, AIR, ahead of the ferry's obligations. O(1) unless an
+    // order timed out (then one scan of our units for its unfinished frame).
+    IUnitTask@ FactoryTask(CCircuitUnit@ factory)
+    {
+        if (!Enabled() || !_Air() || stage != NeedCarrier || factory is null || factory.circuitDef is null) return null;
+        if (carriers.length() > 0 || ownBuiltId >= 0) return null;
+        const string name = _OwnCarrierName();
+        CCircuitDef@ d = (name.length() == 0) ? null : ai.GetCircuitDef(name);
+        if (d is null || !factory.circuitDef.CanBuild(d) || Lifecycle::IsRetiring(factory)) return null;
+        if (ownOrderFrame >= 0) {
+            if (ai.frame - ownOrderFrame < int(Global::Ferry::OrderTimeoutSeconds) * SECOND) return null;
+            // A slow frame is still our order (the ferry's latch, ferry.as FactoryMakeTask)
+            array<Id>@ own = ai.GetOwnedUnitIds();
+            for (uint i = 0; i < own.length(); ++i) {
+                CCircuitUnit@ frame = ai.GetTeamUnit(own[i]);
+                if (frame !is null && frame.circuitDef is d && frame.GetBuildProgress() < 1.0f) {
+                    ownBuiltId = frame.id; ownOrderFrame = -1;
+                    return null;
+                }
+            }
+            GenericHelpers::LogUtil("[TrappedCommander] AIR: own " + name + " order produced nothing in "
+                + int(Global::Ferry::OrderTimeoutSeconds) + " s; re-ordering", 1);
+            ownOrderFrame = -1;
+        }
+        if (Global::Ferry::RescueWaitsForAirEmergency && ::AirEmergencyDefense::announced) {
+            if (!ownWaitLogged) {
+                ownWaitLogged = true;
+                GenericHelpers::LogUtil("[TrappedCommander] AIR: own heavy transport for commander " + cmdId
+                    + " waits for the air emergency to end", 1);
+            }
+            return null;
+        }
+        ownWaitLogged = false;
+        // One slot beyond what we own and what is already queued (the ferry may owe an ally one too)
+        array<string> one = { name };
+        UnitHelpers::BatchApplyUnitCaps(one, UnitDefHelpers::GetUnitDefCount(name) + 1 + aiFactoryMgr.GetPendingRecruitCount(d));
+        IUnitTask@ order = aiFactoryMgr.Enqueue(TaskS::Recruit(Task::RecruitType::BUILDPOWER, Task::Priority::NOW,
+            d, factory.GetPos(ai.frame), 64.0f));
+        if (order !is null) {
+            ownOrderFrame = ai.frame;
+            GenericHelpers::LogUtil("[TrappedCommander] AIR: ordered own " + name + " for commander " + cmdId
+                + " trapped at (" + int(trapPos.x) + ", " + int(trapPos.z) + ")", 1);
+        }
+        return order;
+    }
+    // Ferry::OnUnitAdded, AIR, before the ferry's obligations claim it: the
+    // first heavy transport after our order is ours. True when claimed.
+    bool OwnAdded(CCircuitUnit@ unit)
+    {
+        if (!Enabled() || !_Air() || unit is null || ownOrderFrame < 0 || ownBuiltId >= 0
+            || !Ferry::IsHeavyTransport(unit)) return false;
+        ownBuiltId = unit.id; ownOrderFrame = -1;
+        GenericHelpers::LogUtil("[TrappedCommander] AIR: own heavy transport " + unit.id + " built"
+            + (stage == NeedCarrier ? " for commander " + cmdId : ""), 1);
+        _OwnFinished();
+        return true;
+    }
+    // Ferry::Update: once our own transport is finished it is a carrier. O(1).
+    void _OwnFinished()
+    {
+        if (ownBuiltId < 0) return;
+        CCircuitUnit@ u = ai.GetTeamUnit(ownBuiltId);
+        if (u is null) { ownBuiltId = -1; return; }
+        if (u.GetBuildProgress() < 1.0f) return;
+        CarrierAdded(u);
+        ownBuiltId = -1;
+        // Close the slot unless the ferry still owes an ally a heavy transport
+        if (!(Ferry::requestPending && Ferry::requestHeavy)) {
+            array<string> one = { u.circuitDef.GetName() };
+            UnitHelpers::BatchApplyUnitCaps(one, 0);
+        }
+    }
+
+    /**************************************************************************
      Drop choice: the most open ring point the commander can walk on from,
      nearest its goal, never one already tried
      **************************************************************************/
     AIFloat3 _Goal(CCircuitUnit@ cmd)
     {
+        if (_Air()) return Global::Map::StartPos;   // AIR's commander works at its air plants
         // DescribeCommanderFront: frame,mode,screens,screenProgress,bound,goalProgress,home,x,z,...
         array<string>@ f = aiBuilderMgr.DescribeCommanderFront(cmd.id).split(",");
         if (f.length() >= 9) {
@@ -184,6 +290,7 @@ namespace TrappedCommander {
         }
         return Global::Map::StartPos;
     }
+    array<int> dropRejects(6);   // last drop search: edge, built-up, unsafe, near/tried, no walk, pocket
     bool _Tried(const AIFloat3 &in p)
     {
         for (uint i = 0; i < triedDrops.length(); ++i)
@@ -198,6 +305,7 @@ namespace TrappedCommander {
         const AIFloat3 from = cmd.GetPos(ai.frame);
         const AIFloat3 goal = _Goal(cmd);
         const float minDrop = Global::Ferry::TrappedCommanderMinDrop;
+        for (uint i = 0; i < dropRejects.length(); ++i) dropRejects[i] = 0;
         for (uint r = 0; r < Global::Ferry::TrappedCommanderDropRings.length(); ++r) {
             const float radius = Global::Ferry::TrappedCommanderDropRings[r];
             float bestDist = 1e30f;
@@ -205,15 +313,18 @@ namespace TrappedCommander {
             for (int k = 0; k < 8; ++k) {
                 const float a = float(k) * 0.785398f;   // pi / 4
                 const AIFloat3 p(from.x + cos(a) * radius, 0.0f, from.z + sin(a) * radius);
-                if (p.x < 64.0f || p.z < 64.0f || p.x > w - 64.0f || p.z > h - 64.0f) continue;
+                if (p.x < 64.0f || p.z < 64.0f || p.x > w - 64.0f || p.z > h - 64.0f) { ++dropRejects[0]; continue; }
                 const float open = (probe is null) ? 1.0f : aiTerrainMgr.BuildableFraction(probe, p, 48.0f, 48.0f, 0);
-                if (open < Global::Ferry::TrappedCommanderDropOpen) continue;
+                if (open < Global::Ferry::TrappedCommanderDropOpen) { ++dropRejects[1]; continue; }
                 const AIFloat3 safe = aiTerrainMgr.FindSafeDropSpot(cmd, p, 64.0f,
                     Global::Ferry::DropSurfaceThreat, Global::Ferry::DropAirThreat);
-                if (safe.x < 0.0f || MapHelpers::SqDist(safe, from) < minDrop * minDrop || _Tried(safe)) continue;
+                if (safe.x < 0.0f) { ++dropRejects[2]; continue; }
+                if (MapHelpers::SqDist(safe, from) < minDrop * minDrop || _Tried(safe)) { ++dropRejects[3]; continue; }
                 // It must be able to walk on from there (terrain areas; structures were the openness test)
                 if (walker !is null && !aiTerrainMgr.CanTraverse(walker, safe, goal)
-                    && !aiTerrainMgr.CanTraverse(walker, safe, Global::Map::StartPos)) continue;
+                    && !aiTerrainMgr.CanTraverse(walker, safe, Global::Map::StartPos)) { ++dropRejects[4]; continue; }
+                // ... and not into another pocket of structures (owner 2026-12-12: an AIR base's turret field)
+                if (_Walled(safe) > Global::Ferry::TrappedCommanderDropWalledMax) { ++dropRejects[5]; continue; }
                 const float d = MapHelpers::SqDist(safe, goal);
                 if (d < bestDist) { bestDist = d; best = safe; }
             }
@@ -250,7 +361,9 @@ namespace TrappedCommander {
             GenericHelpers::LogUtil("[TrappedCommander] commander " + cmdId + " at (" + int(trapPos.x) + ", " + int(trapPos.z)
                 + "): no open, safe, walkable drop within "
                 + int(Global::Ferry::TrappedCommanderDropRings[Global::Ferry::TrappedCommanderDropRings.length() - 1])
-                + " (" + triedDrops.length() + " tried); retry in 10 s", 1);
+                + " (" + triedDrops.length() + " tried; rejected: edge " + dropRejects[0] + ", built-up " + dropRejects[1]
+                + ", unsafe " + dropRejects[2] + ", near/tried " + dropRejects[3] + ", no walk " + dropRejects[4]
+                + ", pocket " + dropRejects[5] + "); retry in 10 s", 1);
             return;
         }
         CFerryTask@ task = Ferry::TaskOf(ai.GetTeamUnit(carrier));
@@ -362,6 +475,7 @@ namespace TrappedCommander {
     void Update()
     {
         if (!Enabled()) return;
+        _OwnFinished();   // AIR: O(1), nothing to do without an own transport in the making
         if (stage == Lifting) { _Poll(); return; }
         if (stage == Idle) _Park();
         if (stage == Idle) {
@@ -416,7 +530,8 @@ namespace TrappedCommander {
             _Start(cmd, carrier);
             return;
         }
-        if (carriers.length() == 0) _Request(cmd);
+        // AIR builds its own (FactoryTask); FRONT asks the nearest AIR
+        if (carriers.length() == 0 && !_Air()) _Request(cmd);
     }
 
 }  // namespace TrappedCommander

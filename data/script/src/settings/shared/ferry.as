@@ -90,5 +90,11 @@ namespace Ferry {
         int TrappedCommanderWalledMin = 5;                // sides of 8 walled (56/96 elmos) to call it trapped
         int TrappedCommanderSameSpotSeconds = 300;       // stuck again where it was lifted from: no lift this long
         bool RescueWaitsForAirEmergency = true;          // AIR: no rescue transport order during an air emergency
+        // Owner 2026-12-12 (Eight Horses, AI 8 = AIR team 8): AIR rescues its own trapped
+        // commander - it builds its own heavy transport instead of asking an ally.
+        bool TrappedCommanderAirSelf = true;
+        // A drop must not be another pocket: at most this many of its 8 sides walled (56/96 elmos);
+        // one below TrappedCommanderWalledMin, so a drop is never a spot we would call a trap.
+        int TrappedCommanderDropWalledMax = 4;
     }
 }
