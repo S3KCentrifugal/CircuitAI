@@ -462,6 +462,8 @@ private:
     void RefreshSweepFeatures();
     bool commanderReclaimWalls = true;
     bool rezMapMetal = true;
+    bool rezFastRetask = true;  // owner 2026-12-12: a rez bot asks for its next job when one ends (economy.rez_fast_retask)
+    int rezFastRetasks = 0;
     float rezMapMetalMin = 1.f;
     float rezPorcRange = 1000.f;
     float rezPorcMargin = 64.f;

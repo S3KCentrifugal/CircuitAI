@@ -164,6 +164,26 @@ void CBuilderManager::InitHandlers()
 		if (this->circuit->GetLastFrame() > unit->GetTaskFrame()/* + FRAMES_PER_SEC*/) {
 			IUnitTask* task = unit->GetTask();  // 2026-10-22: no handler or expired task -> skip
 			if (task != nullptr) task->OnUnitIdle(unit);
+			// Owner 2026-12-12 (King's Assault min 12, AI 14 + 15 rez bots idle for seconds):
+			// a finished repair / reclaim / move ends the task and the bot joins the idle
+			// task, which re-tasks one builder every 8 frames (slice = idle count / 30, at
+			// least 1), so with ~20 idle builders a rez bot stood 2-5 s per job (headless:
+			// 46% of rez idle after a repair, 24% after a reclaim, 21% after a move).
+			// A rez bot asks for its next job at once. Cost: one MakeTask per finished job.
+			const auto id = unit->GetId();
+			if (rezFastRetask && !unit->IsDead() && unit->GetCircuitDef()->IsAbleToResurrect()
+				&& (unit->GetLiveTask() == GetIdleTask()))
+			{
+				AssignTask(unit);
+				CCircuitUnit* again = this->circuit->GetTeamUnit(id);
+				if ((again == unit) && !unit->IsDead()) {
+					IUnitTask* now = unit->GetLiveTask();
+					if ((now != nullptr) && (now != GetIdleTask()) && !now->IsDead()) {
+						++rezFastRetasks;
+						now->Start(unit);
+					}
+				}
+			}
 		}
 	};
 	auto workerDamagedHandler = [this](CCircuitUnit* unit, CEnemyInfo* attacker) {
@@ -316,6 +336,7 @@ void CBuilderManager::InitHandlers()
 	rezWallRadius = root["economy"].get("rez_wall_radius", 1500.f).asFloat();
 	commanderReclaimWalls = root["economy"].get("commander_reclaim_walls", true).asBool();
 	rezMapMetal = root["economy"].get("rez_map_metal", true).asBool();
+	rezFastRetask = root["economy"].get("rez_fast_retask", true).asBool();
 	rezMapMetalMin = std::max(1.f, root["economy"].get("rez_map_metal_min", 1.f).asFloat());
 	{
 		const Json::Value& walls = root["economy"]["rez_reclaim_walls"];
