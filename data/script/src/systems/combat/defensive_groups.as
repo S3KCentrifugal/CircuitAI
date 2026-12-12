@@ -79,12 +79,14 @@ namespace DefensiveGroups {
         }
         return false;
     }
-    bool T2Stands() {
+    // A finished T2 vehicle plant (bots=false) or T2 bot lab (bots=true) of ours stands. O(factories).
+    bool T2Stands(bool bots=false) {
         array<string>@ keys=Factory::allFactories.getKeys();
         for (uint i=0; i<keys.length(); ++i) {
             CCircuitUnit@ f=null;
             if (Factory::allFactories.get(keys[i],@f) && f !is null && f.GetBuildProgress()>=1.0f
-                && UnitHelpers::IsT2VehicleLab(f.circuitDef.GetName()) && !Lifecycle::IsRetiring(f)) return true;
+                && (bots ? UnitHelpers::IsT2BotLab(f.circuitDef.GetName()) : UnitHelpers::IsT2VehicleLab(f.circuitDef.GetName()))
+                && !Lifecycle::IsRetiring(f)) return true;
         }
         return false;
     }
@@ -877,6 +879,10 @@ namespace DefensiveGroups {
                     continue;
                 }
                 if (!gantry) {
+                    // Owner 2026-12-11: "The bot labs for both commander intercept and brush guard should switch to
+                    // that production just like vehicle labs do": once a T2 bot lab stands, the T1 bot labs stop
+                    // battlegroup combat production and the T2 bot lab (RangedVariety first) feeds the group.
+                    if (UnitHelpers::IsT1BotLab(n) && T2Stands(true)) return aiFactoryMgr.Enqueue(TaskS::Wait(true,SECOND));
                     IUnitTask@ ranged=RangedVariety(op,f); if (ranged !is null) return ranged;   // owner 2026-12-11
                     // Owner 2026-12-08: ground labs mix the response list with MixFill, least-represented first.
                     IUnitTask@ task=RecruitDiverse(op,f,names);
@@ -892,6 +898,8 @@ namespace DefensiveGroups {
             } else if (!Global::DefensiveGroups::BrushVehicleOnly && (UnitHelpers::IsT1BotLab(n) || UnitHelpers::IsT2BotLab(n))) {
                 // Owner 2026-12-06: a bot FRONT answering a push without a commander
                 // builds the same fast-defense rotation as a Commander Intercept.
+                // Owner 2026-12-11: T1 bot labs stop once a T2 bot lab stands, as T1 vehicle plants do for T2 plants.
+                if (UnitHelpers::IsT1BotLab(n) && T2Stands(true)) return aiFactoryMgr.Enqueue(TaskS::Wait(true,SECOND));
                 IUnitTask@ ranged=RangedVariety(op,f); if (ranged !is null) return ranged;   // owner 2026-12-11
                 // Owner 2026-12-08: mixed with MixFill (Thug, Karkinos, ...), least-represented first.
                 IUnitTask@ task=RecruitDiverse(op,f,Global::RoleSettings::Front::AirEmergencyDefenseUnits);
