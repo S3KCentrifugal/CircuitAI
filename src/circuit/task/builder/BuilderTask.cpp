@@ -7,6 +7,7 @@
 
 #include "task/builder/BuilderTask.h"
 #include "task/builder/RepairTask.h"
+#include "task/common/PatrolTask.h"
 #include "task/DormantTaskChain.h"
 #include "terrain/ReservationClaim.h"
 #include "task/builder/BuildChain.h"
@@ -1030,7 +1031,22 @@ bool IBuilderTask::LeavePorc(CCircuitUnit* unit, const AIFloat3& spot, const cha
 	if (!unit->IsDead() && economyMgr->IsPorcGuarded(unit)
 		&& (economyMgr->EnemyPorcClearance(unit, unit->GetPos(circuit->GetLastFrame())) < 0.f))
 	{
-		economyMgr->MoveOutOfPorc(unit);
+		// Owner 2026-12-12 (King's Assault, rez bots of AI 14 + 15 idling and switching orders):
+		// the fallback is a patrol on the spot; every idle re-issued that patrol and cancelled
+		// the MOVE out (replays: PATROL, MOVE out, PATROL on the old spot 0.3-4 s later, again
+		// and again). The patrol itself now leads out, so a re-issue keeps the bot walking out.
+		IUnitTask* now = unit->GetTask();
+		AIFloat3 out;
+		if ((now != nullptr) && !now->IsDead() && (now->GetType() == IUnitTask::Type::BUILDER)
+			&& (static_cast<IBuilderTask*>(now)->GetBuildType() == BuildType::PATROL)
+			&& economyMgr->PorcEscapePoint(unit, unit->GetPos(circuit->GetLastFrame()), 150.f, out))
+		{
+			CTerrainManager::CorrectPosition(out);
+			static_cast<IPatrolTask*>(now)->Redirect(unit, out);
+			economyMgr->LogConPorc(unit, out, "patrol out", economyMgr->IsRezPorcGuarded(unit) ? "rez keep-out" : "porc reach");
+		} else {
+			economyMgr->MoveOutOfPorc(unit);
+		}
 	}
 	return true;  // the task may be dead now: callers must not touch it again
 }
