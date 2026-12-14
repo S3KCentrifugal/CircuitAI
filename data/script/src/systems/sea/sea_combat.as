@@ -97,6 +97,7 @@ namespace SeaCombat {
             lightAssaultDefenseActive.delete(""+u.id);
             harborDefenseUnits.delete(""+u.id);
             harborDefenseActive.delete(""+u.id);
+            harborDefenseReleased.delete(""+u.id);
             waveRearmUnits.delete(""+u.id);
         }
         SeaNativeWaves::Removed(u);
@@ -117,6 +118,7 @@ namespace SeaCombat {
     dictionary lightAssaultDefenseActive;
     dictionary harborDefenseUnits;
     dictionary harborDefenseActive;
+    dictionary harborDefenseReleased;   // id -> frame of its harbor-defense release
     dictionary waveRearmUnits;
     dictionary legionHoverHold;
     bool LightAssaultUnit(int id) { return lightAssaultUnits.exists(""+id); }
@@ -655,7 +657,15 @@ namespace SeaCombat {
             }
         }
     }
+    // 2026-12-14: harbor-defense ships go back to a rebuild packet only once the threat that
+    // released them is gone and at least HarborRebuildDwellSeconds have passed. The release
+    // tests HarborThreat (home OR near a member), but the active flag only marks home threats,
+    // so a fleet released for a threat near its members was re-captured the next second and
+    // released again: open/release every 1-2 s for whole games (headless Deeploria, Hellas).
+    const int HarborRebuildDwellSeconds=10;
     void CaptureHarborRebuildPackets() {
+        array<IUnitTask@> threatChecked;
+        array<bool> threatResult;
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
             if (!MainFleetUnit(unit) || unit.task is null
@@ -668,6 +678,21 @@ namespace SeaCombat {
             IFighterTask@ fighter=cast<IFighterTask>(unit.task);
             if (fighter is null
                 || fighter.GetFightType()!=int(Task::FightType::ATTACK)) continue;
+            int64 releasedFrame=0;  // dictionary ints are int64 (an int out-arg can read garbage)
+            if (harborDefenseReleased.get(""+unit.id,releasedFrame)
+                && ai.frame-int(releasedFrame)<HarborRebuildDwellSeconds*SECOND) continue;
+            int known=-1;
+            for (uint t=0;t<threatChecked.length();++t)
+                if (threatChecked[t] is unit.task) { known=int(t); break; }
+            if (known<0) {
+                const int body=aiBattle.WaterBody(unit.GetPos(ai.frame),false);
+                PacketGroup@ group=PacketGroup();
+                PacketGroupForTask(unit.task,body,group);
+                threatChecked.insertLast(unit.task);
+                threatResult.insertLast(body>=0 && HarborThreat(group,body));
+                known=int(threatResult.length())-1;
+            }
+            if (threatResult[known]) continue;
             IUnitTask@ gather=PacketMilitaryTask(unit);
             if (gather !is null && gather !is unit.task
                 && !aiMilitaryMgr.TransferUnit(unit,gather)) {
@@ -1129,8 +1154,10 @@ namespace SeaCombat {
             Global::RoleSettings::Sea::TaskForceRadius,
             Global::RoleSettings::Sea::AlliedHarborDefenseRadius,homeDefense)) return false;
         if (homeDefense) {
-            for (uint i=0;i<ids.length();++i)
+            for (uint i=0;i<ids.length();++i) {
                 harborDefenseUnits.set(""+ids[i],true);
+                harborDefenseReleased.set(""+ids[i],ai.frame);
+            }
         }
         if (homeDefense && packet.lightAssault) {
             for (uint i=0;i<ids.length();++i)
@@ -1478,7 +1505,7 @@ namespace SeaCombat {
         fleetPackets.deleteAll(); packetMaintenanceAfter.deleteAll(); packetTick=-100000;
         lightAssaultUnits.deleteAll(); lightAssaultDefense.deleteAll();
         lightAssaultDefenseActive.deleteAll();
-        harborDefenseUnits.deleteAll(); harborDefenseActive.deleteAll();
+        harborDefenseUnits.deleteAll(); harborDefenseActive.deleteAll(); harborDefenseReleased.deleteAll();
         waveRearmUnits.deleteAll();
         legionHoverHold.deleteAll();
         for (uint i=0;i<owned.length();++i) {
