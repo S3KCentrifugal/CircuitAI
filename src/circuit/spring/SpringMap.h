@@ -29,6 +29,8 @@ public:
 	void GetLosMap(IntVec& losMap) const;
 
 	float GetElevationAt(float x, float z) const { return map->GetElevationAt(x, z); }
+	float GetMinHeight() const { return map->GetMinHeight(); }  // current height map extremes (owner 2026-12-16: reach bound)
+	float GetMaxHeight() const { return map->GetMaxHeight(); }
 	int GetWidth() const { return map->GetWidth(); }
 	int GetHeight() const { return map->GetHeight(); }
 	const char* GetName() const { return map->GetName(); }

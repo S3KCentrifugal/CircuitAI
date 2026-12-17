@@ -1016,6 +1016,11 @@
 			"hold_before_move": true,
 			"radar_drift_pad": true,      // owner 2026-12-08: a still radar contact is in range within reach + our radar error (96, halved per Pinpointer)
 			"radar_keep_seconds": 3,      // owner 2026-12-08: a picked live target that drops out is kept this long, no stop order
+			// Owner 2026-12-16: Ambassador/Negotiator/Boreas/Tremor APPROACH99 remembers its target and spot and searches again
+			// only when the launcher moved approach_refresh_move elmos, the target moved or left, the spot became unsafe, the
+			// known structures changed, or approach_refresh_seconds passed (0: search on every call, the old behaviour).
+			"approach_refresh_seconds": 3,
+			"approach_refresh_move": 96,
 			"volleys": 3,
 			"visible_max_volleys": 0,     // owner 01:43Z: seen porc until dead (0 = no cap)
 			"confirm_delay_seconds": 3,   // after the 3rd volley, before checking radar/LOS

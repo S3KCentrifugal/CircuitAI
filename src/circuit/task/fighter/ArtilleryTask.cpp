@@ -25,6 +25,7 @@
 #include "unit/ally/AllyTeam.h"
 #include "CircuitAI.h"
 #include "util/Utils.h"
+#include "util/Performance.h"
 
 #include "spring/SpringMap.h"
 #include "spring/SpringCallback.h"
@@ -44,6 +45,10 @@
 
 #include "task/fighter/MissileTargetPolicy.h"
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -241,6 +246,7 @@ void CArtilleryTask::Execute(CCircuitUnit* unit)
 	}
 
 	CCircuitAI* circuit = manager->GetCircuit();
+	performance::Scope measured(circuit, performance::ARTY_EXECUTE);  // CIRCUIT_PERF_PHASES
 	const int frame = circuit->GetLastFrame();
 	if (ArtySpamRetreatStep(circuit, unit, frame)) {
 		return;  // 2026-11-06: backing off from spam
@@ -545,6 +551,120 @@ static float OwnRadarError(CCircuitAI* circuit, const CMilitaryManager::SArtySni
 	return si.radarError;
 }
 
+/*
+ * Owner 2026-12-16 (Starwatcher late game): the per-AI enemy picture the artillery helpers below share
+ * (ArtyEnemyIndex.h: what is in it, when it is rebuilt, why stored pointers stay valid). Built by the first
+ * reader of a frame; O(E) once per frame instead of O(E) per launcher per helper per call.
+ */
+static CArtyEnemyIndex& ArtyIndex(CCircuitAI* circuit)
+{
+	CMilitaryManager* military = circuit->GetMilitaryManager();
+	CArtyEnemyIndex& idx = military->GetArtyEnemyIndex();
+	const int frame = circuit->GetLastFrame();
+	const unsigned revision = circuit->GetAllyTeam()->GetEnemyRevision();
+	const unsigned epoch = circuit->GetEnemyInfoEpoch();
+	if (!idx.Stale(frame, revision, epoch)) return idx;
+	performance::Scope measured(circuit, performance::ARTY_INDEX);
+	idx.Reset(frame, revision, epoch, float(CTerrainManager::GetTerrainWidth()), float(CTerrainManager::GetTerrainHeight()));
+	const CMilitaryManager::SArtySnipeInfo& info = military->GetArtySnipeInfo();
+	const auto& porcFirst = military->GetArtyCommInfo().porcFirstDefs;
+	for (const auto& kv : circuit->GetEnemyInfos()) {
+		CEnemyInfo* e = kv.second;
+		if (e == nullptr) continue;
+		const AIFloat3& p = e->GetPos();
+		idx.AddInfo(e, p.x, p.z, e->GetId());
+		const CCircuitDef* d = e->GetCircuitDef();
+		if (d == nullptr) continue;
+		if (!d->IsMobile()) {
+			idx.infoStatics.push_back(e);
+			idx.staticsHash += uint64_t(uint32_t(e->GetId())) * 0x9E3779B97F4A7C15ull + 0x632BE59BD9B4E019ull;
+			if (IsStaticArtyDef(d)) idx.infoStaticArty.push_back(e);
+		}
+		if (porcFirst.count(d->GetId()) > 0) idx.infoPorcFirst.push_back(e);
+		// ArtyRealUnsafeAt's def-only filters: armed against ground, a range, mobile or listed porc
+		if (d->HasSurfToLand() && (d->IsMobile() || military->IsListedPorc(d))) {
+			const float r = d->GetMaxRange(CCircuitDef::RangeType::LAND);
+			if (r > 0.f) idx.AddHazard(e, p.x, p.z, r);
+		}
+	}
+	for (const auto& kv : circuit->GetEnemyManager()->GetEnemyUnits()) {
+		CEnemyUnit* e = kv.second;
+		const CCircuitDef* d = (e != nullptr) ? e->GetCircuitDef() : nullptr;
+		if (d == nullptr) continue;
+		if (!d->IsMobile()) idx.unitStatics.push_back(e);
+		if ((info.threats.count(d->GetId()) > 0) || (info.directThreats.count(d->GetId()) > 0)) idx.unitHeavies.push_back(e);
+	}
+	return idx;
+}
+
+// The largest true reach (ArtyReachTo) of `cdef` anywhere on this map: the engine reach depends only on the
+// height difference, so every difference within the map's current height span is sampled (2 elmos apart,
+// +16 for between the samples). Cached per def until the span grows (terrain deformed). O(span / 2) per def.
+static float ArtyReachBound(CCircuitAI* circuit, CArtyEnemyIndex& idx, const CCircuitDef* cdef, float range)
+{
+	const float span = std::max(0.f, circuit->GetMap()->GetMaxHeight() - circuit->GetMap()->GetMinHeight());
+	auto it = idx.reachBound.find(cdef->GetId());
+	if ((it != idx.reachBound.end()) && (it->second.second >= span)) return std::max(it->second.first, range);
+	CBattleAnalysis* battle = circuit->GetBattle();
+	float best = range;
+	const float s = span + 2.f;
+	for (float d = -s; d <= s; d += 2.f) best = std::max(best, battle->ReachAt(cdef, 0.f, d));
+	best += 16.f;
+	idx.reachBound[cdef->GetId()] = std::make_pair(best, span);
+	return best;
+}
+
+// ArtyReachTo with the stand's ground height already read (a loop over targets from one spot).
+static float ArtyReachFromY(CCircuitAI* circuit, const CCircuitDef* cdef, float standY, const AIFloat3& to, float range)
+{
+	const float tgY = circuit->GetMap()->GetElevationAt(to.x, to.z);
+	const float real = circuit->GetBattle()->ReachAt(cdef, standY, tgY);
+	return (real > 0.f) ? real : range;
+}
+
+/*
+ * CIRCUIT_ARTY_VERIFY (environment, diagnostics only): every rewritten helper also runs the old full-scan
+ * code on the same inputs right after the new one, counts the calls whose answers differ and times both;
+ * "[ArtyVerify]" lines once a minute per AI, and the first differences of each minute in detail. Off: one
+ * cached getenv per call site, nothing else.
+ */
+namespace {
+using ArtyClock = std::chrono::steady_clock;
+bool ArtyVerifyOn()
+{
+	static const bool on = std::getenv("CIRCUIT_ARTY_VERIFY") != nullptr;
+	return on;
+}
+double ArtyMsSince(ArtyClock::time_point t)
+{
+	return std::chrono::duration<double, std::milli>(ArtyClock::now() - t).count();
+}
+void ArtyVerifyRecord(CCircuitAI* circuit, const char* fn, bool differ, double newMs, double oldMs, const char* detail = nullptr)
+{
+	CArtyEnemyIndex& idx = circuit->GetMilitaryManager()->GetArtyEnemyIndex();
+	CArtyEnemyIndex::VerifyStat& s = idx.verify[fn];
+	++s.calls;
+	s.newMs += newMs;
+	s.oldMs += oldMs;
+	if (differ) {
+		++s.differ;
+		if ((s.differ <= 5) && (detail != nullptr)) circuit->LOG("[ArtyVerify] DIFF fn=%s %s", fn, detail);
+	}
+	const int frame = circuit->GetLastFrame();
+	if (idx.verifyFlushFrame < 0) idx.verifyFlushFrame = frame;
+	if (frame - idx.verifyFlushFrame >= FRAMES_PER_SEC * 60) {
+		idx.verifyFlushFrame = frame;
+		for (auto& kv : idx.verify) {
+			if (kv.second.calls == 0) continue;
+			circuit->LOG("[ArtyVerify] team=%i frame=%i fn=%s calls=%llu differ=%llu new_ms=%.3f old_ms=%.3f enemies=%u hazards=%u statics=%u",
+					circuit->GetTeamId(), frame, kv.first.c_str(), (unsigned long long)kv.second.calls, (unsigned long long)kv.second.differ,
+					kv.second.newMs, kv.second.oldMs, unsigned(idx.Size()), unsigned(idx.HazardCount()), unsigned(idx.infoStatics.size()));
+			kv.second = CArtyEnemyIndex::VerifyStat();
+		}
+	}
+}
+}  // namespace
+
 // Owner 2026-12-06 ("97-100% weapon range calculations in all ranged and artillery units use the true range, so
 // units perched at their actual weapon range aren't just out of range"): the stand at `fraction` of the true reach
 // from `aim`, along base + off (radians from the aim). The flat guess is moved to fraction x the reach from its own
@@ -565,8 +685,13 @@ static AIFloat3 ArtyTrueStand(CCircuitAI* circuit, const CCircuitDef* cdef, cons
 	return c;
 }
 
-static CEnemyInfo* ArtyStaticInRange(CCircuitAI* circuit, const CCircuitDef* cdef, const CMilitaryManager::SArtySnipeState& st,
-		const AIFloat3& pos, float range, int exclude, bool& ghost)
+// Owner 2026-12-16: the loop body of ArtyStaticInRange over one record (the index and the old full loop share it).
+static void StaticInRangeVisit(CCircuitAI* circuit, const CCircuitDef* cdef, const CMilitaryManager::SArtySnipeState& st,
+		const AIFloat3& pos, float range, int exclude, int canTargetCat, CEnemyInfo* e,
+		CEnemyInfo*& known, float& knownSq, CEnemyInfo*& dark, float& darkSq);
+
+static CEnemyInfo* ArtyStaticInRangeScan(CCircuitAI* circuit, const CCircuitDef* cdef, const CMilitaryManager::SArtySnipeState& st,
+		const AIFloat3& pos, float range, int exclude, bool& ghost, bool legacy)
 {
 	ghost = false;
 	if ((cdef == nullptr) || !IsSlowMissileLauncher(cdef->GetDef()->GetName())) return nullptr;
@@ -574,20 +699,14 @@ static CEnemyInfo* ArtyStaticInRange(CCircuitAI* circuit, const CCircuitDef* cde
 	CEnemyInfo* known = nullptr;
 	CEnemyInfo* dark = nullptr;
 	float knownSq = 1e30f, darkSq = 1e30f;
-	for (const auto& kv : circuit->GetEnemyInfos()) {
-		CEnemyInfo* e = kv.second;
-		const CCircuitDef* d = (e != nullptr) ? e->GetCircuitDef() : nullptr;
-		if ((d == nullptr) || !IsStaticArtyDef(d) || d->IsIgnore() || (e->GetId() == exclude) || e->IsHidden()
-			|| e->GetData()->IsDead() || e->GetData()->IsDying() || ((d->GetCategory() & canTargetCat) == 0)) continue;
-		const AIFloat3& ep = e->GetPos();
-		if (!cdef->HasSurfToWater() && (ep.y < -SQUARE_SIZE * 5)) continue;
-		const float sq = pos.SqDistance2D(ep);
-		if (sq > SQUARE(ArtyReachTo(circuit, cdef, pos, ep, range))) continue;  // not in actual weapon reach
-		if (e->IsInRadarOrLOS()) {
-			if ((sq < knownSq) && (e->GetUnit() != nullptr) && MissileTargetAllowed(cdef, e)) { known = e; knownSq = sq; }
-		} else if ((sq < darkSq) && !GhostDoneHas(st, e->GetData()) && !GhostGone(circuit, e->GetId())) {
-			dark = e;
-			darkSq = sq;
+	if (legacy) {
+		for (const auto& kv : circuit->GetEnemyInfos()) {
+			StaticInRangeVisit(circuit, cdef, st, pos, range, exclude, canTargetCat, kv.second, known, knownSq, dark, darkSq);
+		}
+	} else {
+		// only the six static artillery can pass IsStaticArtyDef: the same records, in the same (id) order
+		for (CEnemyInfo* e : ArtyIndex(circuit).infoStaticArty) {
+			StaticInRangeVisit(circuit, cdef, st, pos, range, exclude, canTargetCat, e, known, knownSq, dark, darkSq);
 		}
 	}
 	if (known != nullptr) return known;
@@ -595,12 +714,48 @@ static CEnemyInfo* ArtyStaticInRange(CCircuitAI* circuit, const CCircuitDef* cde
 	return dark;
 }
 
+static CEnemyInfo* ArtyStaticInRange(CCircuitAI* circuit, const CCircuitDef* cdef, const CMilitaryManager::SArtySnipeState& st,
+		const AIFloat3& pos, float range, int exclude, bool& ghost)
+{
+	if (!ArtyVerifyOn()) return ArtyStaticInRangeScan(circuit, cdef, st, pos, range, exclude, ghost, false);
+	const auto t0 = ArtyClock::now();
+	CEnemyInfo* a = ArtyStaticInRangeScan(circuit, cdef, st, pos, range, exclude, ghost, false);
+	const double n = ArtyMsSince(t0);
+	bool oldGhost = false;
+	const auto t1 = ArtyClock::now();
+	CEnemyInfo* b = ArtyStaticInRangeScan(circuit, cdef, st, pos, range, exclude, oldGhost, true);
+	const double o = ArtyMsSince(t1);
+	char buf[160];
+	std::snprintf(buf, sizeof(buf), "new=%i/%i old=%i/%i", a ? a->GetId() : -1, int(ghost), b ? b->GetId() : -1, int(oldGhost));
+	ArtyVerifyRecord(circuit, "static_in_range", (a != b) || (ghost != oldGhost), n, o, buf);
+	return a;
+}
+
+static void StaticInRangeVisit(CCircuitAI* circuit, const CCircuitDef* cdef, const CMilitaryManager::SArtySnipeState& st,
+		const AIFloat3& pos, float range, int exclude, int canTargetCat, CEnemyInfo* e,
+		CEnemyInfo*& known, float& knownSq, CEnemyInfo*& dark, float& darkSq)
+{
+	const CCircuitDef* d = (e != nullptr) ? e->GetCircuitDef() : nullptr;
+	if ((d == nullptr) || !IsStaticArtyDef(d) || d->IsIgnore() || (e->GetId() == exclude) || e->IsHidden()
+		|| e->GetData()->IsDead() || e->GetData()->IsDying() || ((d->GetCategory() & canTargetCat) == 0)) return;
+	const AIFloat3& ep = e->GetPos();
+	if (!cdef->HasSurfToWater() && (ep.y < -SQUARE_SIZE * 5)) return;
+	const float sq = pos.SqDistance2D(ep);
+	if (sq > SQUARE(ArtyReachTo(circuit, cdef, pos, ep, range))) return;  // not in actual weapon reach
+	if (e->IsInRadarOrLOS()) {
+		if ((sq < knownSq) && (e->GetUnit() != nullptr) && MissileTargetAllowed(cdef, e)) { known = e; knownSq = sq; }
+	} else if ((sq < darkSq) && !GhostDoneHas(st, e->GetData()) && !GhostGone(circuit, e->GetId())) {
+		dark = e;
+		darkSq = sq;
+	}
+}
+
 // Owner 2026-12-04 (Stronghold ~26 min): Pulsar, Bulwark and Bastion are one equal tier,
 // nearest first. The nearest finished porc_first structure in LOS or on identified radar
 // within this slow launcher's actual weapon reach, other than `exclude`; nullptr when none.
-// O(known enemies).
-static CEnemyInfo* ArtyPorcFirstInRange(CCircuitAI* circuit, const CCircuitDef* cdef, const AIFloat3& pos, float range,
-		int exclude, float& outSq)
+// Owner 2026-12-16: over the index's porc_first records (same records, same id order), not every known enemy.
+static CEnemyInfo* ArtyPorcFirstInRangeScan(CCircuitAI* circuit, const CCircuitDef* cdef, const AIFloat3& pos, float range,
+		int exclude, float& outSq, bool legacy)
 {
 	outSq = 1e30f;
 	if ((cdef == nullptr) || !IsSlowMissileLauncher(cdef->GetDef()->GetName())) return nullptr;
@@ -608,21 +763,42 @@ static CEnemyInfo* ArtyPorcFirstInRange(CCircuitAI* circuit, const CCircuitDef* 
 	if (porcFirst.empty()) return nullptr;
 	const int canTargetCat = cdef->GetTargetCategory();
 	CEnemyInfo* best = nullptr;
-	for (const auto& kv : circuit->GetEnemyInfos()) {
-		CEnemyInfo* e = kv.second;
+	auto visit = [&](CEnemyInfo* e) {
 		const CCircuitDef* d = (e != nullptr) ? e->GetCircuitDef() : nullptr;
 		if ((d == nullptr) || (porcFirst.count(d->GetId()) == 0) || (e->GetId() == exclude) || e->IsHidden()
 			|| !e->IsInRadarOrLOS() || e->IsBeingBuilt() || (e->GetUnit() == nullptr)
 			|| e->GetData()->IsDead() || e->GetData()->IsDying() || ((d->GetCategory() & canTargetCat) == 0)
-			|| !MissileTargetAllowed(cdef, e)) continue;
+			|| !MissileTargetAllowed(cdef, e)) return;
 		const AIFloat3& ep = e->GetPos();
-		if (!cdef->HasSurfToWater() && (ep.y < -SQUARE_SIZE * 5)) continue;
+		if (!cdef->HasSurfToWater() && (ep.y < -SQUARE_SIZE * 5)) return;
 		const float sq = pos.SqDistance2D(ep);
-		if ((sq >= outSq) || (sq > SQUARE(ArtyReachTo(circuit, cdef, pos, ep, range)))) continue;
+		if ((sq >= outSq) || (sq > SQUARE(ArtyReachTo(circuit, cdef, pos, ep, range)))) return;
 		best = e;
 		outSq = sq;
+	};
+	if (legacy) {
+		for (const auto& kv : circuit->GetEnemyInfos()) visit(kv.second);
+	} else {
+		for (CEnemyInfo* e : ArtyIndex(circuit).infoPorcFirst) visit(e);
 	}
 	return best;
+}
+
+static CEnemyInfo* ArtyPorcFirstInRange(CCircuitAI* circuit, const CCircuitDef* cdef, const AIFloat3& pos, float range,
+		int exclude, float& outSq)
+{
+	if (!ArtyVerifyOn()) return ArtyPorcFirstInRangeScan(circuit, cdef, pos, range, exclude, outSq, false);
+	const auto t0 = ArtyClock::now();
+	CEnemyInfo* a = ArtyPorcFirstInRangeScan(circuit, cdef, pos, range, exclude, outSq, false);
+	const double n = ArtyMsSince(t0);
+	float oldSq = 0.f;
+	const auto t1 = ArtyClock::now();
+	CEnemyInfo* b = ArtyPorcFirstInRangeScan(circuit, cdef, pos, range, exclude, oldSq, true);
+	const double o = ArtyMsSince(t1);
+	char buf[160];
+	std::snprintf(buf, sizeof(buf), "new=%i old=%i", a ? a->GetId() : -1, b ? b->GetId() : -1);
+	ArtyVerifyRecord(circuit, "porc_first_in_range", (a != b) || ((a != nullptr) && (outSq != oldSq)), n, o, buf);
+	return a;
 }
 
 /*
@@ -1085,7 +1261,42 @@ static bool IsListedPorc(CCircuitAI* circuit, const CCircuitDef* d)
 	return circuit->GetMilitaryManager()->IsListedPorc(d);
 }
 
+// Owner 2026-12-16 (redesign): the hazards come from the index, already narrowed by their defs (identified,
+// surface-to-land, range > 0, mobile or listed porc: no unarmed spam, no unidentified dots) and bucketed, so a
+// test looks only at the buckets within the largest range of a hazard near `at`; each hazard there still gets
+// every live check of the old loop (hidden, dead, live / ghost gone, being built), only after its disc holds
+// `at`. Same answer; O(buckets in reach + hazards in them) instead of O(known enemies).
+static bool ArtyRealUnsafeAtLegacy(CCircuitAI* circuit, const AIFloat3& at, float margin);
+
+static bool ArtyRealUnsafeAtIndex(CCircuitAI* circuit, const AIFloat3& at, float margin)
+{
+	if (!(margin >= 0.f)) return ArtyRealUnsafeAtLegacy(circuit, at, margin);  // the bucket bound needs margin >= 0
+	return ArtyIndex(circuit).AnyHazard(at.x, at.z, margin, [circuit, &at, margin](const CArtyEnemyIndex::Hazard& h) {
+		const CEnemyInfo* e = h.e;
+		if (e->IsHidden() || e->GetData()->IsDead() || e->GetData()->IsDying()) return false;
+		const bool live = e->IsInRadarOrLOS();
+		if (e->GetCircuitDef()->IsMobile() ? !live : (!live && GhostGone(circuit, e->GetId()))) return false;
+		if (e->IsBeingBuilt()) return false;
+		return at.SqDistance2D(e->GetPos()) < SQUARE(h.r + margin);
+	});
+}
+
 bool ArtyRealUnsafeAt(CCircuitAI* circuit, const AIFloat3& at, float margin)
+{
+	if (!ArtyVerifyOn()) return ArtyRealUnsafeAtIndex(circuit, at, margin);
+	const auto t0 = ArtyClock::now();
+	const bool a = ArtyRealUnsafeAtIndex(circuit, at, margin);
+	const double n = ArtyMsSince(t0);
+	const auto t1 = ArtyClock::now();
+	const bool b = ArtyRealUnsafeAtLegacy(circuit, at, margin);
+	const double o = ArtyMsSince(t1);
+	char buf[160];
+	std::snprintf(buf, sizeof(buf), "at (%.0f, %.0f) margin %.0f new=%i old=%i", at.x, at.z, margin, int(a), int(b));
+	ArtyVerifyRecord(circuit, "real_unsafe_at", a != b, n, o, buf);
+	return a;
+}
+
+static bool ArtyRealUnsafeAtLegacy(CCircuitAI* circuit, const AIFloat3& at, float margin)
 {
 	for (const auto& kv : circuit->GetEnemyInfos()) {
 		const CEnemyInfo* e = kv.second;
@@ -1258,6 +1469,7 @@ static bool ArtyHoldBeforeMove(CCircuitAI* circuit, CCircuitUnit* unit, int fram
  */
 bool ArtyApproach99(CCircuitAI* circuit, CCircuitUnit* unit, int frame, const AIFloat3& pos)
 {
+	performance::Scope measured(circuit, performance::ARTY_APPROACH);  // CIRCUIT_PERF_PHASES
 	const CCircuitDef* cdef = unit->GetCircuitDef();
 	if (!IsSlowMissileLauncher(cdef->GetDef()->GetName())) return false;
 	CMilitaryManager* military = circuit->GetMilitaryManager();
@@ -1274,83 +1486,166 @@ bool ArtyApproach99(CCircuitAI* circuit, CCircuitUnit* unit, int frame, const AI
 		for (const auto& e : st.approachSkip) if (e.first == id) return true;
 		return false;
 	};
-	std::vector<std::pair<float, CEnemyInfo*>> cands;
-	for (const auto& kv : circuit->GetEnemyInfos()) {
-		CEnemyInfo* e = kv.second;
+	// Owner 2026-12-16 (redesign): the candidate filter of one record; sq gets its distance.
+	auto candOk = [&](CEnemyInfo* e, float& sq) {
 		const CCircuitDef* d = (e != nullptr) ? e->GetCircuitDef() : nullptr;
 		if ((d == nullptr) || d->IsMobile() || d->IsIgnore() || e->IsHidden() || e->GetData()->IsDead() || e->GetData()->IsDying()
-			|| ((d->GetCategory() & canTargetCat) == 0)) continue;
-		if (!cdef->HasSurfToWater() && (e->GetPos().y < -SQUARE_SIZE * 5)) continue;
+			|| ((d->GetCategory() & canTargetCat) == 0)) return false;
+		if (!cdef->HasSurfToWater() && (e->GetPos().y < -SQUARE_SIZE * 5)) return false;
 		const bool ghost = !e->IsInRadarOrLOS();
-		if (ghost && (GhostDoneHas(st, e->GetData()) || GhostGone(circuit, e->GetId()))) continue;
+		if (ghost && (GhostDoneHas(st, e->GetData()) || GhostGone(circuit, e->GetId()))) return false;
 		// outranges: snipe routine; owner 2026-11-23: only listed porc, an LRPC or tactical launcher is approached
 		// owner 2026-12-04: unfinished porc does not outrange us yet: approach and kill it
-		if (d->HasSurfToLand() && !e->IsBeingBuilt() && IsListedPorc(circuit, d) && (d->GetMaxRange(CCircuitDef::RangeType::LAND) + 16.f > want)) continue;
-		const float sq = pos.SqDistance2D(e->GetPos());
-		if (sq <= SQUARE(ArtyReachTo(circuit, cdef, pos, e->GetPos(), range))) continue;  // in (true) range: the pick's job
-		if (skipped(e->GetId())) continue;
-		cands.emplace_back(sq, e);
-	}
-	// nearest first; at most 3 targets tried per call (13 spots each)
-	const size_t tryN = std::min<size_t>(3, cands.size());
-	std::partial_sort(cands.begin(), cands.begin() + tryN, cands.end(),
-			[](const std::pair<float, CEnemyInfo*>& x, const std::pair<float, CEnemyInfo*>& y) { return x.first < y.first; });
+		if (d->HasSurfToLand() && !e->IsBeingBuilt() && IsListedPorc(circuit, d) && (d->GetMaxRange(CCircuitDef::RangeType::LAND) + 16.f > want)) return false;
+		sq = pos.SqDistance2D(e->GetPos());
+		if (sq <= SQUARE(ArtyReachTo(circuit, cdef, pos, e->GetPos(), range))) return false;  // in (true) range: the pick's job
+		if (skipped(e->GetId())) return false;
+		return true;
+	};
+	// The search: nearest candidates first, 13 spots each. legacyScan: the old loop over every known enemy
+	// (verify only); else the index's identified structures (the candidates are structures: the same records,
+	// same id order, so the same partial sort). dryRun: no skip entry and no log (verify's second search).
+	auto search = [&](bool legacyScan, bool dryRun, CEnemyInfo*& best, AIFloat3& spot) {
+		std::vector<std::pair<float, CEnemyInfo*>> cands;
+		auto add = [&](CEnemyInfo* e) {
+			float sq = 0.f;
+			if (candOk(e, sq)) cands.emplace_back(sq, e);
+		};
+		if (legacyScan) {
+			for (const auto& kv : circuit->GetEnemyInfos()) add(kv.second);
+		} else {
+			for (CEnemyInfo* e : ArtyIndex(circuit).infoStatics) add(e);
+		}
+		// nearest first; at most 3 targets tried per call (13 spots each)
+		const size_t tryN = std::min<size_t>(3, cands.size());
+		std::partial_sort(cands.begin(), cands.begin() + tryN, cands.end(),
+				[](const std::pair<float, CEnemyInfo*>& x, const std::pair<float, CEnemyInfo*>& y) { return x.first < y.first; });
+		best = nullptr;
+		bool found = false;
+		for (size_t ci = 0; (ci < tryN) && !found; ++ci) {
+			CEnemyInfo* e = cands[ci].second;
+			const AIFloat3 tp = e->GetPos();
+			AIFloat3 dir = pos - tp;
+			dir.y = 0.f;
+			if (dir.Length2D() < 1.f) dir = AIFloat3(1.f, 0.f, 0.f);
+			dir.Normalize2D();
+			int nUnsafe = 0, nSteep = 0, nPocket = 0, nCut = 0, nArea = 0;
+			for (int k = 0; (k <= 12) && !found; ++k) {
+				const int step = (k + 1) / 2 * ((k % 2) ? 1 : -1);  // 0, +1, -1, +2, -2, ... (x 15 deg)
+				const float a = step * 0.261799f;
+				const float c = std::cos(a), s = std::sin(a);
+				AIFloat3 p(tp.x + (dir.x * c - dir.z * s) * want, tp.y, tp.z + (dir.x * s + dir.z * c) * want);
+				CTerrainManager::CorrectPosition(p);
+				// owner 2026-11-23: 99% of the real reach from that stand to the target's ground (engine reach: uphill shorter)
+				{
+					const float standY = terrainMgr->GetAreaData()->GetElevationAt(p.x, p.z);
+					const float tgY = terrainMgr->GetAreaData()->GetElevationAt(tp.x, tp.z);
+					const float real = circuit->GetBattle()->ReachAt(cdef, standY, tgY) * 0.99f;
+					// owner 2026-12-06: the true reach either way (downhill longer too), not only cut uphill
+					if ((real > 0.f) && (std::fabs(real - want) >= 8.f)) {
+						p = AIFloat3(tp.x + (dir.x * c - dir.z * s) * real, tp.y, tp.z + (dir.x * s + dir.z * c) * real);
+						CTerrainManager::CorrectPosition(p);
+					}
+				}
+				if (ArtyRealUnsafeAt(circuit, p)) { ++nUnsafe; continue; }
+				// Owner 2026-11-23: the spot must be ground this unit can stand on and get to
+				// (a cliff face passed the 128-elmo area map; 4 Boreas pushed into it 1+ min).
+				const CTerrainManager::GroundReach gr = terrainMgr->CheckGroundReach(unit, pos, p);
+				if (gr != CTerrainManager::GroundReach::OK) {
+					// a cliff face beside a flat spot still in range: try the nearest flat cell within 96
+					AIFloat3 q = p;
+					if ((gr == CTerrainManager::GroundReach::STEEP) && terrainMgr->SnapGroundGoal(unit, pos, q, 96.f)
+						&& (q.SqDistance2D(tp) <= SQUARE(ArtyReachTo(circuit, cdef, q, tp, range) * 0.995f)) && !ArtyRealUnsafeAt(circuit, q)) {
+						spot = q; found = true; best = e;
+						break;
+					}
+					switch (gr) {
+						case CTerrainManager::GroundReach::STEEP:  ++nSteep; break;
+						case CTerrainManager::GroundReach::POCKET: ++nPocket; break;
+						case CTerrainManager::GroundReach::CUT:    ++nCut; break;
+						default:                                   ++nArea; break;
+					}
+					continue;
+				}
+				spot = p; found = true; best = e;
+			}
+			if (!found && !dryRun && (nSteep + nPocket + nCut + nArea > 0)) {
+				st.approachSkip.emplace_back(e->GetId(), frame + FRAMES_PER_SEC * 45);
+				circuit->LOG("APPROACHSKIP: %s %i skips %s %i 45 s: no reachable spot (unsafe %i steep %i pocket %i cut %i area %i)",
+						cdef->GetDef()->GetName(), unit->GetId(), e->GetCircuitDef()->GetDef()->GetName(), e->GetId(),
+						nUnsafe, nSteep, nPocket, nCut, nArea);
+			}
+		}
+		return found;
+	};
+	// Owner 2026-12-16 ("find and remember targets and update only for movement/nonmovement"): the last search's
+	// target and spot are kept while the launcher has moved less than approach_refresh_move, the target is still
+	// a candidate and has moved less than 32, the spot is still outside every hazard, the known structures are
+	// the same (staticsHash) and approach_refresh_seconds have not passed; anything else searches again. What
+	// the memory can miss for up to approach_refresh_seconds: a nearer candidate that became one without the
+	// structure list changing (a skip running out, a ghost re-seen, a nearer spot turning safe). 0 s: no memory.
 	CEnemyInfo* best = nullptr;
-	bool found = false;
 	AIFloat3 spot;
-	for (size_t ci = 0; (ci < tryN) && !found; ++ci) {
-		CEnemyInfo* e = cands[ci].second;
-		const AIFloat3 tp = e->GetPos();
-		AIFloat3 dir = pos - tp;
-		dir.y = 0.f;
-		if (dir.Length2D() < 1.f) dir = AIFloat3(1.f, 0.f, 0.f);
-		dir.Normalize2D();
-		int nUnsafe = 0, nSteep = 0, nPocket = 0, nCut = 0, nArea = 0;
-		for (int k = 0; (k <= 12) && !found; ++k) {
-			const int step = (k + 1) / 2 * ((k % 2) ? 1 : -1);  // 0, +1, -1, +2, -2, ... (x 15 deg)
-			const float a = step * 0.261799f;
-			const float c = std::cos(a), s = std::sin(a);
-			AIFloat3 p(tp.x + (dir.x * c - dir.z * s) * want, tp.y, tp.z + (dir.x * s + dir.z * c) * want);
-			CTerrainManager::CorrectPosition(p);
-			// owner 2026-11-23: 99% of the real reach from that stand to the target's ground (engine reach: uphill shorter)
-			{
-				const float standY = terrainMgr->GetAreaData()->GetElevationAt(p.x, p.z);
-				const float tgY = terrainMgr->GetAreaData()->GetElevationAt(tp.x, tp.z);
-				const float real = circuit->GetBattle()->ReachAt(cdef, standY, tgY) * 0.99f;
-				// owner 2026-12-06: the true reach either way (downhill longer too), not only cut uphill
-				if ((real > 0.f) && (std::fabs(real - want) >= 8.f)) {
-					p = AIFloat3(tp.x + (dir.x * c - dir.z * s) * real, tp.y, tp.z + (dir.x * s + dir.z * c) * real);
-					CTerrainManager::CorrectPosition(p);
-				}
-			}
-			if (ArtyRealUnsafeAt(circuit, p)) { ++nUnsafe; continue; }
-			// Owner 2026-11-23: the spot must be ground this unit can stand on and get to
-			// (a cliff face passed the 128-elmo area map; 4 Boreas pushed into it 1+ min).
-			const CTerrainManager::GroundReach gr = terrainMgr->CheckGroundReach(unit, pos, p);
-			if (gr != CTerrainManager::GroundReach::OK) {
-				// a cliff face beside a flat spot still in range: try the nearest flat cell within 96
-				AIFloat3 q = p;
-				if ((gr == CTerrainManager::GroundReach::STEEP) && terrainMgr->SnapGroundGoal(unit, pos, q, 96.f)
-					&& (q.SqDistance2D(tp) <= SQUARE(ArtyReachTo(circuit, cdef, q, tp, range) * 0.995f)) && !ArtyRealUnsafeAt(circuit, q)) {
-					spot = q; found = true; best = e;
-					break;
-				}
-				switch (gr) {
-					case CTerrainManager::GroundReach::STEEP:  ++nSteep; break;
-					case CTerrainManager::GroundReach::POCKET: ++nPocket; break;
-					case CTerrainManager::GroundReach::CUT:    ++nCut; break;
-					default:                                   ++nArea; break;
-				}
-				continue;
-			}
-			spot = p; found = true; best = e;
+	bool found = false;
+	const CMilitaryManager::SArtySnipeInfo& si = military->GetArtySnipeInfo();
+	const uint64_t staticsHash = ArtyIndex(circuit).staticsHash;
+	bool reused = false;
+	const auto tMemo = ArtyClock::now();
+	if ((si.approachRefreshFrames > 0) && (st.approachMemoFrame >= 0) && (st.approachMemoTarget >= 0)
+		&& (frame - st.approachMemoFrame < si.approachRefreshFrames) && (frame >= st.approachMemoFrame)
+		&& (st.approachTarget == st.approachMemoTarget) && (staticsHash == st.approachMemoStatics)
+		&& (pos.SqDistance2D(st.approachMemoPos) < SQUARE(si.approachRefreshMove)))
+	{
+		CEnemyInfo* e = circuit->GetEnemyInfo(st.approachMemoTarget);
+		float sq = 0.f;
+		if ((e != nullptr) && candOk(e, sq) && (e->GetPos().SqDistance2D(st.approachMemoTgtPos) < SQUARE(32.f))
+			&& !ArtyRealUnsafeAt(circuit, st.approachMemoSpot))
+		{
+			best = e;
+			spot = st.approachMemoSpot;
+			found = true;
+			reused = true;
 		}
-		if (!found && (nSteep + nPocket + nCut + nArea > 0)) {
-			st.approachSkip.emplace_back(e->GetId(), frame + FRAMES_PER_SEC * 45);
-			circuit->LOG("APPROACHSKIP: %s %i skips %s %i 45 s: no reachable spot (unsafe %i steep %i pocket %i cut %i area %i)",
-					cdef->GetDef()->GetName(), unit->GetId(), e->GetCircuitDef()->GetDef()->GetName(), e->GetId(),
-					nUnsafe, nSteep, nPocket, nCut, nArea);
+	}
+	if (!reused) {
+		const auto t0 = ArtyClock::now();
+		found = search(false, false, best, spot);
+		if (ArtyVerifyOn()) {
+			const double n = ArtyMsSince(t0);
+			CEnemyInfo* oldBest = nullptr;
+			AIFloat3 oldSpot;
+			const auto t1 = ArtyClock::now();
+			const bool oldFound = search(true, true, oldBest, oldSpot);
+			const double o = ArtyMsSince(t1);
+			char buf[200];
+			std::snprintf(buf, sizeof(buf), "%s %i new %i (%.0f, %.0f) old %i (%.0f, %.0f)", cdef->GetDef()->GetName(), unit->GetId(),
+					found ? best->GetId() : -1, spot.x, spot.z, oldFound ? oldBest->GetId() : -1, oldSpot.x, oldSpot.z);
+			ArtyVerifyRecord(circuit, "approach_search", (found != oldFound) || (found && ((best != oldBest) || (spot.SqDistance2D(oldSpot) > 1.f))), n, o, buf);
 		}
+		if (found) {
+			st.approachMemoFrame = frame;
+			st.approachMemoPos = pos;
+			st.approachMemoTgtPos = best->GetPos();
+			st.approachMemoStatics = staticsHash;
+			st.approachMemoTarget = best->GetId();
+			st.approachMemoSpot = spot;
+		} else {
+			st.approachMemoFrame = -1;
+			st.approachMemoTarget = -1;
+		}
+	} else if (ArtyVerifyOn()) {
+		// What a fresh search would have chosen now (dry: no skip entries, no log): how often the memory differs;
+		// new_ms = the memory check, old_ms = the search it saved.
+		const double n = ArtyMsSince(tMemo);
+		const auto t1 = ArtyClock::now();
+		CEnemyInfo* freshBest = nullptr;
+		AIFloat3 freshSpot;
+		const bool freshFound = search(false, true, freshBest, freshSpot);
+		const double o = ArtyMsSince(t1);
+		char buf[200];
+		std::snprintf(buf, sizeof(buf), "%s %i kept %i (%.0f, %.0f) fresh %i (%.0f, %.0f)", cdef->GetDef()->GetName(), unit->GetId(),
+				best->GetId(), spot.x, spot.z, freshFound ? freshBest->GetId() : -1, freshSpot.x, freshSpot.z);
+		ArtyVerifyRecord(circuit, "approach_memo", !freshFound || (freshBest != best) || (freshSpot.SqDistance2D(spot) > SQUARE(100.f)), n, o, buf);
 	}
 	if (!found) {
 		st.approachTarget = -1;
@@ -1947,7 +2242,12 @@ float HalfDiscShare(const AIFloat3& pA, float rA, const AIFloat3& pB, float rB, 
 // live or ghost heavy (threats + direct threats) within both ranges; `with`
 // gets that heavy. Shares cached per pair for 10 s. O(known enemies + 480 per
 // new pair).
-float DoubleHeavyShare(CMilitaryManager* military, CEnemyManager* enemyMgr, const CEnemyUnit* t,
+// Owner 2026-12-16 (redesign): the loop runs over the index's heavies (ally-team enemy units whose def is in
+// threats or direct_threats, in the map's order), not every known enemy: the old loop's own def filter kept
+// only those, so the same records are visited in the same order (the first highest share still wins).
+// O(heavies + 480 per new pair) instead of O(known enemies + ...).
+template <class Units, class Get>
+static float DoubleHeavyShareOver(CMilitaryManager* military, const Units& units, Get get, const CEnemyUnit* t,
 		const AIFloat3& face, int frame, const CEnemyUnit*& with)
 {
 	const CMilitaryManager::SArtySnipeInfo& info = military->GetArtySnipeInfo();
@@ -1956,8 +2256,8 @@ float DoubleHeavyShare(CMilitaryManager* military, CEnemyManager* enemyMgr, cons
 	// Owner 2026-11-03 21:58Z: any two heavies, live or ghost, count.
 	const float rT = t->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND);
 	auto& cache = military->GetArtySnipeOverlaps();
-	for (const auto& kv : enemyMgr->GetEnemyUnits()) {
-		const CEnemyUnit* e = kv.second;
+	for (const auto& item : units) {
+		const CEnemyUnit* e = get(item);
 		if ((e == t) || (e->GetCircuitDef() == nullptr) || e->IsHidden() || e->IsDead()) continue;
 		const CCircuitDef::Id hid = e->GetCircuitDef()->GetId();
 		if ((info.threats.count(hid) == 0) && (info.directThreats.count(hid) == 0)) continue;
@@ -1975,6 +2275,27 @@ float DoubleHeavyShare(CMilitaryManager* military, CEnemyManager* enemyMgr, cons
 		if (share > best) { best = share; with = e; }
 	}
 	return best;
+}
+
+float DoubleHeavyShare(CCircuitAI* circuit, CMilitaryManager* military, CEnemyManager* enemyMgr, const CEnemyUnit* t,
+		const AIFloat3& face, int frame, const CEnemyUnit*& with)
+{
+	auto fromIndex = [](const CEnemyUnit* e) { return e; };
+	auto fromMap = [](const auto& kv) { return static_cast<const CEnemyUnit*>(kv.second); };
+	const auto& heavies = ArtyIndex(circuit).unitHeavies;
+	if (!ArtyVerifyOn()) return DoubleHeavyShareOver(military, heavies, fromIndex, t, face, frame, with);
+	const auto t0 = ArtyClock::now();
+	const float a = DoubleHeavyShareOver(military, heavies, fromIndex, t, face, frame, with);
+	const double n = ArtyMsSince(t0);
+	const CEnemyUnit* oldWith = nullptr;
+	const auto t1 = ArtyClock::now();
+	const float b = DoubleHeavyShareOver(military, enemyMgr->GetEnemyUnits(), fromMap, t, face, frame, oldWith);
+	const double o = ArtyMsSince(t1);
+	char buf[160];
+	std::snprintf(buf, sizeof(buf), "t %i new %.3f with %i old %.3f with %i", t->GetId(), a, (with != nullptr) ? with->GetId() : -1,
+			b, (oldWith != nullptr) ? oldWith->GetId() : -1);
+	ArtyVerifyRecord(circuit, "double_heavy_share", (a != b) || (with != oldWith), n, o, buf);
+	return a;
 }
 
 const char* SnipeName(const CEnemyUnit* e)
@@ -2071,6 +2392,7 @@ bool ArtyPriorityStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMilit
 
 bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 {
+	performance::Scope measured(circuit, performance::ARTY_SNIPE_STEP);  // CIRCUIT_PERF_PHASES
 	CMilitaryManager* military = circuit->GetMilitaryManager();
 	const CMilitaryManager::SArtySnipeInfo& info = military->GetArtySnipeInfo();
 	CCircuitDef* cdef = unit->GetCircuitDef();
@@ -2401,20 +2723,27 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
         // plain test and the speed gate.
         const float driftPad = info.radarDriftPad ? OwnRadarError(circuit, info, frame) : 0.f;
         const float stillSq = SQUARE(1.f / FRAMES_PER_SEC);  // elmos/frame
-        for (const auto& kv : circuit->GetEnemyInfos()) {
-            CEnemyInfo* e = kv.second;
+        // Owner 2026-12-16 (redesign): the old loop read every known enemy (spam included) and paid two ground
+        // height reads, the reach and the target filter for each. Now only the index's buckets within the
+        // largest true reach this launcher has anywhere on the map (+ the drift pad) are read, the distance
+        // is tested first, and the stand's height is read once. The old loop kept the first of equal (tier,
+        // distance) in id order; the bucket order is not id order, so equal ones go to the lower id.
+        // O(records in the reach window) instead of O(known enemies).
+        const float standY = circuit->GetMap()->GetElevationAt(pos.x, pos.z);
+        int bestId = std::numeric_limits<int>::max();
+        auto consider = [&](CEnemyInfo* e, bool flatReach, CEnemyInfo*& cBest, float& cBestSq, int& cBestTier, int& cBestId) {
             if (e->IsHidden() || !e->IsInRadarOrLOS() || e->GetData()->IsDead() || e->GetData()->IsDying()
-                    || e->GetUnit() == nullptr || !MissileTargetAllowed(cdef, e)) continue;
+                    || e->GetUnit() == nullptr || !MissileTargetAllowed(cdef, e)) return;
             const CCircuitDef* edef = e->GetCircuitDef();
-            if (edef && ((edef->GetCategory() & cdef->GetTargetCategory()) == 0 || edef->IsIgnore())) continue;
+            if (edef && ((edef->GetCategory() & cdef->GetTargetCategory()) == 0 || edef->IsIgnore())) return;
             const AIFloat3& ep = e->GetPos();
-            if (!cdef->HasSurfToWater() && ep.y < -SQUARE_SIZE * 5) continue;
-            if (!edef && ep.y > std::max(0.f, circuit->GetMap()->GetElevationAt(ep.x, ep.z)) + 100.f) continue;
+            if (!cdef->HasSurfToWater() && ep.y < -SQUARE_SIZE * 5) return;
+            if (!edef && ep.y > std::max(0.f, circuit->GetMap()->GetElevationAt(ep.x, ep.z)) + 100.f) return;
             const float sq = pos.SqDistance2D(ep);
             // owner 2026-12-03: static artillery by actual weapon reach (height); owner 2026-12-06: every target
-            const float pickReach = ArtyReachTo(circuit, cdef, pos, ep, range)
+            const float pickReach = (flatReach ? ArtyReachTo(circuit, cdef, pos, ep, range) : ArtyReachFromY(circuit, cdef, standY, ep, range))
                     + ((!e->IsInLOS() && (e->GetVel().SqLength2D() <= stillSq)) ? driftPad : 0.f);
-            if (sq >= SQUARE(pickReach)) continue;
+            if (sq >= SQUARE(pickReach)) return;
             int tier = 5;  // unidentified dot
             if (e->IsInLOS() || (edef != nullptr)) {
                 tier = 4;
@@ -2425,7 +2754,33 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
                     else if (pickInfo.heavyMaxSqSpeed.count(edef->GetId()) > 0) tier = 3;
                 }
             }
-            if ((tier < bestTier) || ((tier == bestTier) && (sq < bestSq))) { best = e; bestSq = sq; bestTier = tier; }
+            const int id = e->GetId();
+            if ((tier < cBestTier) || ((tier == cBestTier) && ((sq < cBestSq) || ((sq == cBestSq) && (id < cBestId))))) {
+                cBest = e; cBestSq = sq; cBestTier = tier; cBestId = id;
+            }
+        };
+        {
+            const auto t0 = ArtyClock::now();
+            CArtyEnemyIndex& pickIdx = ArtyIndex(circuit);
+            const float window = ArtyReachBound(circuit, pickIdx, cdef, range) + driftPad + 1.f;
+            const float windowSq = SQUARE(window);
+            pickIdx.QueryInfos(pos.x, pos.z, window, [&](const CArtyEnemyIndex::Entry& en) {
+                if (pos.SqDistance2D(en.e->GetPos()) >= windowSq) return;  // beyond any reach this launcher has
+                consider(en.e, false, best, bestSq, bestTier, bestId);
+            });
+            if (ArtyVerifyOn()) {
+                const double n = ArtyMsSince(t0);
+                CEnemyInfo* oldBest = nullptr;
+                float oldSq = SQUARE(range);
+                int oldTier = 6, oldId = std::numeric_limits<int>::max();
+                const auto t1 = ArtyClock::now();
+                for (const auto& kv : circuit->GetEnemyInfos()) consider(kv.second, true, oldBest, oldSq, oldTier, oldId);
+                const double o = ArtyMsSince(t1);
+                char buf[200];
+                std::snprintf(buf, sizeof(buf), "%s %i new %i tier %i old %i tier %i window %.0f", cdef->GetDef()->GetName(), unit->GetId(),
+                        (best != nullptr) ? best->GetId() : -1, bestTier, (oldBest != nullptr) ? oldBest->GetId() : -1, oldTier, window);
+                ArtyVerifyRecord(circuit, "slow_pick", best != oldBest, n, o, buf);
+            }
         }
         if (best && (st.missileTarget != best->GetId())) {
             circuit->LOG("ARTYPICK: %s %i tier %s target %i (%s)", cdef->GetDef()->GetName(), unit->GetId(),
@@ -2500,21 +2855,19 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 			return false;
 		}
 		st.nextScan = frame + FRAMES_PER_SEC / 2;
-		const CEnemyUnit* best = nullptr;
-		bool bestDirect = true;
-		bool bestClear = false;
-		bool bestInRange = false;
-		int bestRank = std::numeric_limits<int>::max();
-		float bestSq = std::numeric_limits<float>::max();
 		// Test round 3: the nearest threat (a Pulsar 370 from a Persecutor) was
 		// sniped first from a spot inside the other's reach. A threat whose snipe
 		// spot can sit outside every other threat's reach goes first; else the
 		// earliest in "threats" (Persecutor before Pulsar); then nearest.
 		// O(threats^2 x 13) once per 0.5 s, only with a threat in range.
+		// Owner 2026-12-16 (redesign): both loops below run over the index's heavies (threats + direct
+		// threats, the map's order) instead of every known enemy; spam never enters them. The firing-spot
+		// test (clearSpot, up to 24 spots x the walk x every threat) only breaks a tie of distance and rank,
+		// so it now runs only for a tie, for both sides of it, instead of for every candidate.
+		CArtyEnemyIndex& snipeIdx = ArtyIndex(circuit);
 		std::vector<std::pair<AIFloat3, float>> allThreats;  // pos, reach^2
 		std::vector<int> allIds;
-		for (const auto& kv : enemyMgr->GetEnemyUnits()) {
-			const CEnemyUnit* e = kv.second;
+		for (const CEnemyUnit* e : snipeIdx.unitHeavies) {
 			if (!SnipeAlive(e) || e->IsBeingBuilt()) continue;   // owner 2026-12-04: 20 s build grace
 			if (info.threats.count(e->GetCircuitDef()->GetId()) == 0) continue;
 			allThreats.push_back({e->GetPos(), SQUARE(reachOf(e->GetCircuitDef()))});
@@ -2563,67 +2916,122 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 			}
 			return false;
 		};
-		for (const auto& kv : enemyMgr->GetEnemyUnits()) {
-			const CEnemyUnit* e = kv.second;
-			if (!SnipeAlive(e) || e->IsBeingBuilt()) continue;   // owner 2026-12-04: 20 s build grace
-			const CCircuitDef::Id eid = e->GetCircuitDef()->GetId();
-			const bool direct = info.threats.count(eid) == 0;
-			if (direct && (info.directThreats.count(eid) == 0)) continue;
-			// Owner 2026-11-04 20:08Z: a re-sighting by radar or LOS resets a
-			// ghost's volleys (was LOS only).
-			if (e->IsInRadarOrLOS()) GhostSeen(st, e->GetId());
-			// Owner 2026-11-03 21:58Z: live or ghost, a heavy only starts a sequence
-			// through a pair above double_heavy_overlap (checked below); a single
-			// one is left to the default target choice.
-			if (!e->IsInRadarOrLOS() && GhostDoneHas(st, e)) continue;  // its ghost already had the volleys
-			// Owner 2026-11-24 (Bismuth): direct threats compete in the fallback tiers
-			// (Pulsar = Bulwark = Bastion before Persecutor = Rattlesnake = Eviscerator).
-			float sq = pos.SqDistance2D(e->GetPos());
-			const float trigger = reachOf(e->GetCircuitDef()) + info.triggerDistance;
-			// Owner 2026-12-04 (Stronghold ~26 min): a Bastion nearer than a Pulsar was no
-			// candidate outside its own reach (direct threats started only inside it) while the
-			// Pulsar started from start_radius. A direct threat in fallback_tiers (Bulwark,
-			// Bastion) now starts like a threat, so the nearest of the tier wins.
-			const bool tieredDirect = direct && (info.threatRank.count(eid) > 0);
-			const bool gateDirect = direct && !tieredDirect;
-			if ((sq >= SQUARE(trigger)) && (gateDirect || !nearTriggered(e->GetPos()))) {
-				// Owner 2026-11-23 (Smolders): 6 Ambassadors stood idle 1640-1730 from a
-				// Pulsar + Rattlesnake for 3 min, outside the 1500 trigger (reach + 0).
-				// A double heavy, or a threat an allied group is going in on, now
-				// starts from recruit_radius (2000); a single heavy still does not.
-				if (gateDirect || (sq >= SQUARE(std::max(trigger, info.startRadius)))) continue;  // 2026-11-30: start_radius (was recruit_radius)
+		// One pass of the candidate choice over `units` (get: element -> enemy unit). lazyClear: clearSpot only for
+		// a tie of distance and rank, for the current best and the challenger (clearSpot reads nothing the loop
+		// changes, so its answer is the same whenever it runs); false: every candidate, as before (verify only).
+		const CEnemyUnit* best = nullptr;
+		bool bestDirect = true;
+		auto pick = [&](const auto& units, auto get, bool lazyClear, const CEnemyUnit*& outBest, bool& outDirect, int& clearCalls) {
+			const CEnemyUnit* pBest = nullptr;
+			bool pDirect = true;
+			int pClear = -1;  // -1 not tested yet, 0 no, 1 yes
+			bool pInRange = false;
+			int pRank = std::numeric_limits<int>::max();
+			float pSq = std::numeric_limits<float>::max();
+			auto clearOf = [&](const CEnemyUnit* t) { ++clearCalls; return clearSpot(t); };
+			for (const auto& item : units) {
+				const CEnemyUnit* e = get(item);
+				if (!SnipeAlive(e) || e->IsBeingBuilt()) continue;   // owner 2026-12-04: 20 s build grace
+				const CCircuitDef::Id eid = e->GetCircuitDef()->GetId();
+				const bool direct = info.threats.count(eid) == 0;
+				if (direct && (info.directThreats.count(eid) == 0)) continue;
+				// Owner 2026-11-04 20:08Z: a re-sighting by radar or LOS resets a
+				// ghost's volleys (was LOS only).
+				if (e->IsInRadarOrLOS()) GhostSeen(st, e->GetId());
+				// Owner 2026-11-03 21:58Z: live or ghost, a heavy only starts a sequence
+				// through a pair above double_heavy_overlap (checked below); a single
+				// one is left to the default target choice.
+				if (!e->IsInRadarOrLOS() && GhostDoneHas(st, e)) continue;  // its ghost already had the volleys
+				// Owner 2026-11-24 (Bismuth): direct threats compete in the fallback tiers
+				// (Pulsar = Bulwark = Bastion before Persecutor = Rattlesnake = Eviscerator).
+				float sq = pos.SqDistance2D(e->GetPos());
+				const float trigger = reachOf(e->GetCircuitDef()) + info.triggerDistance;
+				// Owner 2026-12-04 (Stronghold ~26 min): a Bastion nearer than a Pulsar was no
+				// candidate outside its own reach (direct threats started only inside it) while the
+				// Pulsar started from start_radius. A direct threat in fallback_tiers (Bulwark,
+				// Bastion) now starts like a threat, so the nearest of the tier wins.
+				const bool tieredDirect = direct && (info.threatRank.count(eid) > 0);
+				const bool gateDirect = direct && !tieredDirect;
+				if ((sq >= SQUARE(trigger)) && (gateDirect || !nearTriggered(e->GetPos()))) {
+					// Owner 2026-11-23 (Smolders): 6 Ambassadors stood idle 1640-1730 from a
+					// Pulsar + Rattlesnake for 3 min, outside the 1500 trigger (reach + 0).
+					// A double heavy, or a threat an allied group is going in on, now
+					// starts from recruit_radius (2000); a single heavy still does not.
+					if (gateDirect || (sq >= SQUARE(std::max(trigger, info.startRadius)))) continue;  // 2026-11-30: start_radius (was recruit_radius)
+				}
+				// Only a threat that can start (a double heavy, or one an allied group is
+				// going in on) is a candidate, so a nearer single heavy cannot block it.
+				if (AllySnipeCount(circuit, e->GetId(), {}, 0.f, frame).going == 0) {
+					const CEnemyUnit* w = nullptr;
+					const float sh = DoubleHeavyShare(circuit, military, enemyMgr, e, pos, frame, w);
+					if ((w == nullptr) || (sh <= info.doubleHeavyOverlap)) continue;
+				}
+				if (skipped(e->GetId())) continue;
+				// Owner 2026-11-30 (Hades Ponds 37-44 min, Ambassadors sent to a deep ghost
+				// Persecutor): a high-priority target already in this launcher's range comes
+				// first, then the nearest one to it; the fallback tier (owner 2026-11-24:
+				// Pulsar/Bulwark/Bastion, then Persecutor/Rattlesnake/Eviscerator) and a clear
+				// firing spot only break ties. The old "a threat others already work on counts
+				// at half distance" bonus is gone: with the 750/400 call it pulled launchers
+				// past nearer targets to a far group's threat.
+				const bool inRange = sq <= SQUARE(ArtyReachTo(circuit, cdef, pos, e->GetPos(), range));   // owner 2026-12-06: true reach
+				int clear = lazyClear ? -1 : int(clearOf(e));
+				int rank = std::numeric_limits<int>::max();
+				auto rit = info.threatRank.find(e->GetCircuitDef()->GetId());
+				if (rit != info.threatRank.end()) rank = rit->second;
+				// Same order as the old single expression: in range first, then 1 elmo^2 nearer, then (a tie)
+				// the lower fallback tier, then a clear spot over none.
+				bool better;
+				if (pBest == nullptr) {
+					better = true;
+				} else if (inRange != pInRange) {
+					better = inRange;
+				} else if (sq < pSq - 1.f) {
+					better = true;
+				} else if (!(std::abs(sq - pSq) <= 1.f)) {
+					better = false;
+				} else if (rank != pRank) {
+					better = rank < pRank;
+				} else {
+					if (pClear < 0) pClear = int(clearOf(pBest));
+					if (pClear == 0) {
+						if (clear < 0) clear = int(clearOf(e));
+						better = (clear == 1);
+					} else {
+						better = false;
+					}
+				}
+				if (better) {
+					pSq = sq;
+					pBest = e;
+					pDirect = direct;
+					pClear = clear;
+					pRank = rank;
+					pInRange = inRange;
+				}
 			}
-			// Only a threat that can start (a double heavy, or one an allied group is
-			// going in on) is a candidate, so a nearer single heavy cannot block it.
-			if (AllySnipeCount(circuit, e->GetId(), {}, 0.f, frame).going == 0) {
-				const CEnemyUnit* w = nullptr;
-				const float sh = DoubleHeavyShare(military, enemyMgr, e, pos, frame, w);
-				if ((w == nullptr) || (sh <= info.doubleHeavyOverlap)) continue;
-			}
-			if (skipped(e->GetId())) continue;
-			// Owner 2026-11-30 (Hades Ponds 37-44 min, Ambassadors sent to a deep ghost
-			// Persecutor): a high-priority target already in this launcher's range comes
-			// first, then the nearest one to it; the fallback tier (owner 2026-11-24:
-			// Pulsar/Bulwark/Bastion, then Persecutor/Rattlesnake/Eviscerator) and a clear
-			// firing spot only break ties. The old "a threat others already work on counts
-			// at half distance" bonus is gone: with the 750/400 call it pulled launchers
-			// past nearer targets to a far group's threat.
-			const bool inRange = sq <= SQUARE(ArtyReachTo(circuit, cdef, pos, e->GetPos(), range));   // owner 2026-12-06: true reach
-			const bool clear = clearSpot(e);
-			int rank = std::numeric_limits<int>::max();
-			auto rit = info.threatRank.find(e->GetCircuitDef()->GetId());
-			if (rit != info.threatRank.end()) rank = rit->second;
-			const bool better = (best == nullptr)
-				|| (inRange && !bestInRange)
-				|| ((inRange == bestInRange) && ((sq < bestSq - 1.f)
-					|| ((std::abs(sq - bestSq) <= 1.f) && ((rank < bestRank) || ((rank == bestRank) && clear && !bestClear)))));
-			if (better) {
-				bestSq = sq;
-				best = e;
-				bestDirect = direct;
-				bestClear = clear;
-				bestRank = rank;
-				bestInRange = inRange;
+			outBest = pBest;
+			outDirect = pDirect;
+		};
+		{
+			int clearNew = 0;
+			if (!ArtyVerifyOn()) {
+				pick(snipeIdx.unitHeavies, [](const CEnemyUnit* e) { return e; }, true, best, bestDirect, clearNew);
+			} else {
+				const auto t0 = ArtyClock::now();
+				pick(snipeIdx.unitHeavies, [](const CEnemyUnit* e) { return e; }, true, best, bestDirect, clearNew);
+				const double n = ArtyMsSince(t0);
+				const CEnemyUnit* oldBest = nullptr;
+				bool oldDirect = true;
+				int clearOld = 0;
+				const auto t1 = ArtyClock::now();
+				pick(enemyMgr->GetEnemyUnits(), [](const auto& kv) { return static_cast<const CEnemyUnit*>(kv.second); }, false,
+						oldBest, oldDirect, clearOld);
+				const double o = ArtyMsSince(t1);
+				char buf[200];
+				std::snprintf(buf, sizeof(buf), "unit %i new %i old %i clearSpot calls new %i old %i", unit->GetId(),
+						(best != nullptr) ? best->GetId() : -1, (oldBest != nullptr) ? oldBest->GetId() : -1, clearNew, clearOld);
+				ArtyVerifyRecord(circuit, "snipe_stage0_pick", (best != oldBest) || ((best != nullptr) && (bestDirect != oldDirect)), n, o, buf);
 			}
 		}
 		if (best == nullptr) {
@@ -2638,7 +3046,7 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 		const SAllySnipeCount ally = AllySnipeCount(circuit, best->GetId(), {pos}, info.recruitRadius, frame);
 		if (ally.going == 0) {
 			const CEnemyUnit* with = nullptr;
-			const float share = DoubleHeavyShare(military, enemyMgr, best, pos, frame, with);
+			const float share = DoubleHeavyShare(circuit, military, enemyMgr, best, pos, frame, with);
 			if ((with == nullptr) || (share <= info.doubleHeavyOverlap)) {
 				return false;
 			}
@@ -2730,18 +3138,37 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 	}
 
 	// Hazards: every known threat structure, plus (avoid_other_porc) other armed
-	// ground-hitting porc with a reach up to 2000. O(known enemies).
+	// ground-hitting porc with a reach up to 2000. Owner 2026-12-16 (redesign): over the index's identified
+	// structures (the map's order; the old loop over every known enemy dropped every mobile one itself).
+	// O(known structures).
 	std::vector<SSnipeHazard> hazards;
-	for (const auto& kv : enemyMgr->GetEnemyUnits()) {
-		const CEnemyUnit* e = kv.second;
-		if (!SnipeAlive(e) || e->IsBeingBuilt()) continue;   // owner 2026-12-04: 20 s build grace
+	auto hazardOf = [&info, &hazards](const CEnemyUnit* e) {
+		if (!SnipeAlive(e) || e->IsBeingBuilt()) return;   // owner 2026-12-04: 20 s build grace
 		const CCircuitDef* edef = e->GetCircuitDef();
-		if (edef->IsMobile()) continue;
+		if (edef->IsMobile()) return;
 		const bool isThreat = info.threats.count(edef->GetId()) > 0;
-		if (!isThreat && (!info.avoidOtherPorc || !edef->HasSurfToLand())) continue;
+		if (!isThreat && (!info.avoidOtherPorc || !edef->HasSurfToLand())) return;
 		const float r = edef->GetMaxRange(CCircuitDef::RangeType::LAND);
-		if ((r <= 0.f) || (!isThreat && (r > 2000.f))) continue;
+		if ((r <= 0.f) || (!isThreat && (r > 2000.f))) return;
 		hazards.push_back({e->GetPos(), SQUARE(r + info.threatMargin), e->GetId(), isThreat});
+	};
+	{
+		const auto t0 = ArtyClock::now();
+		for (const CEnemyUnit* e : ArtyIndex(circuit).unitStatics) hazardOf(e);
+		if (ArtyVerifyOn()) {
+			const double n = ArtyMsSince(t0);
+			std::vector<SSnipeHazard> fresh;
+			fresh.swap(hazards);
+			const auto t1 = ArtyClock::now();
+			for (const auto& kv : enemyMgr->GetEnemyUnits()) hazardOf(kv.second);
+			const double o = ArtyMsSince(t1);
+			bool differ = fresh.size() != hazards.size();
+			for (size_t i = 0; !differ && (i < fresh.size()); ++i) differ = (fresh[i].id != hazards[i].id);
+			char buf[120];
+			std::snprintf(buf, sizeof(buf), "unit %i new %u old %u hazards", unit->GetId(), unsigned(fresh.size()), unsigned(hazards.size()));
+			ArtyVerifyRecord(circuit, "snipe_hazards", differ, n, o, buf);
+			hazards.swap(fresh);
+		}
 	}
 	// Outside every hazard but `except`; threatsOnly for walk checks.
 	auto safeAt = [&hazards](const AIFloat3& p, int except, bool threatsOnly) {
@@ -2998,7 +3425,7 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 		// double_heavy_overlap is double heavy. Shares cached per pair ~10 s.
 		// O(known enemies + 480 per new pair).
 		const CEnemyUnit* dhWith = nullptr;
-		const float dhShare = DoubleHeavyShare(military, enemyMgr, threat,
+		const float dhShare = DoubleHeavyShare(circuit, military, enemyMgr, threat,
 				(st.spotFor == st.threat) ? st.spot : pos, frame, dhWith);
 		const bool doubleHeavy = (dhWith != nullptr) && (dhShare > info.doubleHeavyOverlap);
 		if ((dhWith != nullptr) && (st.dhLoggedFor != st.threat)) {

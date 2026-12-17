@@ -29,6 +29,7 @@ enum Phase {
     ESCORT_CONTROLLER, // D-509: anti-air escort controller loop
     REZZER_CONTROLLER, // D-514: repair crew controller loop
     AIR_STRIKE_TARGET,
+    ARTY_EXECUTE, ARTY_SNIPE_STEP, ARTY_APPROACH, ARTY_INDEX, // owner 2026-12-16: CArtilleryTask::Execute, ArtySnipeStep, ArtyApproach99, CArtyEnemyIndex build
     PHASE_COUNT
 };
 extern const bool enabled;

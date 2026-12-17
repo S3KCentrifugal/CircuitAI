@@ -10,6 +10,7 @@
 
 #include "module/TaskModule.h"
 #include "setup/DefenceData.h"
+#include "task/fighter/ArtyEnemyIndex.h"
 #include "task/fighter/FighterTask.h"
 #include "task/fighter/SquadRecovery.h"
 #include "task/static/DebugStrike.h"
@@ -686,6 +687,12 @@ public:
 		// picked target is kept radar_keep_seconds after it drops out, with no stop order.
 		bool radarDriftPad = true;
 		int radarKeepFrames = 3 * 30;
+		// Owner 2026-12-16 ("find and remember targets and update only for movement/nonmovement"): ArtyApproach99
+		// keeps its target and spot and searches again only when the launcher moved approach_refresh_move, the
+		// target moved 32 or left the candidates, the spot became unsafe, the known structures changed, or
+		// approach_refresh_seconds passed. 0 seconds: search on every call (the old behaviour).
+		int approachRefreshFrames = 3 * 30;
+		float approachRefreshMove = 96.f;
 		std::vector<int> targetingFacilityDefs;
 		mutable float radarError = 96.f;     // cached OwnRadarError (ArtilleryTask.cpp)
 		mutable int radarErrorFrame = -100000;
@@ -769,6 +776,12 @@ public:
 		std::vector<std::pair<int, int>> approachSkip;
 		springai::AIFloat3 approachStallPos;
 		int approachStallFrame = -1;
+		int approachMemoFrame = -1;     // owner 2026-12-16: last full approach search (frame), -1 none
+		springai::AIFloat3 approachMemoPos;     // ... where the launcher stood
+		springai::AIFloat3 approachMemoTgtPos;  // ... where its target stood
+		uint64_t approachMemoStatics = 0;  // ... the known structures (CArtyEnemyIndex::staticsHash)
+		int approachMemoTarget = -1;       // ... the target it chose (enemy id)
+		springai::AIFloat3 approachMemoSpot;    // ... and the spot
 		int holdLogKey = -1;      // 2026-11-08 hold before move: last logged reason (target id) ...
 		int holdLogFrame = -1;    // ... and when (one line per change or per 10 s)
 		int skipLogFrame = -1;    // ghost-skip reason lines, at most one per 10 s per unit
@@ -818,6 +831,8 @@ public:
 	// Double-heavy shares per (aimed, other) heavy pair: value, frame computed.
 	// Recomputed after ~10 s; pairs of dead heavies are dropped with the states.
 	std::unordered_map<uint64_t, std::pair<float, int>>& GetArtySnipeOverlaps() { return artySnipeOverlaps; }
+	// Owner 2026-12-16: the per-frame enemy picture the artillery helpers share (ArtyEnemyIndex.h).
+	CArtyEnemyIndex& GetArtyEnemyIndex() { return artyEnemyIndex; }
 	// A def whose escort is rationed: a mobile radar or jammer.
 	bool IsSensorUnit(const CCircuitDef* cdef) const;
 	// Live sensors already escorting `task`.
@@ -1135,6 +1150,7 @@ private:
 	SArtySnipeInfo artySnipeInfo;
 	std::unordered_map<int, SArtySnipeState> artySnipeStates;
 	std::unordered_map<uint64_t, std::pair<float, int>> artySnipeOverlaps;
+	CArtyEnemyIndex artyEnemyIndex;
 	int artySnipePrune = 0;
 
 	unsigned int preventCount = 0;

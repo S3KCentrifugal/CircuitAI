@@ -203,6 +203,8 @@ private:
 public:
 	CEnemyInfo* GetEnemyInfo(ICoreUnit::Id unitId) const;
 	const EnemyInfos& GetEnemyInfos() const { return enemyInfos; }
+	// Owner 2026-12-16: bumped whenever this AI creates or deletes a CEnemyInfo (CArtyEnemyIndex validity).
+	unsigned GetEnemyInfoEpoch() const { return enemyInfoEpoch; }
 
 	CAllyTeam* GetAllyTeam() const { return allyTeam; }
 
@@ -222,6 +224,7 @@ private:
     OwnedDefinitionIndex ownedDefinitions;
     unsigned int ownedUnitRevision = 0;
 	EnemyInfos enemyInfos;  // owner
+	unsigned enemyInfoEpoch = 0;
 	CAllyTeam* allyTeam;
 	bool isAllyTeamInit;
 

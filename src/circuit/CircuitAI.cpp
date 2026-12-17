@@ -1904,6 +1904,7 @@ std::pair<CEnemyInfo*, bool> CCircuitAI::RegisterEnemyInfo(ICoreUnit::Id unitId,
 
 	unit = new CEnemyInfo(data);
 	enemyInfos[unitId] = unit;
+	++enemyInfoEpoch;
 
 	return std::make_pair(unit, true);
 }
@@ -1917,6 +1918,7 @@ CEnemyInfo* CCircuitAI::RegisterEnemyInfo(Unit* e)
 
 	CEnemyInfo* unit = new CEnemyInfo(data);
 	enemyInfos[unit->GetId()] = unit;
+	++enemyInfoEpoch;
 
 	return unit;
 }
@@ -1926,6 +1928,7 @@ void CCircuitAI::UnregisterEnemyInfo(CEnemyInfo* enemy)
 	allyTeam->UnregisterEnemyUnit(enemy->GetData(), this);
 	enemyInfos.erase(enemy->GetId());
 	delete enemy;
+	++enemyInfoEpoch;
 }
 
 void CCircuitAI::CreateFakeEnemy(int weaponId, const AIFloat3& startPos, const AIFloat3& dir)

@@ -28,7 +28,8 @@ constexpr std::array<const char*, PHASE_COUNT> names{
     "skirmisher-controller", "battle-group-decision",
     "support-controller",
     "factory-corridor", "ranged-history",
-    "artillery-update", "artillery-query", "escort-controller", "rezzer-controller", "air-strike-target"
+    "artillery-update", "artillery-query", "escort-controller", "rezzer-controller", "air-strike-target",
+    "arty-execute", "arty-snipe-step", "arty-approach", "arty-index"
 };
 struct Stat {
     uint64_t calls = 0;

@@ -968,6 +968,9 @@ void CMilitaryManager::ReadConfig()
 		artySnipeInfo.holdBeforeMove = snipeArtyCfg.get("hold_before_move", true).asBool();
 		artySnipeInfo.radarDriftPad = snipeArtyCfg.get("radar_drift_pad", true).asBool();
 		artySnipeInfo.radarKeepFrames = int(std::max(0.f, snipeArtyCfg.get("radar_keep_seconds", 3.f).asFloat()) * FRAMES_PER_SEC);
+		// owner 2026-12-16: ArtyApproach99 keeps its target and spot between searches (0 s: search every call)
+		artySnipeInfo.approachRefreshFrames = int(std::max(0.f, snipeArtyCfg.get("approach_refresh_seconds", 3.f).asFloat()) * FRAMES_PER_SEC);
+		artySnipeInfo.approachRefreshMove = std::max(0.f, snipeArtyCfg.get("approach_refresh_move", 96.f).asFloat());
 		artySnipeInfo.targetingFacilityDefs.clear();
 		for (CCircuitDef& tdef : circuit->GetCircuitDefs()) {
 			if (tdef.GetDef()->IsTargetingFacility()) artySnipeInfo.targetingFacilityDefs.push_back(tdef.GetId());
