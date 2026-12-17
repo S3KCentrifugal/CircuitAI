@@ -203,8 +203,10 @@ private:
 public:
 	CEnemyInfo* GetEnemyInfo(ICoreUnit::Id unitId) const;
 	const EnemyInfos& GetEnemyInfos() const { return enemyInfos; }
-	// Owner 2026-12-16: bumped whenever this AI creates or deletes a CEnemyInfo (CArtyEnemyIndex validity).
+	// Owner 2026-12-16: bumped whenever this AI creates or deletes a CEnemyInfo (CArtyEnemyIndex validity);
+	// the static epoch only when that record's def is a structure (non-mobile) at the time.
 	unsigned GetEnemyInfoEpoch() const { return enemyInfoEpoch; }
+	unsigned GetStaticInfoEpoch() const { return staticInfoEpoch; }
 
 	CAllyTeam* GetAllyTeam() const { return allyTeam; }
 
@@ -225,6 +227,7 @@ private:
     unsigned int ownedUnitRevision = 0;
 	EnemyInfos enemyInfos;  // owner
 	unsigned enemyInfoEpoch = 0;
+	unsigned staticInfoEpoch = 0;
 	CAllyTeam* allyTeam;
 	bool isAllyTeamInit;
 

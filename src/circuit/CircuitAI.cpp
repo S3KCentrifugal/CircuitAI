@@ -1905,6 +1905,7 @@ std::pair<CEnemyInfo*, bool> CCircuitAI::RegisterEnemyInfo(ICoreUnit::Id unitId,
 	unit = new CEnemyInfo(data);
 	enemyInfos[unitId] = unit;
 	++enemyInfoEpoch;
+	if ((unit->GetCircuitDef() != nullptr) && !unit->GetCircuitDef()->IsMobile()) ++staticInfoEpoch;
 
 	return std::make_pair(unit, true);
 }
@@ -1919,6 +1920,7 @@ CEnemyInfo* CCircuitAI::RegisterEnemyInfo(Unit* e)
 	CEnemyInfo* unit = new CEnemyInfo(data);
 	enemyInfos[unit->GetId()] = unit;
 	++enemyInfoEpoch;
+	if ((unit->GetCircuitDef() != nullptr) && !unit->GetCircuitDef()->IsMobile()) ++staticInfoEpoch;
 
 	return unit;
 }
@@ -1926,6 +1928,7 @@ CEnemyInfo* CCircuitAI::RegisterEnemyInfo(Unit* e)
 void CCircuitAI::UnregisterEnemyInfo(CEnemyInfo* enemy)
 {
 	allyTeam->UnregisterEnemyUnit(enemy->GetData(), this);
+	if ((enemy->GetCircuitDef() != nullptr) && !enemy->GetCircuitDef()->IsMobile()) ++staticInfoEpoch;
 	enemyInfos.erase(enemy->GetId());
 	delete enemy;
 	++enemyInfoEpoch;

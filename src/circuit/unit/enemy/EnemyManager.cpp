@@ -83,6 +83,7 @@ CEnemyManager::~CEnemyManager()
 void CEnemyManager::ApplyAuthority(CCircuitAI* authority)
 {
 	circuit = authority;
+	++structureRevision;  // every def is re-pointed to the new authority's
 
 	for (auto& kv : enemyUnits) {
 		CEnemyUnit* enemy = kv.second;
@@ -364,6 +365,7 @@ bool CEnemyManager::UnitInLOS(CEnemyUnit* data)
 bool CEnemyManager::UnitInLOS(CEnemyUnit* data, CCircuitDef::Id unitDefId)
 {
 	CCircuitDef* cdef = circuit->GetCircuitDef(unitDefId);
+	StructureChanged(data->GetCircuitDef(), cdef);
 	data->SetCircuitDef(cdef);
 	data->SetCost(data->GetUnit()->GetRulesParamFloat("comm_cost", data->GetCost()));
 	(cdef->IsIgnore() || (data->GetUnit()->GetRulesParamFloat("ignoredByAI", 0.f) > 0.f)) ? data->SetIgnore() : data->ClearIgnore();
@@ -401,6 +403,7 @@ std::pair<CEnemyUnit*, bool> CEnemyManager::RegisterEnemyUnit(ICoreUnit::Id unit
 	data = new CEnemyUnit(unitId, e, cdef);  // TODO: Use std::shared_ptr
 
 	enemyUnits[unitId] = data;
+	StructureChanged(nullptr, cdef);
 	enemyUpdates.push_back(data);
 
 	if (isIgnore) {
@@ -420,6 +423,7 @@ CEnemyUnit* CEnemyManager::RegisterEnemyUnit(Unit* e)
 	if (data != nullptr) {
 		if ((data->GetCircuitDef() == nullptr) || data->GetCircuitDef()->GetId() != unitDefId) {
 			CCircuitDef* cdef = circuit->GetCircuitDef(unitDefId);
+			StructureChanged(data->GetCircuitDef(), cdef);
 			data->SetCircuitDef(cdef);
 			data->SetCost(data->GetUnit()->GetRulesParamFloat("comm_cost", data->GetCost()));
 			isIgnore |= cdef->IsIgnore();
@@ -438,6 +442,7 @@ CEnemyUnit* CEnemyManager::RegisterEnemyUnit(Unit* e)
 	data = new CEnemyUnit(unitId, e, cdef);
 
 	enemyUnits[unitId] = data;
+	StructureChanged(nullptr, cdef);
 	enemyUpdates.push_back(data);
 
 	if (isIgnore) {
@@ -474,9 +479,20 @@ bool CEnemyManager::IsRoleIndex(CCircuitDef::RoleT type, const char* who) const
 	return false;
 }
 
+void CEnemyManager::StructureChanged(const CCircuitDef* before, const CCircuitDef* after)
+{
+	if (((before != nullptr) && !before->IsMobile()) || ((after != nullptr) && !after->IsMobile())) {
+		++structureRevision;
+	}
+}
+
 void CEnemyManager::UnregisterEnemyUnit(CEnemyUnit* data)
 {
-	enemyUnits.erase(data->GetId());
+	auto it = enemyUnits.find(data->GetId());
+	if (it != enemyUnits.end()) {
+		StructureChanged(it->second->GetCircuitDef(), (it->second != data) ? data->GetCircuitDef() : nullptr);
+		enemyUnits.erase(it);
+	}
 	data->SetDying();
 }
 

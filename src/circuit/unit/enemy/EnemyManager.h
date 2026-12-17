@@ -80,7 +80,15 @@ public:
 
 	void UnregisterEnemyUnit(CEnemyUnit* data);
 	void DyingEnemy(CEnemyUnit* enemy, int frame);
+
+	// Owner 2026-12-16 (artillery index, ArtyEnemyIndex.h): bumped whenever an enemy structure (identified, non-mobile
+	// def) enters or leaves enemyUnits, or a record's def changes to or from a structure def; a list of structure
+	// records built at one value holds no freed or re-classified record while the value is unchanged (a record is
+	// deleted only after UnregisterEnemyUnit took it out of enemyUnits).
+	unsigned GetStructureRevision() const { return structureRevision; }
 private:
+	void StructureChanged(const CCircuitDef* before, const CCircuitDef* after);
+	unsigned structureRevision = 0;
 	void DyingEnemy(CEnemyUnit* enemy);
 	void DeleteEnemyUnit(CEnemyUnit* data);
 	// Owner 2026-11-04 18:32Z: a ghost structure whose own wreck now lies at its
