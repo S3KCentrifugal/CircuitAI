@@ -101,6 +101,9 @@ namespace TechRushSquad {
         aiMilitaryMgr.BattleSquadLaunch(squad);
         BattleSquads::Track(squad, rally);
         BattleSquads::LeadByAnchor(squad);   // owner 2026-12-17: lane progress from the squad, not a straggler
+        // Owner 2026-12-17 (headless Kolmogorov: a rush squad's lane check swapped it to a lane it joined by land
+        // 3,000 elmos back toward its own base): the rush squad keeps the lane it launched on.
+        BattleSquads::KeepLane(squad);
         GenericHelpers::LogUtil("[TECH][RushSquad] battle squad " + squad + " moves out with " + alive + " unit(s) after "
             + ((ai.frame - started) / SECOND) + " s (" + (full ? "rush units out" : "deadline, " + expected + " rush expected") + ", "
             + SquadUtility::Waiting(squad) + " utility still coming)", 1);
