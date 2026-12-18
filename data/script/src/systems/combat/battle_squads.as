@@ -260,8 +260,23 @@ namespace BattleSquads {
         const int i = ids.find(squad);
         return i < 0 ? -1 : laneTeams[uint(i)];
     }
+    // Owner 2026-12-17 (headless Kolmogorov: a t3 rush squad stood 10+ min at the end of its march, 91 elmos short of
+    // its lane goal, because the goal is measured from its first member, a straggler stuck ~700 elmos back): squads
+    // listed here measure their lane progress (and lane-end arrival) from the furthest of that member and the
+    // squad's anchor. tech_rush_squad.as lists its squad on launch. O(listed).
+    array<int> anchorLed;
+    void LeadByAnchor(int squad) { if (squad >= 0 && anchorLed.find(squad) < 0) anchorLed.insertLast(squad); }
+    // The member position, or the squad's anchor when listed and nearer `ahead` (lane end) or further on `path`.
+    AIFloat3 LeadPos(int squad, const AIFloat3 &in member, const AIFloat3 &in ahead) {
+        if (anchorLed.find(squad) < 0) return member;
+        const AIFloat3 a = aiMilitaryMgr.BattleSquadPosition(squad);
+        if (a.x < 0.0f || ahead.x < 0.0f) return member;
+        return a.SqDistance2D(ahead) < member.SqDistance2D(ahead) ? a : member;
+    }
 
     void Untrack(uint i) {
+        const int led = anchorLed.find(ids[i]);
+        if (led >= 0) anchorLed.removeAt(uint(led));
         const int kept = keepLane.find(ids[i]);
         if (kept >= 0) keepLane.removeAt(uint(kept));
         ids.removeAt(i); goals.removeAt(i); lanes.removeAt(i); switchedAt.removeAt(i); nextCheck.removeAt(i);
@@ -285,7 +300,13 @@ namespace BattleSquads {
             if (m is null) continue;
             const bool dive = committedPush[i] || aiMilitaryMgr.BattleSquadDive(squad) == 1;
             // owner 2026-12-03: every squad chains, a diving one too once it reaches its backline start
-            if (Global::BattleSquads::Chain) Chain(uint(i), m.GetPos(ai.frame), dive);
+            AIFloat3 chainPos = m.GetPos(ai.frame);
+            if (anchorLed.find(squad) >= 0) {
+                AIFloat3 end = chainKind[i] != CHAIN_NONE ? chainEnd[i] : AIFloat3(-1.0f, 0.0f, -1.0f);
+                if (chainKind[i] == CHAIN_NONE && chainRetry[i] < 0 && !CurrentEnd(uint(i), dive, end)) end = AIFloat3(-1.0f, 0.0f, -1.0f);
+                chainPos = LeadPos(squad, chainPos, end);
+            }
+            if (Global::BattleSquads::Chain) Chain(uint(i), chainPos, dive);
             const bool chained = chainKind[i] != CHAIN_NONE || chainRetry[i] >= 0;
             if (!dive && !chained && Global::BattleSquads::LaneSwitch && ai.frame >= nextCheck[i] && keepLane.find(squad) < 0) {
                 nextCheck[i] = ai.frame + AiMax(1, Global::BattleSquads::LaneCheckSeconds) * SECOND;
@@ -302,7 +323,7 @@ namespace BattleSquads {
                 } else goal = Backline(m.GetPos(ai.frame), goals[i]);
             } else if (chainKind[i] != CHAIN_NONE) {
                 // owner 2026-12-03: down the chained lane toward its end, two samples ahead
-                const int k = ChainSample(chainKind[i], chainId[i], chainReverse[i], m.GetPos(ai.frame));
+                const int k = ChainSample(chainKind[i], chainId[i], chainReverse[i], LeadPos(squad, m.GetPos(ai.frame), chainEnd[i]));
                 goal = ChainPoint(chainKind[i], chainId[i], chainReverse[i], float(AiMin(SAMPLES, k + 2)) / float(SAMPLES));
             } else if (chainRetry[i] >= 0) {
                 goal = chainEnd[i];   // no lane left near it: hold at the last end reached
@@ -340,6 +361,12 @@ namespace BattleSquads {
                 // ahead of the lead gun, whose own place then sits LaneAhead behind the anchor: the goal was the anchor
                 // itself and the squad stood. The place is the anchor's when it lies on the lane ahead of the lead's.
                 if (Global::BattleSquads::LaneFromAnchor) at = AnchorPlace(squad, path, at);
+                if (anchorLed.find(squad) >= 0) {
+                    const AIFloat3 a = aiMilitaryMgr.BattleSquadPosition(squad);
+                    float offA;
+                    const float atA = a.x < 0.0f ? -1.0f : CoverageLanes::Progress(path, a, offA);
+                    if (atA > at) { at = atA; off = offA; }
+                }
                 int index;
                 // owner 2026-12-16 circuitous routes: a place on the lane across water joins the lane where the squad
                 // reaches it by land
@@ -363,7 +390,7 @@ namespace BattleSquads {
                 }
                 goal = CoverageLanes::PointAt(path, at + Global::BattleSquads::LaneAhead, index);
             } else if (lanes[i] >= 0) {
-                const AIFloat3 pos = m.GetPos(ai.frame);
+                const AIFloat3 pos = LeadPos(squad, m.GetPos(ai.frame), aiBattle.GetLanePoint(lanes[i], 1.0f));
                 goal = aiBattle.GetLanePoint(lanes[i], float(AiMin(SAMPLES, NearestSample(lanes[i], pos) + 2)) / float(SAMPLES));
             } else goal = Military::AiGroundObjective(m, goals[i]);
             goals[i] = goal;
