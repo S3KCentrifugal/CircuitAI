@@ -2644,6 +2644,11 @@ void CBattleSquads::Place(Squad& s, const BattleSquadTemplate& t, const AIFloat3
             Member& m = *items[i].m;
             if (fireMode && rank != Rank::UTILITY && FireStep(s, t, m, items[i].unit, frame)) continue;
             if (!moves && Valid(m.sent)) continue;
+            // Owner 2026-12-17 march_step ("large 300-800 elmo movement commands", not many small ones): marching,
+            // a member keeps the advance order it was sent until the squad's next march step. O(1).
+            // A member that went idle on arrival (its task re-asked, m.sent cleared) waits there for the next step.
+            if (s.marching && Valid(m.sentGoal) && m.sentOrder == Order::ADVANCE && m.sentFrame >= s.marchFrame
+                && (Valid(m.sent) || items[i].unit->GetPos(frame).SqDistance2D(m.sentGoal) <= t.marchArrive * t.marchArrive)) continue;
             // Each gun at its own reach along the axis, its lateral place kept (slotOf).
             const ranged::Point slot = slotOf(allTerrain(items[i].unit) ? plannedCentre : rowCentre, i);
             AIFloat3 point(slot.x, 0.f, slot.z);
