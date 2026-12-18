@@ -274,6 +274,15 @@ struct BattleSquadTemplate {
     //                     move would pick (TerrainManager::SnapIslandGoal, 480 elmos), so the squad sends the order
     //                     the unit will follow and logs it. 0: as before.
     float advanceRoute = 1.f, islandSlots = 1.f;
+    // Owner 2026-12-17 ("they should move down the lane with large 300-800 elmo movement commands towards the enemy
+    // until the myrmidons are firing"; the Daedalus/Myrmidon squad got a new small order every decision):
+    //   march_step        > 0: while no armed member has an enemy within its own weapon reach (+ march_reach_margin),
+    //                     the squad marches: it keeps ADVANCE (no attack standoff), its anchor jumps march_step elmos
+    //                     down the land route to its lane goal only once every armed member stands within
+    //                     march_arrive of the order it was sent (or march_timeout seconds passed), and the rows keep
+    //                     their planned places (no leash, trail or move lead), so each member gets one order per
+    //                     step. 0: as before.
+    float marchStep = 0.f, marchArrive = 250.f, marchTimeout = 45.f, marchReachMargin = 50.f;
     // Opt-in defensive movement; all tuning remains in behaviour.json.
     float brushAngle = 0.65f, brushSeconds = 14.f, brushLoss = .2f, brushHurt = .65f;
     float repairDone = .995f, repairBehind = 500.f, heavyMargin = 100.f, guardRadius = 500.f;
@@ -543,6 +552,7 @@ private:
         Rank rank = Rank::SCREEN;
         springai::AIFloat3 sent = springai::AIFloat3(-1.f, 0.f, -1.f);
         springai::AIFloat3 sentNext = springai::AIFloat3(-1.f, 0.f, -1.f); // paired Brush MOVE continuation
+        springai::AIFloat3 sentGoal = springai::AIFloat3(-1.f, 0.f, -1.f); // owner 2026-12-17: the order point after snaps
         int fireFrame = -100000;
         int sentFrame = -100000;  // owner 2026-11-29: when its slot was last sent (displaced-member resend)
         int joined = 0;  // frame it joined (the loss log's field life)
@@ -682,6 +692,17 @@ private:
         std::vector<float> goalDist;
         springai::AIFloat3 goalFieldAt = springai::AIFloat3(-1.f, 0.f, -1.f);
         int goalFieldFrame = -100000, goalFieldCls = -1, advanceLog = -1;
+        // Owner 2026-12-17 march_step: marching this decision, the frame of the last march step, the launch frame,
+        // the orders sent since launch, march steps taken, the first frame a member had an enemy in reach (-1 none)
+        // and where the squad's centre stood at launch.
+        bool marching = false;
+        int marchFrame = -100000, launchFrame = -1, ordersSent = 0, marchSteps = 0, reachFrame = -1;
+        springai::AIFloat3 launchCentre = springai::AIFloat3(-1.f, 0.f, -1.f);
+        // Owner 2026-12-17 (headless Kolmogorov k4): aims whose standoff point the bound members reach only by a long
+        // land bypass, refused until a frame with every aim within 800 elmos of it; and the next frame one may be logged.
+        struct Refused { int id, until; springai::AIFloat3 pos; };
+        std::vector<Refused> refusedAims;
+        int refuseLog = -1;
     };
 
     // Owner 2026-12-14 shelled_*: prunes old shells, updates shelledSince; true once shelled for `seconds`.
@@ -752,6 +773,11 @@ private:
     bool FortStandOff(const Squad& s, const CCircuitUnit* unit, springai::AIFloat3& point);
     std::vector<FortGun> forts;
     float fortMargin = 0.f;
+    // Owner 2026-12-17: a place for the squad (an anchor), not a target: true when the members the land class binds
+    // reach it only by a land route over max_detour x the straight line + 256 (or not at all) and it is over 256
+    // from them. No reach exemption: a gun across a ridge does not fire from where it stands. O(M).
+    bool OffRoute(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& p, float* routeOut = nullptr,
+        float* straightOut = nullptr);
     // retarget: a new push target, sent at once past the correction_seconds gate (MaySend).
     void PlaceReservePush(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& target, bool retarget, int frame);
     // Collapse advance helpers: the lane is clear of armed enemies (O(K x L) over every contact and ghost, every
@@ -790,6 +816,7 @@ private:
     std::vector<int> nearby;                  // reused contact buffer
     std::vector<int> seekBuffer;              // move cap: reused seek query buffer
     std::vector<int> fireNearby;              // reused: FireStep's contacts in one member's reach
+    std::vector<int> marchNearby;             // owner 2026-12-17 march_step: contacts in one member's reach
     std::vector<springai::AIFloat3> gunSpots; // reused: this decision's gun positions (mobile_reach_margin)
     std::vector<CCircuitUnit*> reserveGuns;   // reused: a reserve's listed guns on its route (snipe)
     std::vector<int> pressureIndex;           // id -> current snapshot slot, rebuilt on each pressure query

@@ -359,6 +359,7 @@
 		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
 		// owner 2026-12-16: on until the guns are dead (break_size 0: never walks home broken)
 		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
+		"march_step": 700, "march_arrive": 250, "march_timeout": 45,
 		"ghost_margin": 50, "ghost_max_range": 1800, "period": 1, "log": 1
 	},
 	// Owner 2026-12-12: "the razorback/vanguard and shiva/catapult t3 battlegroups have the razorbacks and shivas
@@ -391,6 +392,7 @@
 		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
 		// owner 2026-12-16: on until the guns are dead (break_size 0: never walks home broken)
 		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
+		"march_step": 700, "march_arrive": 250, "march_timeout": 45,
 		"ghost_margin": 50, "ghost_max_range": 1800, "period": 1, "log": 1
 	},
 	// Owner 2026-12-12 later: "make it so daedalus don't get so far ahead of the myrmidons they screen for". Legion's
@@ -422,6 +424,7 @@
 		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
 		// owner 2026-12-16: on until the guns are dead (break_size 0: never walks home broken)
 		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
+		"march_step": 700, "march_arrive": 250, "march_timeout": 45,
 		"ghost_margin": 50, "ghost_max_range": 1800, "period": 1, "log": 1
 	},
 	// pure heavy: Titan / Juggernaut / Sol Invictus in front, radar, jammer and flak trailing them
