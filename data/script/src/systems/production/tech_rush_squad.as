@@ -23,6 +23,11 @@ namespace TechRushSquad {
     array<string> rushNames;
     AIFloat3 rally;
 
+    // Owner 2026-12-17 (Kolmogorov AI 8): a rush unit waiting at the rally for the rest (T3 unstick skips it). O(members).
+    bool Holds(CCircuitUnit@ u) {
+        return squad >= 0 && u !is null && members.find(u.id) >= 0;
+    }
+
     bool Enabled() {
         return Global::RoleSettings::Tech::T3RushSquad && BattleSquads::Has("t3_rush");
     }

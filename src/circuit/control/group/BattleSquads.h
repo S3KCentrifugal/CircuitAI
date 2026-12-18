@@ -265,6 +265,15 @@ struct BattleSquadTemplate {
     // does not offset) before the squad pulls back; 0: any hit on a light gun. guns_hurt_leg > 0: that pull-back
     // is this many elmos (a short step, not withdraw_min..max), and no_retreat squads skip the shelled pull-out.
     float noRetreat = 0.f, gunsHurtSeconds = 0.f, gunsHurtTankyHealth = 0.f, gunsHurtFraction = 0.f, gunsHurtLeg = 0.f;
+    // Owner 2026-12-17 (Kolmogorov AI 8: a Daedalus + Myrmidon rush squad stepped its anchor straight over a ridge the
+    // tanks could not climb and shuttled 4 min):
+    //   advance_route     1: a squad with a ground class (not all-terrain) steps its advance anchor down the land
+    //                     route to its goal (the lane grid, least capable ground class), facing along the route;
+    //                     straight when the route is unknown. 0: straight, as before.
+    //   island_slots      1: a slot off the member's own ground island moves to the island cell the unit's own
+    //                     move would pick (TerrainManager::SnapIslandGoal, 480 elmos), so the squad sends the order
+    //                     the unit will follow and logs it. 0: as before.
+    float advanceRoute = 1.f, islandSlots = 1.f;
     // Opt-in defensive movement; all tuning remains in behaviour.json.
     float brushAngle = 0.65f, brushSeconds = 14.f, brushLoss = .2f, brushHurt = .65f;
     float repairDone = .995f, repairBehind = 500.f, heavyMargin = 100.f, guardRadius = 500.f;
@@ -667,6 +676,12 @@ private:
         springai::AIFloat3 gunCentre = springai::AIFloat3(-1.f, 0.f, -1.f);
         springai::AIFloat3 lastCentre = springai::AIFloat3(-1.f, 0.f, -1.f);
         int hitBackId = -1, hitBackFrame = -100000, hitBackLog = -1, lineFrame = -100000, lineLog = -1;
+        // Owner 2026-12-17: the longest ground reach among the members the land class binds (the field's seeds).
+        float landReach = 0.f;
+        // Owner 2026-12-17 advance_route: land distance field to the goal, its goal, frame and lane class.
+        std::vector<float> goalDist;
+        springai::AIFloat3 goalFieldAt = springai::AIFloat3(-1.f, 0.f, -1.f);
+        int goalFieldFrame = -100000, goalFieldCls = -1, advanceLog = -1;
     };
 
     // Owner 2026-12-14 shelled_*: prunes old shells, updates shelledSince; true once shelled for `seconds`.
@@ -691,10 +706,16 @@ private:
     // hovers, amphibians, ships and aircraft cross water and are left out), -1 none. A squad of all-terrain
     // walkers only is -1 too (owner 12-16: they need no route check). O(M).
     int LandClass(const Squad& s) const;
+    // Owner 2026-12-17: one member's ground rank: 0 vehicle, 1 bot, 2 all-terrain, 3 none (air, hover, amphibious).
+    int MemberRank(CCircuitUnit* unit) const;
+    static int RankClass(int rank);
+    // Owner 2026-12-17 advance_route: the squad's land distance field to `goal` for lane class cls, rebuilt when the
+    // goal moves 256+ elmos, the class changes or after 60 s. Null: no grid. O(N log N) per rebuild.
+    const std::vector<float>* GoalField(Squad& s, const springai::AIFloat3& goal, int cls, int frame);
     // Rebuilds the squad's land distance field when stale (detour_refresh, 20 s, class change). False: no field.
     bool EnsureLandField(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& centre, int frame);
-    // Straight distance from the member nearest `p`. O(M).
-    float NearestMember(const Squad& s, const springai::AIFloat3& p) const;
+    // Straight distance from the member nearest `p`; cls >= 0: only members that lane class binds. O(M).
+    float NearestMember(const Squad& s, const springai::AIFloat3& p, int cls = -1) const;
     // True when `p` is reached only by a land route over max_detour x the straight line (straight over
     // detour_min_distance and over the squad's longest ground reach). A point the lane grid does not reach at all
     // is left to GroundReachable (false). O(M).

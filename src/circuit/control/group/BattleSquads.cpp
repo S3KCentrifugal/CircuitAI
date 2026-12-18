@@ -141,6 +141,8 @@ const Lever LEVERS[] = {
     {"guns_hurt_tanky_health", &BattleSquadTemplate::gunsHurtTankyHealth, 0.f, 100000.f},
     {"guns_hurt_fraction", &BattleSquadTemplate::gunsHurtFraction, 0.f, 1.f},
     {"guns_hurt_leg", &BattleSquadTemplate::gunsHurtLeg, 0.f, 4000.f},
+    {"advance_route", &BattleSquadTemplate::advanceRoute, 0.f, 1.f},          // owner 2026-12-17 advance by land
+    {"island_slots", &BattleSquadTemplate::islandSlots, 0.f, 1.f},            // owner 2026-12-17 Kolmogorov AI 8
     {"brush_angle", &BattleSquadTemplate::brushAngle, .1f, 1.4f},
     {"brush_seconds", &BattleSquadTemplate::brushSeconds, 2.f, 60.f},
     {"brush_loss", &BattleSquadTemplate::brushLoss, .01f, .2f},
@@ -689,22 +691,42 @@ bool CBattleSquads::GroundReachable(const Squad& squad, const AIFloat3& target, 
     return false;
 }
 
+int CBattleSquads::MemberRank(CCircuitUnit* unit) const
+{
+    if (unit == nullptr || unit->IsDead()) return 3;
+    const CCircuitDef* def = unit->GetCircuitDef();
+    if (def == nullptr || def->IsAbleToFly()) return 3;
+    const auto* mt = ai->GetTerrainManager()->GetMobileTypeById(def->GetMobileId());
+    if (mt == nullptr || mt->canHover || mt->maxElevation < 0.f || mt->minElevation < -1000.f) return 3;
+    return mt->maxSlope > 0.8f ? 2 : (mt->maxSlope > 0.2f ? 1 : 0);
+}
+
+int CBattleSquads::RankClass(int rank)
+{
+    // owner 2026-12-16: all-terrain walkers need no route check; bots reach ground vehicles cannot (own classes)
+    return rank == 0 ? CBattleAnalysis::L_LAND : rank == 1 ? CBattleAnalysis::L_BOT : -1;
+}
+
 int CBattleSquads::LandClass(const Squad& s) const
 {
     int rank = 3;   // 0 vehicle, 1 bot, 2 all-terrain
-    auto* terrain = ai->GetTerrainManager();
     for (const Member& m : s.members) {
-        CCircuitUnit* unit = m.id >= 0 ? ai->GetTeamUnit(m.id) : nullptr;
-        if (unit == nullptr || unit->IsDead()) continue;
-        const CCircuitDef* def = unit->GetCircuitDef();
-        if (def == nullptr || def->IsAbleToFly()) continue;
-        const auto* mt = terrain->GetMobileTypeById(def->GetMobileId());
-        if (mt == nullptr || mt->canHover || mt->maxElevation < 0.f || mt->minElevation < -1000.f) continue;
-        rank = std::min(rank, mt->maxSlope > 0.8f ? 2 : (mt->maxSlope > 0.2f ? 1 : 0));
+        rank = std::min(rank, MemberRank(m.id >= 0 ? ai->GetTeamUnit(m.id) : nullptr));
         if (rank == 0) break;
     }
-    // owner 2026-12-16: all-terrain walkers need no route check; bots reach ground vehicles cannot (own classes)
-    return rank == 0 ? CBattleAnalysis::L_LAND : rank == 1 ? CBattleAnalysis::L_BOT : -1;
+    return RankClass(rank);
+}
+
+const std::vector<float>* CBattleSquads::GoalField(Squad& s, const AIFloat3& goal, int cls, int frame)
+{
+    CBattleAnalysis* battle = ai->GetBattle();
+    if (battle == nullptr || cls < 0 || !Valid(goal)) return nullptr;
+    if (s.goalDist.empty() || s.goalFieldCls != cls || !Valid(s.goalFieldAt)
+            || s.goalFieldAt.SqDistance2D(goal) > 256.f * 256.f || frame - s.goalFieldFrame >= 60 * FRAMES_PER_SEC) {
+        battle->LandDistance({goal}, cls, s.goalDist);
+        s.goalFieldAt = goal; s.goalFieldFrame = frame; s.goalFieldCls = cls;
+    }
+    return s.goalDist.empty() ? nullptr : &s.goalDist;
 }
 
 const std::vector<float>* CBattleSquads::HomeField(int cls, int frame)
@@ -780,24 +802,32 @@ bool CBattleSquads::EnsureLandField(Squad& s, const BattleSquadTemplate& t, cons
     if (cls == s.landCls && !s.landDist.empty() && Valid(s.landFrom)
             && s.landFrom.SqDistance2D(centre) < t.detourRefresh * t.detourRefresh
             && frame - s.landFrame < 20 * FRAMES_PER_SEC) return true;
+    // Owner 2026-12-17 (Kolmogorov AI 8): seeded only from the members the class binds. Seeded from every member,
+    // a Myrmidon over the ridge made aims beside it look near by land for the Daedalus tanks behind it.
     std::vector<AIFloat3> from;
     from.reserve(s.members.size());
+    float landReach = 0.f;
     for (const Member& m : s.members) {
         CCircuitUnit* unit = m.id >= 0 ? ai->GetTeamUnit(m.id) : nullptr;
-        if (unit != nullptr && !unit->IsDead()) from.push_back(unit->GetPos(frame));
+        if (unit == nullptr || unit->IsDead() || RankClass(MemberRank(unit)) != cls) continue;
+        from.push_back(unit->GetPos(frame));
+        if (m.rank != Rank::UTILITY)
+            landReach = std::max(landReach, unit->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND));
     }
+    s.landReach = landReach;
     battle->LandDistance(from, cls, s.landDist);
     s.landFrom = centre; s.landFrame = frame; s.landCls = cls;
     return !s.landDist.empty();
 }
 
-float CBattleSquads::NearestMember(const Squad& s, const AIFloat3& p) const
+float CBattleSquads::NearestMember(const Squad& s, const AIFloat3& p, int cls) const
 {
     const int frame = ai->GetLastFrame();
     float best = -1.f;
     for (const Member& m : s.members) {
         CCircuitUnit* unit = m.id >= 0 ? ai->GetTeamUnit(m.id) : nullptr;
         if (unit == nullptr || unit->IsDead()) continue;
+        if (cls >= 0 && RankClass(MemberRank(unit)) != cls) continue;
         const float d = unit->GetPos(frame).SqDistance2D(p);
         if (best < 0.f || d < best) best = d;
     }
@@ -807,9 +837,11 @@ float CBattleSquads::NearestMember(const Squad& s, const AIFloat3& p) const
 bool CBattleSquads::Circuitous(Squad& s, const BattleSquadTemplate& t, const AIFloat3& p, float* routeOut, float* straightOut)
 {
     if (t.maxDetour <= 0.f || s.landDist.empty()) return false;
-    const float straight = NearestMember(s, p);
-    // within the longest ground reach of the squad, the guns fire from where they stand: no route needed
-    if (straight < 0.f || straight <= std::max(t.detourMinDistance, s.reachMax)) return false;
+    // Owner 2026-12-17: measured from, and within the reach of, the members the land class binds (the Daedalus
+    // tanks, not a Myrmidon that climbed ahead): the field is seeded from them alone (EnsureLandField).
+    const float straight = NearestMember(s, p, s.landCls);
+    // within the longest ground reach of those members, they fire from where they stand: no route needed
+    if (straight < 0.f || straight <= std::max(t.detourMinDistance, s.landReach)) return false;
     const float route = ai->GetBattle()->LandDistanceAt(s.landDist, p);
     if (routeOut != nullptr) *routeOut = route;
     if (straightOut != nullptr) *straightOut = straight;
@@ -2105,7 +2137,20 @@ void CBattleSquads::Decide(Squad& s, int frame)
     } else if (s.order == Order::ADVANCE) {
         const AIFloat3 goal = GoalOf(s);   // owner 2026-12-16: the hunted enemy first
         if (!Valid(s.anchor)) s.anchor = centre;
-        face(squad_formation::Toward(P(s.anchor), P(goal), s.forward));
+        // Owner 2026-12-17 advance_route: the land distance field to the goal for the squad's ground class (null:
+        // straight, as before). The squad faces along the road ahead of its anchor, not across the ridge.
+        CBattleAnalysis* landBattle = t.advanceRoute > 0.f ? ai->GetBattle() : nullptr;
+        const std::vector<float>* gf = landBattle != nullptr ? GoalField(s, goal, LandClass(s), frame) : nullptr;
+        float routeToGoal = -1.f;
+        AIFloat3 roadAhead(-1.f, 0.f, -1.f);
+        if (gf != nullptr) {
+            routeToGoal = landBattle->LandDistanceAt(*gf, s.anchor);
+            if (routeToGoal >= 0.f) roadAhead = landBattle->LandDescend(*gf, s.anchor, std::max(t.paceStep, 256.f));
+        }
+        if (Valid(roadAhead) && roadAhead.SqDistance2D(s.anchor) > 32.f * 32.f)
+            face(squad_formation::Toward(P(s.anchor), P(roadAhead), s.forward));
+        else
+            face(squad_formation::Toward(P(s.anchor), P(goal), s.forward));
         // The slowest member's lag behind its place along the advance.
         float lag = 0.f;
         for (const Member& m : s.members) {
@@ -2118,10 +2163,31 @@ void CBattleSquads::Decide(Squad& s, int frame)
         const bool lagging = lag > t.paceTolerance;
         if (!lagging) s.waitSince = -1; else if (s.waitSince < 0) s.waitSince = frame;
         const bool waitOver = lagging && frame - s.waitSince >= int(t.waitSeconds * FRAMES_PER_SEC);
-        const float toGoal = std::sqrt(s.anchor.SqDistance2D(goal));
+        const float toGoal = routeToGoal >= 0.f ? routeToGoal : std::sqrt(s.anchor.SqDistance2D(goal));
         const float step = squad_formation::AdvanceStep(toGoal, lag, t.paceTolerance, t.paceStep, waitOver);
         AIFloat3 next(s.anchor.x + s.forward.x * step, 0.f, s.anchor.z + s.forward.z * step);
         CTerrainManager::CorrectPosition(next);
+        // Owner 2026-12-17 advance_route (Kolmogorov AI 8: the straight step put a Daedalus squad's anchor on a ridge
+        // its tanks reached only by a 7,500-elmo road, and the slots were snapped back and forth for 4 min): the step
+        // goes down the land route to the goal, from the anchor or, off the field, from the squad's centre.
+        // O(step / cell) plus a goal field rebuild (O(N log N), goal moved 256+ or 60 s).
+        if (gf != nullptr && step > 0.f) {
+            AIFloat3 p = landBattle->LandDescend(*gf, s.anchor, step);
+            if (!Valid(p)) p = landBattle->LandDescend(*gf, centre, step);
+            if (Valid(p)) {
+                CTerrainManager::CorrectPosition(p);
+                const AIFloat3 straightNext = next;
+                const float off = p.SqDistance2D(next);
+                next = p;
+                if (off > 64.f * 64.f) {
+                    if (t.log > 0.f && frame >= s.advanceLog) {
+                        s.advanceLog = frame + 30 * FRAMES_PER_SEC;
+                        ai->LOG("SQUAD: advance by land squad=%i anchor=%.0f,%.0f step=%.0f to=%.0f,%.0f (straight %.0f,%.0f) goal=%.0f,%.0f frame=%i",
+                            s.id, s.anchor.x, s.anchor.z, step, p.x, p.z, straightNext.x, straightNext.z, goal.x, goal.z, frame);
+                    }
+                }
+            }
+        }
         // Never step the utility or artillery rows into armed ghost reach; wait for sight there.
         const AIFloat3 rear(next.x + s.forward.x * s.rows.utility, 0.f, next.z + s.forward.z * s.rows.utility);
         const bool ghost = step > 0.f && std::max(GhostDepth(next, t.ghostMargin, t.ghostMaxRange),
@@ -2521,6 +2587,20 @@ void CBattleSquads::Place(Squad& s, const BattleSquadTemplate& t, const AIFloat3
                         if (t.log > 0.f) ai->LOG("SQUAD: slot unreachable squad=%i unit=%s %i why=%s at=%.0f,%.0f frame=%i (sent as planned)",
                             s.id, items[i].unit->GetCircuitDef()->GetDef()->GetName(), m.id, CTerrainManager::GroundReachName(why),
                             point.x, point.z, frame);
+                    }
+                }
+                // Owner 2026-12-17 island_slots (Kolmogorov AI 8: slots snapped "steep" here were then moved again by
+                // the unit's own goal check, "on another ground island", 600+ elmos back toward the gantry): the
+                // same island check the unit's move applies (CircuitUnit GroundGoal, 480 elmos), so the order sent
+                // is the one the unit follows. O(1) when the slot is on the unit's island; shared island map.
+                if (t.islandSlots > 0.f) {
+                    const char* islandWhy = "";
+                    const AIFloat3 before = order;
+                    if (terrain->SnapIslandGoal(items[i].unit, from, order, 480.f, islandWhy)) {
+                        order.y = area->GetElevationAt(order.x, order.z);
+                        if (t.log > 0.f) ai->LOG("SQUAD: slot island squad=%i unit=%s %i why=%s at=%.0f,%.0f to=%.0f,%.0f frame=%i",
+                            s.id, items[i].unit->GetCircuitDef()->GetDef()->GetName(), m.id, islandWhy,
+                            before.x, before.z, order.x, order.z, frame);
                     }
                 }
             }

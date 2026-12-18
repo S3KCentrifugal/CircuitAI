@@ -395,6 +395,8 @@ namespace T3Unstick {
     {
         const CCircuitDef@ d = b.circuitDef;
         if (d.IsAbleToFly() || d.IsRoleAny(Unit::Role::BUILDER.mask) || UnitHelpers::IsCommander(d)) return false;
+        // owner 2026-12-17: a battle squad member keeps the slot its squad gives it (or its rally while held)
+        if (aiMilitaryMgr.BattleSquadOf(b.id) >= 0 || TechRushSquad::Holds(b)) return false;
         IUnitTask@ t = b.task;
         if (t !is null && (t.IsExternalControlled() || t.GetType() == int(Task::Type::PLAYER)
             || t.GetType() == int(Task::Type::RETREAT))) return false;
@@ -403,6 +405,8 @@ namespace T3Unstick {
 
     void Nudge(CCircuitUnit@ u, const AIFloat3 &in pos)
     {
+        // owner 2026-12-17: a battle squad member is moved by its squad, not sent off alone toward an enemy start
+        if (u is null || aiMilitaryMgr.BattleSquadOf(u.id) >= 0 || TechRushSquad::Holds(u)) return;
         if (Move(u, pos, Global::T3Unstick::NudgeDistance))
             GenericHelpers::LogUtil("[T3Unstick] " + u.circuitDef.GetName() + " " + u.id + " sent toward the front", 2);
     }
@@ -537,6 +541,10 @@ namespace T3Unstick {
             }
             // a held heavy wave member waits at its rally on purpose (owner 2026-12-12); its 20 s starts at launch
             if (HeavyWave::Holds(u)) { h.anchorFrame = ai.frame; continue; }
+            // Owner 2026-12-17 (Kolmogorov AI 8): a TECH rush squad member held at its rally waits on purpose too
+            // (allies reclaimed 2 fusions for a held Daedalus). A launched battle squad member is placed by its squad
+            // (BattleSquads.cpp: pace, stall and slot snaps); only the engine's own give-up (h.signalled) counts for it.
+            if (!h.signalled && (TechRushSquad::Holds(u) || aiMilitaryMgr.BattleSquadOf(u.id) >= 0)) { h.anchorFrame = ai.frame; continue; }
             if (ai.frame < h.added + int(Global::T3Unstick::GraceSeconds) * SECOND) { h.anchorFrame = ai.frame; continue; }
             if (ai.frame < h.nextRound) continue;
             if (h.rounds >= Global::T3Unstick::MaxRounds) {

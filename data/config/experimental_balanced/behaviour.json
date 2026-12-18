@@ -215,6 +215,9 @@
         "static_reach_margin": 0, "mobile_reach_margin": 0, "target_memory_seconds": 10, "stall_seconds": 30,
         // owner 2026-12-18: a gun with a seen enemy inside its full true reach is not moved; it stops and fires (fire_hold_ground)
         "fire_hold_ground": 1, "shelled_by_guns": 1, "shelled_max_reach": 2500, "gun_line_hold": 1, "join_radius": 1200,
+        // owner 2026-12-17 (Kolmogorov AI 8: a Daedalus squad stepped straight over a ridge its tanks could not climb):
+        // advance by the land route to the goal, and island-check each slot as the unit's own move does
+        "advance_route": 1, "island_slots": 1,
         "break_size": 0, "size_max": 96, "merge_radius": 0, "home_radius": 1200,
         "ghost_margin": 50, "ghost_max_range": 1500, "period": 1, "log": 1
     },
