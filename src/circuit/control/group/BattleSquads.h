@@ -459,6 +459,13 @@ public:
     // is for the caller to replace. During Update (a script callback from a decision) the member is only
     // tombstoned (id -1) and pruned by the next decision, so the decision loop never sees an erase. O(M).
     bool Remove(int squad, int unitId);
+    // Owner 2026-12-21 (Kolmogorov: Daedalus tanks of a Daedalus + Myrmidon squad face a land route ~2x the Myrmidons'
+    // straight climb over the ridges): the members of ground rank `rank` (MemberRank: 0 vehicle, 1 bot, 2 all-terrain)
+    // leave `squad` for a new launched squad of template `tmpl` at their centre, on its route at once. -1 and no change
+    // when the template is unknown, no member has that rank, or either side would keep no armed (non-utility) member.
+    // O(M).
+    int Split(int squad, int rank, const std::string& tmpl, const std::string& label);
+    int MoveRank(CCircuitUnit* unit) const { return MemberRank(unit); }   // public MemberRank (script)
     // The squad's route for a member (null when the unit is in no squad). O(1) expected.
     IUnitTask* TaskFor(CCircuitUnit* unit);
     int SquadOf(int unitId) const;

@@ -436,6 +436,52 @@ bool CBattleSquads::Remove(int squad, int unitId)
     return true;
 }
 
+int CBattleSquads::Split(int squad, int rank, const std::string& tmpl, const std::string& label)
+{
+    const auto it = squads.find(squad);
+    const int index = TemplateIndex(tmpl);
+    if (it == squads.end() || index < 0) return -1;
+    const int frame = ai->GetLastFrame();
+    std::vector<int> leaving;
+    int armedLeaving = 0, armedStaying = 0;
+    AIFloat3 centre; int n = 0;
+    for (const Member& m : it->second.members) {
+        CCircuitUnit* unit = m.id >= 0 ? ai->GetTeamUnit(m.id) : nullptr;
+        if (unit == nullptr || unit->IsDead()) continue;
+        const bool armed = m.rank != Rank::UTILITY && unit->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND) > 0.f;
+        if (MemberRank(unit) == rank) {
+            leaving.push_back(m.id); centre += unit->GetPos(frame); ++n;
+            if (armed) ++armedLeaving;
+        } else if (armed) ++armedStaying;
+    }
+    if (n == 0 || armedLeaving == 0 || armedStaying == 0) return -1;
+    centre *= 1.f / float(n);
+    const int id = Create(tmpl, label, centre);
+    if (id < 0) return -1;
+    Squad& from = squads.find(squad)->second;   // std::map: references stay valid across emplace
+    Squad& into = squads.find(id)->second;
+    const BattleSquadTemplate& t = templates[into.tmpl];
+    for (int unitId : leaving) {
+        CCircuitUnit* unit = ai->GetTeamUnit(unitId);
+        const bool onRoute = from.route != nullptr && unit->GetTask() == from.route;
+        Remove(squad, unitId);
+        Member m;
+        m.id = unitId; m.rank = RankOf(t, unit->GetCircuitDef()); m.joined = frame;
+        into.members.push_back(m);
+        squadOf[unitId] = id;
+        if (onRoute) {
+            military->AssignTask(unit, EnsureRoute(into));
+            unit->TrySetFireState(CCircuitDef::FireType::OPEN);
+        } else {
+            Claim(into, unit);
+        }
+    }
+    Launch(id);
+    ai->LOG("SQUAD: split squad=%i team=%i into=%i template=%s rank=%i moved=%i armed=%i kept_armed=%i centre=%.0f,%.0f frame=%i",
+        squad, ai->GetTeamId(), id, tmpl.c_str(), rank, n, armedLeaving, armedStaying, centre.x, centre.z, frame);
+    return id;
+}
+
 // The squad's members go back to their ordinary tasks: the route ends, its
 // units go idle and MakeTask finds them in no squad.
 void CBattleSquads::Drop(int squadId, const char* why)

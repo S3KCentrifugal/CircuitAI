@@ -19,6 +19,7 @@
 #include "../../define.as"
 #include "../../unit.as"
 #include "../../helpers/common/generic_helpers.as"
+#include "../world/land_route.as"
 
 namespace BattleSquads {
     array<int> ids;          // launched squads whose goal script keeps
@@ -274,7 +275,66 @@ namespace BattleSquads {
         return a.SqDistance2D(ahead) < member.SqDistance2D(ahead) ? a : member;
     }
 
+    // ==================== Split by movement (owner 2026-12-21) ====================
+    // Kolmogorov: "high hills stop daedalus but allow myrmidons to transit ... recognize this as a special circumstance
+    // (some members of a battlegroup can move in a direction, other members have a long, circuitous route to the other
+    // side) and detach the screen of daedalus to a new heavy-type battlegroup pushing down a different lane ... utility
+    // vehicles that also can't transit would go with the daedalus". Settings: Global::BattleSquads::Split*.
+    array<int> splitWatch;   // squads checked (SplitByMove), until they split once
+    array<int> splitNext;    // parallel: frame of the next check
+    void SplitByMove(int squad) {
+        if (squad < 0 || splitWatch.find(squad) >= 0 || Global::BattleSquads::SplitTemplate.isEmpty()) return;
+        splitWatch.insertLast(squad); splitNext.insertLast(ai.frame + SECOND);
+    }
+    // Every SplitCheckSeconds for a watched squad: its vehicles' land route to the enemy end of its lane against its
+    // walkers' route; far longer (or none): the vehicles leave as a new squad on the lane nearest them by land.
+    // O(owned units) + two lane-grid routes (cached 120 s by LandRoute).
+    void CheckSplit(uint i) {
+        const int squad = ids[i];
+        const int w = splitWatch.find(squad);
+        if (w < 0 || ai.frame < splitNext[uint(w)]) return;
+        splitNext[uint(w)] = ai.frame + AiMax(1, Global::BattleSquads::SplitCheckSeconds) * SECOND;
+        const string tmpl = Global::BattleSquads::SplitTemplate;
+        if (tmpl.isEmpty() || !Has(tmpl)) { splitWatch.removeAt(uint(w)); splitNext.removeAt(uint(w)); return; }
+        AIFloat3 vc, wc; int nv = 0, nw = 0; bool bots = false;
+        array<Id>@ owned = ai.GetOwnedUnitIds();
+        if (owned is null) return;
+        for (uint k = 0; k < owned.length(); ++k) {
+            if (aiMilitaryMgr.BattleSquadOf(owned[k]) != squad) continue;
+            CCircuitUnit@ u = ai.GetTeamUnit(owned[k]);
+            if (u is null) continue;
+            const int rank = aiMilitaryMgr.BattleSquadMoveRank(u);
+            const AIFloat3 p = u.GetPos(ai.frame);
+            if (rank == 0) { vc.x += p.x; vc.z += p.z; ++nv; }
+            else if (rank == 1 || rank == 2) { wc.x += p.x; wc.z += p.z; ++nw; if (rank == 1) bots = true; }
+        }
+        if (nv == 0 || nw == 0) return;
+        vc.x /= nv; vc.z /= nv; wc.x /= nw; wc.z /= nw;
+        AIFloat3 end;
+        if (!CurrentEnd(i, false, end) || end.x < 0.0f) return;
+        const float straight = sqrt(wc.SqDistance2D(end));
+        const float vr = LandRoute::LengthBetween(vc, end, Lanes::LAND);
+        const float wr = bots ? LandRoute::LengthBetween(wc, end, Lanes::BOT) : straight;
+        if (vr == LandRoute::UNKNOWN || wr < 0.0f) return;
+        if (vr != LandRoute::NONE && !(vr > Global::BattleSquads::SplitRatio * wr && vr - wr > Global::BattleSquads::SplitMinExtra)) return;
+        const int into = aiMilitaryMgr.BattleSquadSplit(squad, 0, tmpl, "t3 heavy split");
+        splitWatch.removeAt(uint(w)); splitNext.removeAt(uint(w));
+        const string routes = "its " + nv + " vehicle(s) reach its lane end (" + int(end.x) + ", " + int(end.z) + ") by land in "
+            + (vr == LandRoute::NONE ? "no route" : "" + int(vr) + " elmos") + ", its " + nw + " " + (bots ? "bot(s)" : "all-terrain walker(s)")
+            + " in " + int(wr);
+        if (into < 0) {
+            GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " would split (" + routes + ") but cannot: no armed member on one side", 1);
+            return;
+        }
+        TrackNearestLane(into, vc);
+        LeadByAnchor(into);
+        GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " splits: " + routes + "; the vehicles march as squad " + into
+            + " (" + tmpl + ") from (" + int(vc.x) + ", " + int(vc.z) + ")", 1);
+    }
+
     void Untrack(uint i) {
+        const int sw = splitWatch.find(ids[i]);
+        if (sw >= 0) { splitWatch.removeAt(uint(sw)); splitNext.removeAt(uint(sw)); }
         const int led = anchorLed.find(ids[i]);
         if (led >= 0) anchorLed.removeAt(uint(led));
         const int kept = keepLane.find(ids[i]);
@@ -298,6 +358,7 @@ namespace BattleSquads {
             }
             CCircuitUnit@ m = ai.GetTeamUnit(aiMilitaryMgr.BattleSquadMember(squad));
             if (m is null) continue;
+            if (splitWatch.length() > 0) CheckSplit(uint(i));   // owner 2026-12-21 split by movement
             const bool dive = committedPush[i] || aiMilitaryMgr.BattleSquadDive(squad) == 1;
             // owner 2026-12-03: every squad chains, a diving one too once it reaches its backline start
             AIFloat3 chainPos = m.GetPos(ai.frame);

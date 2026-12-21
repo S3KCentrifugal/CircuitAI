@@ -65,6 +65,17 @@ namespace BattleSquads {
     // land. 0 = off. The native squads skip circuitous aims too (behaviour.json max_detour).
     float LaneMaxDetour = 1.5f;
     float LaneDetourMinDistance = 800.0f;
+    // Owner 2026-12-21 (Kolmogorov: "high hills stop daedalus but allow myrmidons to transit ... detach the screen of
+    // daedalus to a new heavy-type battlegroup pushing down a different lane"): a launched squad listed by SplitByMove
+    // (the TECH t3 rush) is checked every SplitCheckSeconds while it marches. When its vehicles' land route (LAND lane
+    // grid) to the enemy end of its lane is over SplitRatio x the walkers' route (all-terrain: the straight line; bots:
+    // the BOT lane grid) and SplitMinExtra elmos longer, or they have none, the vehicles (armed and utility) leave as a
+    // new squad of template SplitTemplate that keeps the lane nearest it by land and marches down it; the walkers keep
+    // their lane. Once per squad. "" = off.
+    string SplitTemplate = "t3_heavy_split";
+    float SplitRatio = 1.5f;
+    float SplitMinExtra = 1500.0f;
+    int SplitCheckSeconds = 5;
     // Owner 2026-11-29: squad utility (systems/production/squad_utility.as). Every T3 squad gets
     // UtilityEach radar, UtilityEach jammer and UtilityEach flak from a T2 ground lab (bot lab: bot
     // ones, vehicle plant: vehicle ones; ours first, else an allied BARb's, asked by message and
