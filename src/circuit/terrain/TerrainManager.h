@@ -471,6 +471,8 @@ public:
 	// standing structures and of planned slots? A factory is never placed
 	// where anything stands or will stand in its exit.
 	bool IsExitClear(CCircuitDef* cdef, const springai::AIFloat3& pos, int facing, float length, float margin) const;
+	// Owner 2026-12-21 (Kolmogorov): the same exit lane holds no allied plan (slot, zone or factory road). O(allied rects).
+	bool IsExitAllyFree(CCircuitDef* cdef, const springai::AIFloat3& pos, int facing, float length, float margin) const;
 	// Owner 2026-12-08 (Swirly Rock, TECH AI 8's gantry 9593 faced down a cliff): for a gantry
 	// (techlevel >= 3), can its largest ground units (every move type at the biggest footprint
 	// among its build options) walk from the door to `length` ahead on the 16-elmo slope map,

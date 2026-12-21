@@ -6031,6 +6031,17 @@ bool CTerrainManager::IsExitClear(CCircuitDef* cdef, const AIFloat3& pos, int fa
 	return IsExitWalkable(cdef, pos, facing, length);
 }
 
+bool CTerrainManager::IsExitAllyFree(CCircuitDef* cdef, const AIFloat3& pos, int facing, float length, float margin) const
+{
+	// Owner 2026-12-21 (Kolmogorov replay: TECH team 15's gantry exit ran into ally P4's planned T2 lab site and road; its
+	// exit zone could not be reserved, and the lab, two wind turbines and a converter later walled in both Daedalus).
+	if ((cdef == nullptr) || (cdef->GetDef() == nullptr)) return true;
+	if ((facing < 0) || (facing > 3)) facing = UNIT_FACING_SOUTH;
+	int2 c1, c2;
+	if (!ExitLaneCells(cdef, pos, facing, length, margin, c1, c2)) return false;
+	return !IsAllyLayoutRectBlocked(c1, c2);
+}
+
 bool CTerrainManager::IsLaneCellsClear(const int2& c1, const int2& c2) const
 {
 	for (int z = c1.y; z < c2.y; ++z) {

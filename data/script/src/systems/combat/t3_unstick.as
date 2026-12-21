@@ -403,6 +403,19 @@ namespace T3Unstick {
         return true;
     }
 
+    // Owner 2026-12-21: a squad member still within GantryMouth elmos of the gantry that made it and over
+    // RallyReach from the rush squad's rally (while held) never got clear of its factory. O(1).
+    const float GantryMouth = 320.0f, RallyReach = 160.0f;
+    bool PennedAtGantry(CCircuitUnit@ u)
+    {
+        if (u is null) return false;
+        CCircuitUnit@ p = ai.GetTeamUnit(u.GetProducerId());
+        if (p is null || p.circuitDef is null || !UnitHelpers::IsGantryLab(p.circuitDef.GetName())) return false;
+        const AIFloat3 pos = u.GetPos(ai.frame);
+        if (pos.SqDistance2D(p.GetPos(ai.frame)) > GantryMouth * GantryMouth) return false;
+        if (TechRushSquad::Holds(u) && pos.SqDistance2D(TechRushSquad::rally) <= RallyReach * RallyReach) return false;
+        return true;
+    }
     void Nudge(CCircuitUnit@ u, const AIFloat3 &in pos)
     {
         // owner 2026-12-17: a battle squad member is moved by its squad, not sent off alone toward an enemy start
@@ -544,7 +557,10 @@ namespace T3Unstick {
             // Owner 2026-12-17 (Kolmogorov AI 8): a TECH rush squad member held at its rally waits on purpose too
             // (allies reclaimed 2 fusions for a held Daedalus). A launched battle squad member is placed by its squad
             // (BattleSquads.cpp: pace, stall and slot snaps); only the engine's own give-up (h.signalled) counts for it.
-            if (!h.signalled && (TechRushSquad::Holds(u) || aiMilitaryMgr.BattleSquadOf(u.id) >= 0)) { h.anchorFrame = ai.frame; continue; }
+            // Owner 2026-12-21 (Kolmogorov replay: both Daedalus stood 6 min in their gantry's mouth, walled in by an ally's
+            // lab and wind turbines, the engine never giving up on them): not while it is still at its gantry's mouth
+            // (within GantryMouth of the gantry that made it) and short of the squad's rally.
+            if (!h.signalled && (TechRushSquad::Holds(u) || aiMilitaryMgr.BattleSquadOf(u.id) >= 0) && !PennedAtGantry(u)) { h.anchorFrame = ai.frame; continue; }
             if (ai.frame < h.added + int(Global::T3Unstick::GraceSeconds) * SECOND) { h.anchorFrame = ai.frame; continue; }
             if (ai.frame < h.nextRound) continue;
             if (h.rounds >= Global::T3Unstick::MaxRounds) {

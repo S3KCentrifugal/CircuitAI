@@ -283,7 +283,17 @@ namespace TechFactories {
             if (aiTerrainMgr.BuildableFraction(lab, centre, halfAcross + clear, halfAlong + clear, facing) < Global::RoleSettings::Tech::FrontRoomyShare)
                 return false;
         }
-        return aiTerrainMgr.CanReserveBuilding(lab, p, facing) && aiTerrainMgr.IsExitClear(lab, p, facing, 320.0f, 32.0f);
+        return aiTerrainMgr.CanReserveBuilding(lab, p, facing) && aiTerrainMgr.IsExitClear(lab, p, facing, 320.0f, 32.0f)
+            && GantryExitAllyFree(lab, p, facing, 320.0f);
+    }
+
+    // Owner 2026-12-21 (Kolmogorov replay: TECH team 15's gantry at (3456, 6656) faced north into ally P4's planned T2 lab
+    // site; its exit zone could not be reserved and the lab, two wind turbines and a converter later walled in both of its
+    // Daedalus): a gantry's exit lane holds no allied plan (slot, zone or factory road). Other factories: true. O(allied rects).
+    bool GantryExitAllyFree(CCircuitDef@ lab, const AIFloat3& in p, int facing, float length)
+    {
+        if (lab is null || !UnitHelpers::IsGantryLab(lab.GetName())) return true;
+        return aiTerrainMgr.IsExitAllyFree(lab, p, facing, length, 32.0f);
     }
 
     // ---------------------------------------------------------------- spam rows (D-117)
@@ -539,6 +549,7 @@ namespace TechFactories {
                         continue;
                     }
                     if (near && (!aiTerrainMgr.IsExitClear(lab, p, facing, Global::RoleSettings::Tech::GantryNearExitLength, 32.0f)
+                        || !GantryExitAllyFree(lab, p, facing, Global::RoleSettings::Tech::GantryNearExitLength)
                         || !TechGantry::ReachableBattlefield(p, facing))) continue;
                     const int id = aiTerrainMgr.ReserveBuilding(lab, p, facing);
                     if (id < 0) continue;
