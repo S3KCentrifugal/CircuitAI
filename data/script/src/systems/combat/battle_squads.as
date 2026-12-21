@@ -326,10 +326,38 @@ namespace BattleSquads {
             GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " would split (" + routes + ") but cannot: no armed member on one side", 1);
             return;
         }
-        TrackNearestLane(into, vc);
+        TrackVehicleLane(into, vc, laneTeams[i]);
         LeadByAnchor(into);
         GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " splits: " + routes + "; the vehicles march as squad " + into
             + " (" + tmpl + ") from (" + int(vc.x) + ", " + int(vc.z) + ")", 1);
+    }
+
+    // Owner 2026-12-21 (first Kolmogorov split test: the vehicles kept the walkers' lane, nearest by land at 218 elmos,
+    // and turned back at the first fold it crosses): the FRONT lane whose enemy end the vehicles reach soonest by land
+    // (LAND lane grid), the walkers' lane `walkers` only when it is shortest by SplitOwnLaneMargin; none reached by
+    // land: the nearest lane by land (TrackNearestLane). O(lanes) lane-grid routes, cached 120 s, once per split.
+    void TrackVehicleLane(int squad, const AIFloat3 &in pos, int walkers) {
+        const array<int>@ teams = CoverageLanes::LaneTeams();
+        int best = -1; float bestRoute = 1e30f;
+        string seen = "";
+        for (uint t = 0; teams !is null && t < teams.length(); ++t) {
+            array<AIFloat3>@ path = CoverageLanes::LaneOf(teams[t]);
+            if (path is null || path.length() == 0) continue;
+            const AIFloat3 end = path[path.length() - 1];
+            float r = LandRoute::LengthBetween(pos, end, Lanes::LAND);
+            seen += " team " + teams[t] + " " + (r == LandRoute::NONE ? "none" : r == LandRoute::UNKNOWN ? "?" : "" + int(r));
+            if (r < 0.0f) continue;
+            if (teams[t] == walkers) r += Global::BattleSquads::SplitOwnLaneMargin;
+            if (r < bestRoute) { bestRoute = r; best = teams[t]; }
+        }
+        if (best < 0) { TrackNearestLane(squad, pos); return; }
+        Track(squad, pos);
+        const int i = ids.find(squad);
+        if (i < 0) return;
+        homeTeams[uint(i)] = best; laneTeams[uint(i)] = best;
+        KeepLane(squad);
+        GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " keeps team " + best + "'s lane: its end is nearest by land for vehicles (lane ends by land:"
+            + seen + ")", 1);
     }
 
     void Untrack(uint i) {

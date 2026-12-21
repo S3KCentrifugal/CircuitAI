@@ -76,6 +76,7 @@ namespace BattleSquads {
     float SplitRatio = 1.5f;
     float SplitMinExtra = 1500.0f;
     int SplitCheckSeconds = 5;
+    float SplitOwnLaneMargin = 1500.0f;   // the split vehicles take the walkers' lane only when its end is this much nearer by land
     // Owner 2026-11-29: squad utility (systems/production/squad_utility.as). Every T3 squad gets
     // UtilityEach radar, UtilityEach jammer and UtilityEach flak from a T2 ground lab (bot lab: bot
     // ones, vehicle plant: vehicle ones; ours first, else an allied BARb's, asked by message and
