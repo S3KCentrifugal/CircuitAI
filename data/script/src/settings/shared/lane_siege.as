@@ -4,12 +4,16 @@
 namespace Global { namespace LaneSiege {
     bool Enabled = true;             // the forward turret and the gun behind it
     bool Hold = true;                // the army stays out of the fort's reach until the attackers come out past it
-    // ---- what counts as a fort: enemy land porc on our side of the map ----
-    float FortMinShare = 0.52f;      // d(enemy start) / (d(our start) + d(enemy start)) of its deepest gun: over half way to us
-    float FortRadius = 900.0f;       // porc this near the deepest gun belongs to the same fort
-    float FortMinMetal = 190.0f;     // finished porc metal that makes a fort (one Beamer) ...
-    float FortCommanderMetal = 130.0f;   // ... or this much with an enemy commander within CommanderRadius in the last CommanderSeconds: two light turrets or one heavier (Hades arena: single light turrets drew three answers that led nowhere)
-    float FortKeepMetal = 80.0f;     // a fort seen in the last minute stays one down to this
+    // ---- what counts as a fort: a Commander Intercept (dives too) or Brush Guard has triggered, and the attackers
+    // build structures of any kind there (light turrets, anti-air, construction turrets, ...), finished or not ----
+    float TriggerRadius = 1200.0f;   // a structure this near the called site belongs to that push
+    int TriggerSeconds = 90;         // a call counts this long after it was last heard or ran
+    float StaticMinMetal = 30.0f;    // no walls
+    array<string> NotAlone = { "armmex", "cormex", "legmex", "legmext15", "armmoho", "cormoho", "legmoho" };   // unarmed metal extractors: part of a fort, but no reason for a gun on their own
+    float FortMinShare = 0.52f;      // d(enemy start) / (d(our start) + d(enemy start)) of its deepest structure: over half way to us
+    float FortRadius = 900.0f;       // structures this near the deepest one belong to the same fort
+    float PushWeight = 300.0f;       // the gun's reach over the push itself (the called site) counts like this much structure metal
+    float TurretMinDist = 500.0f;    // turret and gun this far from the deepest structure even when nothing there is armed
     float CommanderRadius = 1000.0f;
     int CommanderSeconds = 60;
     float PorcMaxRange = 1800.0f;

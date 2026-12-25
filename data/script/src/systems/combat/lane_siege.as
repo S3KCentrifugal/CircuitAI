@@ -27,9 +27,14 @@ AIs lost about 28,000 metal of units within 1,500 elmos of them and killed
 about 5,000; the two FRONTs beside it earned 12-30 metal/s, so one Gauntlet
 (1,250) cost a minute or two of income and outranges every tower there.
 
-  forts    every ScanSeconds each AI groups the enemy land porc its ally team
-           knows (seen or ghost; first seen under construction counts after
-           20 s) that stands over half way to us. All AIs see the same list.
+  forts    owner, same day: "a response for after the commander intercept
+           and/or brush guard trigger, and specifically for when there are
+           found to be static being built by the attacking forces of any kind
+           (light laser towers, anti-air, construction turrets)". Every
+           ScanSeconds each AI groups the enemy structures its ally team knows
+           (seen or ghost, frames too) over half way to us; a group is a fort
+           once one stands within TriggerRadius of a called site. Only finished
+           land guns (or 20 s after first seen) hold the army back.
   answer   the FRONT nearest the fort by land route (Responders order), or the
            next one after NextLaneSeconds without an answer. A T1 constructor
            builds the turret at the first spot outside every known gun's true
@@ -56,17 +61,22 @@ namespace LaneSiege {
     const string MSG = "LSIEGE";
 
     class Fort {
-        array<AIFloat3> pos; array<CCircuitDef@> def;
-        float metal = 0.0f, share = 0.0f, hostile = 0.0f, beyond = 0.0f;   // beyond: hostile units out past its reach toward us
-        AIFloat3 front;                     // its gun deepest on our side
+        array<AIFloat3> pos; array<CCircuitDef@> def;      // its finished land guns (reach, army hold)
+        array<AIFloat3> all; array<CCircuitDef@> allDef;   // every structure, frames too (what our gun shoots at)
+        AIFloat3 push(-1.0f, 0.0f, -1.0f);                 // the site of the call it belongs to
+        float metal = 0.0f, armed = 0.0f, share = 0.0f, hostile = 0.0f, beyond = 0.0f;   // beyond: hostile units out past its reach toward us
+        AIFloat3 front;                     // its structure deepest on our side
         bool commander = false;
+        bool opens = false;                 // it has more than metal extractors
         bool breaking = false;
     }
-    class Known { AIFloat3 pos; int first = 0, seen = 0, breakUntil = -1, told = -100000; }          // fort age and break state across scans
+    class Trigger { string key; AIFloat3 site; int frame = 0; }    // a Commander Intercept, dive or Brush Guard call
+    class Known { AIFloat3 pos, push; string key; int first = 0, seen = 0, breakUntil = -1, told = -100000; }          // fort age and break state across scans
     class Answer { int team = -1, frame = 0, stage = 0; AIFloat3 fort, guard; }      // an ally's (or our) answer
 
     array<Fort@> forts;
     array<Known@> known;
+    array<Trigger@> triggers;
     array<Answer@> answers;
     array<AIFloat3> gunPos; array<CCircuitDef@> gunDef;    // every known enemy land gun (site clearance; unfinished too)
     array<int> comId, comSeen; array<AIFloat3> comPos;
@@ -121,49 +131,80 @@ namespace LaneSiege {
         return null;
     }
 
+    // DefensiveGroups::Handle: a call by any ally. Own operations refresh theirs each scan.
+    void Triggered(const string &in key, const AIFloat3 &in site)
+    {
+        for (uint i = 0; i < triggers.length(); ++i) if (triggers[i].key == key) { triggers[i].site = site; triggers[i].frame = ai.frame; return; }
+        Trigger@ t = Trigger(); t.key = key; t.site = site; t.frame = ai.frame;
+        triggers.insertLast(t);
+    }
+    Trigger@ TriggerAt(Fort@ f)
+    {
+        Trigger@ best = null; float bestSq = Global::LaneSiege::TriggerRadius * Global::LaneSiege::TriggerRadius;
+        for (uint t = 0; t < triggers.length(); ++t) for (uint i = 0; i < f.all.length(); ++i) {
+            const float sq = MapHelpers::SqDist(f.all[i], triggers[t].site);
+            if (sq <= bestSq) { bestSq = sq; @best = triggers[t]; }
+        }
+        return best;
+    }
+
     void Scan()
     {
         lastScan = ai.frame;
         forts.resize(0); gunPos.resize(0); gunDef.resize(0);
         Commanders();
+        for (uint i = 0; i < DefensiveGroups::operations.length(); ++i)
+            Triggered(DefensiveGroups::operations[i].key, DefensiveGroups::operations[i].site);
+        for (int i = int(triggers.length()) - 1; i >= 0; --i)
+            if (ai.frame - triggers[i].frame > Global::LaneSiege::TriggerSeconds * SECOND) triggers.removeAt(uint(i));
         const array<AIFloat3> ours = Lanes::AllyStarts(), theirs = Lanes::EnemyStarts();
-        array<float>@ porc = aiMilitaryMgr.EnemyLandPorc(Global::LaneSiege::PorcMaxRange);
+        array<float>@ porc = aiMilitaryMgr.EnemyStatics(Global::LaneSiege::PorcMaxRange);
         if (porc is null || ours.length() == 0 || theirs.length() == 0) return;
+        array<AIFloat3> spot; array<CCircuitDef@> spotDef; array<bool> gun;
         array<int> pick; array<float> shares;
-        for (uint i = 0; i + 5 < porc.length(); i += 6) {
+        for (uint i = 0; i + 6 < porc.length(); i += 7) {
             CCircuitDef@ d = ai.GetCircuitDef(int(porc[i + 1]));
             if (d is null) continue;
             const AIFloat3 p(porc[i + 2], 0.0f, porc[i + 3]);
-            gunPos.insertLast(p); gunDef.insertLast(d);
-            if (porc[i + 5] < 0.5f || pick.length() >= 96) continue;
+            const bool armed = porc[i + 6] > 0.5f;
+            if (armed) { gunPos.insertLast(p); gunDef.insertLast(d); }
+            if (d.costM < Global::LaneSiege::StaticMinMetal || pick.length() >= 96) continue;
             const float a = Nearest(p, ours), b = Nearest(p, theirs);
             const float s = b / AiMax(1.0f, a + b);
             if (s < Global::LaneSiege::FortMinShare) continue;
-            pick.insertLast(int(gunPos.length()) - 1); shares.insertLast(s);
+            spot.insertLast(p); spotDef.insertLast(d); gun.insertLast(armed && porc[i + 5] > 0.5f);
+            pick.insertLast(int(spot.length()) - 1); shares.insertLast(s);
         }
         const float r2 = Global::LaneSiege::FortRadius * Global::LaneSiege::FortRadius;
         while (int(forts.length()) < Global::LaneSiege::FortMax && pick.length() > 0) {
             uint seed = 0;
             for (uint i = 1; i < pick.length(); ++i) if (shares[i] > shares[seed]) seed = i;
             Fort@ f = Fort();
-            f.front = gunPos[pick[seed]]; f.share = shares[seed];
+            f.front = spot[pick[seed]]; f.share = shares[seed];
             for (int i = int(pick.length()) - 1; i >= 0; --i) {
-                const AIFloat3 p = gunPos[pick[i]];
+                const AIFloat3 p = spot[pick[i]];
                 if (MapHelpers::SqDist(p, f.front) > r2) continue;
-                f.pos.insertLast(p); f.def.insertLast(gunDef[pick[i]]); f.metal += gunDef[pick[i]].costM;
+                CCircuitDef@ d = spotDef[pick[i]];
+                f.all.insertLast(p); f.allDef.insertLast(d); f.metal += d.costM;
+                if (Global::LaneSiege::NotAlone.find(d.GetName()) < 0) f.opens = true;
+                if (gun[pick[i]]) { f.pos.insertLast(p); f.def.insertLast(d); f.armed += d.costM; }
                 pick.removeAt(uint(i)); shares.removeAt(uint(i));
             }
             const float cr = Global::LaneSiege::CommanderRadius;
             for (uint c = 0; c < comPos.length(); ++c) if (MapHelpers::SqDist(comPos[c], f.front) <= cr * cr) f.commander = true;
             Known@ k = KnownAt(f.front);
-            // a known fort stays one while a light turret stands; one light turret and a commander do not open an answer
-            const float least = k !is null ? Global::LaneSiege::FortKeepMetal : f.commander ? Global::LaneSiege::FortCommanderMetal : Global::LaneSiege::FortMinMetal;
-            if (f.metal < least) continue;
+            // it takes a call to open it; after that it stays one while a structure stands there
+            Trigger@ t = TriggerAt(f);
             if (k is null) {
-                @k = Known(); k.first = ai.frame; known.insertLast(k);
-                Log("enemy fort at " + At(f.front) + " guns=" + f.pos.length() + " metal=" + int(f.metal) + " commander=" + (f.commander ? 1 : 0)
-                    + " share=" + int(f.share * 100.0f) + "%");
+                if (t is null || !f.opens) continue;
+                @k = Known(); k.first = ai.frame; k.key = t.key; known.insertLast(k);
+                string names;
+                for (uint i = 0; i < f.allDef.length() && i < 6; ++i) names += (i > 0 ? "," : "") + f.allDef[i].GetName();
+                Log("enemy fort at " + At(f.front) + " after " + t.key + ": " + names + " statics=" + f.all.length() + " guns=" + f.pos.length()
+                    + " metal=" + int(f.metal) + " commander=" + (f.commander ? 1 : 0) + " share=" + int(f.share * 100.0f) + "%");
             }
+            if (t !is null) k.push = t.site;
+            f.push = k.push;
             k.pos = f.front; k.seen = ai.frame;
             forts.insertLast(f);
         }
@@ -281,14 +322,18 @@ namespace LaneSiege {
         return OnMap(p) && aiTerrainMgr.CanUpgradeTerrain(d, p) && !aiTerrainMgr.IsAllyLayoutBlocked(d, p, 0)
             && aiTerrainMgr.CanReachAt(u, p, u.circuitDef.GetBuildDistance());
     }
-    // Fort metal a gun at p has inside RangeShare of its true range; the deepest gun counts double.
+    // Structure metal a gun at p has inside RangeShare of its true range (the deepest counts double), + the push.
     float Bite(CCircuitDef@ gun, const AIFloat3 &in p, Fort@ f)
     {
         float m = 0.0f;
-        for (uint i = 0; i < f.pos.length(); ++i) {
-            const float r = aiBattle.EffectiveRange(gun, p, f.pos[i]) * Global::LaneSiege::RangeShare;
-            if (MapHelpers::SqDist(p, f.pos[i]) > r * r) continue;
-            m += f.def[i].costM * (MapHelpers::SqDist(f.pos[i], f.front) < 1.0f ? 2.0f : 1.0f);
+        for (uint i = 0; i < f.all.length(); ++i) {
+            const float r = aiBattle.EffectiveRange(gun, p, f.all[i]) * Global::LaneSiege::RangeShare;
+            if (MapHelpers::SqDist(p, f.all[i]) > r * r) continue;
+            m += f.allDef[i].costM * (MapHelpers::SqDist(f.all[i], f.front) < 1.0f ? 2.0f : 1.0f);
+        }
+        if (m > 0.0f && f.push.x >= 0.0f) {      // and over the push itself
+            const float r = aiBattle.EffectiveRange(gun, p, f.push) * Global::LaneSiege::RangeShare;
+            if (MapHelpers::SqDist(p, f.push) <= r * r) m += Global::LaneSiege::PushWeight;
         }
         return m;
     }
@@ -303,7 +348,7 @@ namespace LaneSiege {
         const float hx = (home.x - f.front.x) / len, hz = (home.z - f.front.z) / len;
         float bestScore = -1e30f;
         int inReach = 0, units = 0, noRoom = 0, noBite = 0;
-        const float from = 300.0f, to = AiMin(len, from + Global::LaneSiege::SearchDepth + 400.0f);
+        const float from = Global::LaneSiege::TurretMinDist, to = AiMin(len, from + Global::LaneSiege::SearchDepth + 400.0f);
         for (float along = from; along <= to; along += 64.0f) {
             for (float across = -Global::LaneSiege::SideMax; across <= Global::LaneSiege::SideMax + 1.0f; across += 105.0f) {
                 const AIFloat3 p(f.front.x + hx * along - hz * across, 0.0f, f.front.z + hz * along + hx * across);
@@ -539,7 +584,7 @@ namespace LaneSiege {
             if (turretId < 0) {
                 if (!Order(b, turret, t)) return;
                 stage = 1;
-                Log("answers the fort at " + At(f.front) + " (guns " + f.pos.length() + ", metal " + int(f.metal) + ", commander " + (f.commander ? 1 : 0) + "): "
+                Log("answers the fort at " + At(f.front) + " after " + KnownAt(f.front).key + " (statics " + f.all.length() + ", guns " + f.pos.length() + ", metal " + int(f.metal) + ", commander " + (f.commander ? 1 : 0) + "): "
                     + b.circuitDef.GetName() + " " + b.id + " builds " + turret.GetName() + " at " + At(t) + ", " + int(Clear(t)) + " outside their reach, then "
                     + gun.GetName() + " at " + At(g));
                 Send(); return;
@@ -731,9 +776,9 @@ namespace LaneSiege {
         }
         for (uint f = 0; f < forts.length(); ++f) {
             Known@ k = KnownAt(forts[f].front);
-            const float need = Global::LaneSiege::BreakRatio * (forts[f].metal * Global::LaneSiege::PorcWeight + forts[f].hostile
+            const float need = Global::LaneSiege::BreakRatio * (forts[f].armed * Global::LaneSiege::PorcWeight + forts[f].hostile
                 + (forts[f].commander ? Global::LaneSiege::CommanderWeight : 0.0f));
-            if (k !is null && mass[f] >= need) {
+            if (k !is null && forts[f].pos.length() > 0 && mass[f] >= need) {
                 Break(k);
                 if (ai.frame >= k.breakUntil) Log("army of " + int(mass[f]) + " metal overwhelms the fort at " + At(forts[f].front) + " (need " + int(need) + "): no hold");
                 k.breakUntil = ai.frame + Global::LaneSiege::BreakSeconds * SECOND;
@@ -774,7 +819,7 @@ namespace LaneSiege {
             Fort@ f = forts[i];
             if (!Covers(f, site, 0.0f)) continue;
             if (f.beyond >= Global::LaneSiege::BeyondMetal && f.beyond >= Global::LaneSiege::BeyondShare * f.hostile) continue;   // they come out: fight them
-            const float need = Global::LaneSiege::BreakRatio * (f.metal * Global::LaneSiege::PorcWeight + AiMax(f.hostile, enemyMetal)
+            const float need = Global::LaneSiege::BreakRatio * (f.armed * Global::LaneSiege::PorcWeight + AiMax(f.hostile, enemyMetal)
                 + (f.commander ? Global::LaneSiege::CommanderWeight : 0.0f));
             if (metal >= need) {
                 Known@ k = KnownAt(f.front);

@@ -145,7 +145,9 @@ static bool CMilitaryManager_BattleSquadHeavyPorc(CMilitaryManager* mgr,const AI
 // porc seen being built counts as completed 20 s after it was first seen). A defence is a static,
 // surface-to-land armed, non-super structure with 0 < max range <= maxRange. Skipped: owner team
 // unknown (never in LOS), hidden (dead, dying, gone from its ghost spot, neutral, decoy). O(enemy units).
-static CScriptArray* CMilitaryManager_EnemyLandPorc(CMilitaryManager* mgr,float maxRange) {
+// all (owner 2026-12-24, lane_siege.as): every enemy structure, armed or not (anti-air, construction turrets, mexes),
+// and a 7th float: 1 = a land defence as above.
+static CScriptArray* EnemyStaticRows(CMilitaryManager* mgr,float maxRange,bool all) {
     auto* engine=asGetActiveContext()->GetEngine();
     CCircuitAI* circuit=mgr->GetCircuit();
     const int frame=circuit->GetLastFrame();
@@ -154,20 +156,24 @@ static CScriptArray* CMilitaryManager_EnemyLandPorc(CMilitaryManager* mgr,float 
         const CEnemyUnit* e=kv.second;
         if(e==nullptr || e->IsHidden()) continue;
         const CCircuitDef* d=e->GetCircuitDef();
-        if(d==nullptr || d->IsMobile() || !d->HasSurfToLand() || d->IsRoleSuper()) continue;
+        if(d==nullptr || d->IsMobile() || d->IsRoleSuper()) continue;
         const float range=d->GetMaxRange();
-        if(range<=0.f || range>maxRange) continue;
+        const bool armed=d->HasSurfToLand() && range>0.f && range<=maxRange;
+        if(!armed && !all) continue;
         const int team=e->GetData().team;
         if(team<0) continue;
         const int seen=e->GetBuildSeenFrame();
         const bool counted=!e->IsBeingBuilt() || (seen>=0 && frame-seen>=CEnemyUnit::BUILD_GRACE_FRAMES);
         const AIFloat3& p=e->GetPos();
         out.insert(out.end(),{float(team),float(d->GetId()),p.x,p.z,d->GetCostM(),counted?1.f:0.f});
+        if(all) out.push_back(armed?1.f:0.f);
     }
     auto* array=CScriptArray::Create(engine->GetTypeInfoByDecl("array<float>"),static_cast<asUINT>(out.size()));
     for(asUINT i=0;i<array->GetSize();++i)*static_cast<float*>(array->At(i))=out[i];
     return array;
 }
+static CScriptArray* CMilitaryManager_EnemyLandPorc(CMilitaryManager* mgr,float maxRange) { return EnemyStaticRows(mgr,maxRange,false); }
+static CScriptArray* CMilitaryManager_EnemyStatics(CMilitaryManager* mgr,float maxRange) { return EnemyStaticRows(mgr,maxRange,true); }
 // Owner 2026-12-06 (Entrenched Plains: 25 Brutes sat with no order at AI 10's plant exit for 8-12 minutes):
 // own land fighters with a fighter task of the base kinds (rally/guard/defend/raid/attack), no battle squad,
 // no engine command and within radius of centre. Ids joined with ",". O(team units), one queue read each.
@@ -430,6 +436,7 @@ CMilitaryScript::CMilitaryScript(CScriptManager* scr, CMilitaryManager* mgr)
     r = engine->RegisterObjectMethod("CMilitaryManager", "float BattleSquadDetour(int, const AIFloat3& in)", asFUNCTION(CMilitaryManager_BattleSquadDetour), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CMilitaryManager", "bool BattleSquadHeavyPorc(const AIFloat3& in, float)", asFUNCTION(CMilitaryManager_BattleSquadHeavyPorc), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CMilitaryManager", "array<float>@ EnemyLandPorc(float)", asFUNCTION(CMilitaryManager_EnemyLandPorc), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CMilitaryManager", "array<float>@ EnemyStatics(float)", asFUNCTION(CMilitaryManager_EnemyStatics), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "bool BattleSquadTemplate(const string& in)", asFUNCTION(CMilitaryManager_BattleSquadTemplate), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "string IdleArmy(const AIFloat3& in, float)", asFUNCTION(CMilitaryManager_IdleArmy), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "int BattleSquadCreate(const string& in, const string& in, const AIFloat3& in)", asFUNCTION(CMilitaryManager_BattleSquadCreate), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);

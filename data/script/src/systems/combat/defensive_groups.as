@@ -871,6 +871,7 @@ namespace DefensiveGroups {
         if (p[1]=="call" && (p.length()==9 || p.length()==10 || p.length()==11)) {
             const int kind=parseInt(p[3]);
             const AIFloat3 at(parseFloat(p[5]),0.0f,parseFloat(p[6]));
+            LaneSiege::Triggered(p[2],at);   // owner 2026-12-24: heard by every ally, responder or not
             const int lanes=p.length()==11 ? parseInt(p[10]) : 0;
             const array<int> fronts=Responders(at,kind==2,lanes);
             Team::Roster::Entry@ sender=Team::Roster::Get(from);
