@@ -1431,6 +1431,8 @@ void CBattleSquads::PlaceDefense(Squad& s,const BattleSquadTemplate& t,int frame
             auto terrain=ai->GetTerrainManager();
             if(!terrain->CanMoveToPos(u->GetArea(),point)) point=terrain->GetMovePosition(u->GetArea(),point);
         }
+        // Owner 2026-12-24: out of a published fort's reach; the paired sweep waypoints give way to the one slot.
+        const bool standOff=!forts.empty() && FortStandOff(s,u,point);
         auto terrain=ai->GetTerrainManager();
         bool movable=terrain->CanMoveToPos(u->GetArea(),point);
         if(!movable && s.defense>1) {
@@ -1461,7 +1463,7 @@ void CBattleSquads::PlaceDefense(Squad& s,const BattleSquadTemplate& t,int frame
         };
         // Keep rolling along a cliff's reachable edge instead of projecting
         // only the first point and dropping every continuation inside it.
-        bool sendPair=paired && projectContinuation(continuation)
+        bool sendPair=paired && !standOff && projectContinuation(continuation) && (forts.empty() || !FortOver(s,u,continuation))
             && point.SqDistance2D(continuation)>=SQUARE(48.f);
         // A faster hull may already be between this pair's waypoints. Replacing
         // its queue at index zero would turn it backwards to the passed point.

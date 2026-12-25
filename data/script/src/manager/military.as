@@ -22,6 +22,7 @@
 #include "../systems/production/rocket_arty_escort.as"
 #include "../systems/production/fatboy_group.as"
 #include "../systems/combat/lane_reserve.as"
+#include "../systems/combat/lane_siege.as"   // owner 2026-12-24: forward turret + artillery against a commander's porc push
 #include "../systems/combat/heavy_lane_group.as"   // owner 2026-12-18: TECH heavy rush gifts walk down the nearest lane
 #include "../systems/production/t3_shift.as"   // owner 2026-12-06: T2 -> T3 once Brush Guard / lane reserve is stocked
 
@@ -236,6 +237,7 @@ namespace Military {
 
 	void AiUnitAdded(CCircuitUnit@ unit, Unit::UseAs usage)
 	{
+        LaneSiege::UnitAdded(unit);   // owner 2026-12-24: index only (the army hold), before any group takes the unit
         CommanderKeepOut::UnitAdded(unit);   // 2026-12-20: index only, before any group takes the unit
         if (HeavyLaneGroup::UnitAdded(unit)) return;   // owner 2026-12-18: announced TECH heavy gift, before any other owner
         if (DefensiveGroups::RecruitTask(unit) !is null) return;

@@ -33,6 +33,7 @@
 #include "shared/rocket_arty_escort.as"
 #include "shared/fatboy_group.as"
 #include "shared/lane_reserve.as"
+#include "shared/lane_siege.as"
 #include "shared/heavy_lane_group.as"
 #include "shared/lane_porc_arty.as"
 #include "shared/t3_shift.as"

@@ -423,6 +423,39 @@ void CBattleSquads::DecideReserve(Squad& s, const BattleSquadTemplate& t, const 
     }
 }
 
+const CBattleSquads::FortGun* CBattleSquads::FortOver(const Squad& s, const CCircuitUnit* unit, const AIFloat3& p)
+{
+    if (forts.empty() || unit == nullptr || (!s.reserve && (s.defense < 1 || s.defense > 3))) return nullptr;
+    AIFloat3 at = p;
+    CTerrainManager::CorrectPosition(at);
+    at.y = ai->GetTerrainManager()->GetAreaData()->GetElevationAt(at.x, at.z);
+    for (const FortGun& g : forts) {
+        if (g.def == nullptr) continue;
+        const float bound = g.def->GetMaxRange() * 1.5f + fortMargin;
+        const float sq = at.SqDistance2D(g.pos);
+        if (sq < bound * bound && sq < SQUARE(TrueReach(g.def, g.pos, at) + fortMargin)) return &g;
+    }
+    return nullptr;
+}
+
+bool CBattleSquads::FortStandOff(const Squad& s, const CCircuitUnit* unit, AIFloat3& point)
+{
+    const FortGun* g = FortOver(s, unit, point);
+    if (g == nullptr) return false;
+    const ranged::Point back = squad_formation::Toward(RP(point), RP(g->back), {-s.forward.x, -s.forward.z});
+    const float room = std::sqrt(point.SqDistance2D(g->back));
+    AIFloat3 p = point;
+    for (int i = 1; i <= 24 && g != nullptr; ++i) {
+        const float step = std::min(room, i * 64.f);
+        p = AIFloat3(point.x + back.x * step, point.y, point.z + back.z * step);
+        g = FortOver(s, unit, p);
+        if (step >= room) break;
+    }
+    point = p;
+    CTerrainManager::CorrectPosition(point);
+    return true;
+}
+
 // The push: each armed member at range_fraction (98%) of its own true reach from the target, fanned round it on the
 // post side (its lateral order kept, spacing apart along the arc), the utility one row behind the farthest gun.
 // A member that already has an enemy in reach holds and fires (fire_first). O(M log M + M x 3).
@@ -436,6 +469,7 @@ void CBattleSquads::PlaceReservePush(Squad& s, const BattleSquadTemplate& t, con
     const auto* area = ai->GetTerrainManager()->GetAreaData();
     auto send = [&](Member& m, CCircuitUnit* unit, AIFloat3 point, float radius) {
         CTerrainManager::CorrectPosition(point);
+        FortStandOff(s, unit, point);   // owner 2026-12-24: not under a fort's guns
         if (!DryPoint(unit, point, t.seaDepth)) return;   // owner 2026-12-09 sea rule
         point.y = area->GetElevationAt(point.x, point.z);
         // owner 2026-12-06: forward or back as a group, minor corrections at most every correction_seconds
@@ -464,7 +498,9 @@ void CBattleSquads::PlaceReservePush(Squad& s, const BattleSquadTemplate& t, con
         Member& m = *armed[i].m;
         CCircuitUnit* unit = armed[i].unit;
         const float flat = std::max(96.f, unit->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND) * t.rangeFraction);
-        if (fireMode && FireStep(s, t, m, unit, frame)) { farthest = std::max(farthest, flat); continue; }
+        const bool inFort = !forts.empty() && FortOver(s, unit, unit->GetPos(frame)) != nullptr;   // walks out, does not hold and fire
+        if (inFort && m.fireHeld) FireRelease(s, m, unit);
+        if (fireMode && !inFort && FireStep(s, t, m, unit, frame)) { farthest = std::max(farthest, flat); continue; }
         // Fanned on the arc of its own reach: index order is left to right across the facing.
         const float theta = -std::clamp((float(i) - float(n - 1) * .5f) * t.spacing / flat, -.9f, .9f);
         const float cs = std::cos(theta), sn = std::sin(theta);

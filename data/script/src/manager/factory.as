@@ -137,6 +137,8 @@ namespace Factory {
 		IUnitTask@ gated = T1FactoryLock::GateConstructor(u, t, "chain");
 		// owner, 2026-12-18: and none while the lane is pushed in or losses mount (DefensiveGroups curtail)
 		if (gated !is null) @gated = DefensiveGroups::CurtailConstructor(u, gated, "chain");
+		// owner, 2026-12-24: the lane siege gun's frame gets the metal of new fighters while the bank is empty
+		if (gated !is null) @gated = LaneSiege::Save(u, gated);
 		return gated !is null ? gated : aiFactoryMgr.Enqueue(TaskS::Wait(false, 3 * SECOND));
 	}
 

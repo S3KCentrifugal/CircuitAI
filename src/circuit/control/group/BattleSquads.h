@@ -492,6 +492,12 @@ public:
     // The lane the reserve may advance down once it is clear (collapse_*): from the front porc toward the enemy, at
     // most 32 points. Empty: no advance. O(L).
     bool ReserveLane(int squad, std::vector<springai::AIFloat3>&& lane);
+    // Owner 2026-12-24 ("more circumspect about staying out of range until they attack beyond them"): enemy forts the
+    // lane siege script (systems/combat/lane_siege.as) keeps our defensive groups out of. While one is published, no
+    // slot of a reserve, Brush Guard or Commander Intercept stands inside a gun's true reach + margin: it
+    // slides back toward the gun's `back` point. Which forts, and when an overwhelming army may go in, is script policy.
+    struct FortGun { CCircuitDef* def; springai::AIFloat3 pos, back; };
+    void SetForts(std::vector<FortGun>&& guns, float margin) { forts = std::move(guns); fortMargin = margin; }
     // 0 hold at the post, 1 push, 2 snipe, 3 outnumbered (holds at the post and fires), 4 advance down a clear lane,
     // 5 withdraw to the post, -1 gone or not a reserve.
     int ReserveMode(int squad) const;
@@ -681,6 +687,12 @@ private:
     void Hunt(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& guns, float limit, int frame);
     // The place an advance walks to: the hunted enemy, else the script's goal, else the anchor.
     springai::AIFloat3 GoalOf(const Squad& s) const;
+    // The published fort gun covering a point for this hull, else null. O(G), G <= 48 guns.
+    const FortGun* FortOver(const Squad& s, const CCircuitUnit* unit, const springai::AIFloat3& p);
+    // Slides a slot out of every published fort's reach; true when it moved. O(steps x G), at most 24 steps.
+    bool FortStandOff(const Squad& s, const CCircuitUnit* unit, springai::AIFloat3& point);
+    std::vector<FortGun> forts;
+    float fortMargin = 0.f;
     // retarget: a new push target, sent at once past the correction_seconds gate (MaySend).
     void PlaceReservePush(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& target, bool retarget, int frame);
     // Collapse advance helpers: the lane is clear of armed enemies (O(K x L) over every contact and ghost, every

@@ -297,6 +297,7 @@ namespace Main {
         BattleSquads::Update();     // owner 2026-11-24: lane goals of the launched battle squads
         DefensiveGroups::Tick();
         HeavyLaneGroup::Tick();     // owner 2026-12-18: delivered TECH heavies attack-move down the nearest lane
+        LaneSiege::Tick();          // owner 2026-12-24: enemy forts on our side: turret + gun, army hold, guard (systems/combat/lane_siege.as)
         LaneReserve::Tick();        // owner 2026-12-06: lane reserve behind the furthest front porc (systems/combat/lane_reserve.as)
         T3Shift::Tick();            // owner 2026-12-06: stocked Brush Guard / lane reserve -> cheap T2 + gantry at +100 (systems/production/t3_shift.as)
         SquadUtility::Update();     // owner 2026-11-29: T3 squad radar / jammer / flak orders and ally gifts

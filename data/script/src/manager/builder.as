@@ -2133,6 +2133,9 @@ namespace Builder {
         if(Global::AISettings::Role==AiRole::FRONT) {
             // owner, 2026-11-12: a commander-group T2 on the agitator counter job keeps it (front_agitator_counter.as);
             // first, so no other FRONT rung re-asks it away (losing its only unit kills the order)
+            // owner 2026-12-24: the lane siege turret / gun builder and its helpers, our commander included (lane_siege.as)
+            IUnitTask@ siege = LaneSiege::Work(u);
+            if (siege !is null) return siege;
             if (FrontAgitatorCounter::Owns(u)) return u.task;
             if (FrontPorcClusterCounter::Owns(u)) return u.task;   // owner 2026-11-14: T1.5 porc cluster counter job
             // owner, 2026-11-23: the dedicated T1 constructor's only job is the first T2 factory (front_t2_lab_crew.as);

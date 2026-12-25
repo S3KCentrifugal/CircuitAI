@@ -16,6 +16,7 @@
 #include "unit/enemy/EnemyManager.h"
 #include "unit/enemy/EnemyUnit.h"
 #include "task/fighter/FighterTask.h"
+#include "terrain/TerrainManager.h"
 #include "util/Utils.h"
 #include "util/ExtAS.h"
 #include "angelscript/include/angelscript.h"
@@ -324,6 +325,24 @@ static bool CMilitaryManager_BattleSquadReserveLane(CMilitaryManager* mgr, int s
 	CBattleSquads* squads = mgr->GetBattleSquads();
 	return squads != nullptr && squads->ReserveLane(squad, BattleSquadPath(lane));
 }
+// Owner 2026-12-24 lane siege: rows of 5 floats per enemy fort gun: def id, x, z, and the point our groups back off to.
+static void CMilitaryManager_BattleSquadForts(CMilitaryManager* mgr, const CScriptArray* rows, float margin)
+{
+	CBattleSquads* squads = mgr->GetBattleSquads();
+	if (squads == nullptr || rows == nullptr) return;
+	std::vector<CBattleSquads::FortGun> guns;
+	const auto* area = mgr->GetCircuit()->GetTerrainManager()->GetAreaData();
+	for (asUINT i = 0; i + 4 < rows->GetSize() && guns.size() < 48; i += 5) {
+		const auto v = [&](asUINT k) { return *static_cast<const float*>(rows->At(i + k)); };
+		AIFloat3 pos(v(1), 0.f, v(2)), back(v(3), 0.f, v(4));
+		CTerrainManager::CorrectPosition(pos);
+		CTerrainManager::CorrectPosition(back);
+		pos.y = area->GetElevationAt(pos.x, pos.z);
+		CCircuitDef* def = mgr->GetCircuit()->GetCircuitDefSafe(int(v(0)));
+		if (def != nullptr) guns.push_back({def, pos, back});
+	}
+	squads->SetForts(std::move(guns), margin);
+}
 static int CMilitaryManager_BattleSquadReserveMode(CMilitaryManager* mgr, int squad)
 {
 	CBattleSquads* squads = mgr->GetBattleSquads();
@@ -437,6 +456,7 @@ CMilitaryScript::CMilitaryScript(CScriptManager* scr, CMilitaryManager* mgr)
 	r = engine->RegisterObjectMethod("CMilitaryManager", "int BattleSquadOrder(int)", asFUNCTION(CMilitaryManager_BattleSquadOrder), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "bool BattleSquadReserve(int, const AIFloat3& in, const array<AIFloat3>& in, float)", asFUNCTION(CMilitaryManager_BattleSquadReserve), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "bool BattleSquadReserveLane(int, const array<AIFloat3>& in)", asFUNCTION(CMilitaryManager_BattleSquadReserveLane), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CMilitaryManager", "void BattleSquadForts(const array<float>@+, float)", asFUNCTION(CMilitaryManager_BattleSquadForts), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "int BattleSquadReserveMode(int)", asFUNCTION(CMilitaryManager_BattleSquadReserveMode), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "float JammerRadius(const CCircuitDef@)", asFUNCTION(CMilitaryManager_JammerRadius), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "void DefaultMakeDefence(int, const AIFloat3& in)", asMETHOD(CMilitaryManager, DefaultMakeDefence), asCALL_THISCALL); ASSERT(r >= 0);

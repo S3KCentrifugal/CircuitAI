@@ -69,6 +69,7 @@ namespace Team {
         }
         if (HeavyLaneGroup::HandleMessage(msg, fromTeamId)) return;   // owner 2026-12-18: TECH heavy gift -> our lane group
         if (DefensiveGroups::Handle(msg, fromTeamId)) return;
+        if (LaneSiege::Handle(msg, fromTeamId)) return;   // owner 2026-12-24: which lane answers which enemy fort, and where its gun stands
         if (SeaTech::Handle(msg, fromTeamId)) return;
         if (NukeRecon::Handle(msg, fromTeamId)) return;
         if (SiloAntiNukes::Handle(msg, fromTeamId)) return;   // owner, 2026-11-18: allied antinuke interceptions

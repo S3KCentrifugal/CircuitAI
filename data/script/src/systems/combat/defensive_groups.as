@@ -2165,6 +2165,10 @@ namespace DefensiveGroups {
                         +(coalition ? "; committed "+committedUnits+" units "+int(committedTotal)+" metal from "+teams+" team(s), "+LanesOf(op)+" lanes" : ""));
                 }
             }
+            // Owner 2026-12-24 ("staying out of range until they attack beyond them"): no launch at an enemy who stands
+            // under his fort's guns unless we overwhelm it (lane_siege.as).
+            if ((enough || timeout || shelled) && LaneSiege::HoldsLaunch(op.site, AiMax(total, committedTotal), op.enemyMetal, op.key))
+                enough = timeout = shelled = false;
             if (enough || timeout || shelled) {
                 Log(op.key+" musters "+units+" units, "+int(total)+" metal"
                     +" vs escort "+op.enemyCount+" units "+int(op.enemyMetal)+" metal"
