@@ -85,9 +85,12 @@ namespace AirRaids {
         wave.AddChainCluster(2, 7.0f, 2, 2, 1);
         // 6: solar collectors 1x2 or larger.
         _ChainDefs(wave, UnitHelpers::GetAllT1Solar(), 1.0f, 3);
+        // Owner 2026-12-25: a packed 3x2 / 2x3 block is an override and leads like a wind block (11).
+        if (Global::RoleSettings::Air::SolarGridOverride) wave.AddChainCluster(3, 11.0f, 6, 3, 2);
         wave.AddChainCluster(3, 6.0f, 2, 2, 1);
         // 7: advanced solar collectors 2x2 or larger.
         _ChainDefs(wave, UnitHelpers::GetAllT2Solar(), 1.0f, 4);
+        if (Global::RoleSettings::Air::SolarGridOverride) wave.AddChainCluster(4, 11.0f, 6, 3, 2);
         wave.AddChainCluster(4, 5.0f, 4, 2, 2);
         // 8: energy and metal storages.
         _ChainDefs(wave, storages, 4.0f);
@@ -162,8 +165,8 @@ namespace AirRaids {
             Global::RoleSettings::Air::StrikeRiskScale, Global::RoleSettings::Air::StrikeArmyReserve,
             Global::RoleSettings::Air::StrikeLocalAaReserve, false);
         AirOperations::Configure(wave, true, 2);
-        // Owner 2026-12-04: a T1 raid drops its moves for an immediate attack only on a 3x2 / 2x3 wind or
-        // tidal block (SetWindGridPolicy below, first), a geothermal (2) or a fusion (1). Every other
+        // Owner 2026-12-04: a T1 raid drops its moves for an immediate attack only on a 3x2 / 2x3 wind,
+        // tidal, solar or advanced solar block (SetWindGridPolicy below, first; solars owner 2026-12-25), a geothermal (2) or a fusion (1). Every other
         // target (AFUS, converters, factories ...) waits for the chain's priority list (ConfigureChain).
         {
             const array<string> geos = Geothermals(), fusions = Fusions();
@@ -188,6 +191,12 @@ namespace AirRaids {
         {
             const array<string> sides = {"armada", "cortex", "legion"};
             for (uint i = 0; i < sides.length(); ++i) wave.AddWindGridDef(ai.GetCircuitDef(UnitHelpers::GetTidalNameForSide(sides[i])));
+        }
+        // Owner 2026-12-25: packed blocks of Solar Collectors (1) and of Advanced Solar Collectors (2).
+        if (Global::RoleSettings::Air::SolarGridOverride) {
+            const array<string> solars = UnitHelpers::GetAllT1Solar(), advanced = UnitHelpers::GetAllT2Solar();
+            for (uint i = 0; i < solars.length(); ++i) wave.AddWindGridDef(ai.GetCircuitDef(solars[i]), 1);
+            for (uint i = 0; i < advanced.length(); ++i) wave.AddWindGridDef(ai.GetCircuitDef(advanced[i]), 2);
         }
         if (Global::RoleSettings::Air::T1StrikeChain) ConfigureChain(wave);
         if (!wave.PickOperationTarget(Global::Map::StartPos, 0.0f)) {

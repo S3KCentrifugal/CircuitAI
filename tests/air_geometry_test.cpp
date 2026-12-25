@@ -27,6 +27,13 @@ int main()
     assert(!WindGridQualifies(11, 96, 96, 12, 3));    // too few
     assert(!WindGridQualifies(12, 0, 528, 12, 3));    // one row of 12
     assert(!WindGridQualifies(12, 96, 144, 0, 3));    // disabled
+    // Owner 2026-12-25: 3x2 / 2x3 solar blocks, spans scaled to the footprint.
+    assert(WindGridQualifies(6, 160, 80, 6, 2, 3, 80));   // solar collector 3 x 2
+    assert(WindGridQualifies(6, 80, 160, 6, 2, 3, 80));   // 2 x 3
+    assert(WindGridQualifies(6, 128, 64, 6, 2, 3, 64));   // advanced solar 3 x 2
+    assert(!WindGridQualifies(6, 400, 0, 6, 2, 3, 80));   // one row of six
+    assert(!WindGridQualifies(5, 160, 80, 6, 2, 3, 80));  // five
+    assert(!WindGridQualifies(6, 80, 80, 6, 2, 3, 80));   // six cannot be packed 2 x 2: span short
     // Cleanup admits support buildings but never confuses them with strategic
     // targets; mobile low-tier cleanup remains an explicit script opt-in.
     assert(OperationTargetClass(4, false, false, false, false, false));

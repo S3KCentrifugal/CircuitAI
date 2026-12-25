@@ -68,12 +68,14 @@ inline bool ImmediateStrikeCandidate(float priority, float minimum, bool visible
 // 10% slack absorbs rounding of build positions.
 // Owner 2026-12-02: `length` (0 = depth) is the winds needed the long way, so
 // a 3-long by 2-deep block (length 3, depth 2) qualifies.
-inline bool WindGridQualifies(int count, float spanX, float spanZ, int minimum, int depth, int length = 0)
+// Owner 2026-12-25: `pitch` is the member footprint (48 wind, 80 solar
+// collector, 64 or 80 advanced solar), so the same shape test serves every block.
+inline bool WindGridQualifies(int count, float spanX, float spanZ, int minimum, int depth, int length = 0, float pitch = 48.f)
 {
     if (minimum <= 0 || depth <= 0 || count < minimum || !std::isfinite(spanX) || !std::isfinite(spanZ)) return false;
     const int along = std::max(depth, length);
-    return std::min(spanX, spanZ) >= float(depth - 1) * 48.f * .9f
-        && std::max(spanX, spanZ) >= float(along - 1) * 48.f * .9f;
+    return std::min(spanX, spanZ) >= float(depth - 1) * pitch * .9f
+        && std::max(spanX, spanZ) >= float(along - 1) * pitch * .9f;
 }
 // Owner 2026-12-02 (chained bomber attacks): a cluster qualifies with enough
 // members spanning at least minLong x minShort footprints either way round.
