@@ -423,6 +423,45 @@ void CRangedEngagement::Shun(int contact,const char* why)
     shunned.emplace_back(contact,frame+int(seconds*FRAMES_PER_SEC));
     ai->LOG("RANGED: shun unit=%d target=%d why=%s seconds=%.0f",id,contact,why,seconds);
 }
+bool CRangedEngagement::NoStand(int contact) const
+{
+    const int frame=ai->GetLastFrame();
+    return std::any_of(noStand.begin(),noStand.end(),[&](const std::pair<int,int>& s){ return s.first==contact && frame<s.second; });
+}
+// Owner 2026-12-24 (Delta Siege: two Medusas stood ~2 min under a ridge, locked on a base on the
+// plateau): the nearest safe, free stand within 1000 elmos that has a straight shot at a structure
+// inside 98% of the true reach (CBattleAnalysis::FindShotStand, cached 10 s per cell). A stand already
+// being walked to is kept while its shot is still clear. `undecided`: the per-frame search budget ran out.
+bool CRangedEngagement::ClearStand(CCircuitUnit* unit,const AIFloat3& pos,const CRangedWorld::Contact& c,AIFloat3& out,bool& undecided)
+{
+    undecided=false;
+    auto* def=unit->GetCircuitDef(); const auto& policy=def->GetRangedPolicy();
+    const auto* area=ai->GetTerrainManager()->GetAreaData();
+    const auto good=[&](AIFloat3 p) {
+        CTerrainManager::CorrectPosition(p);
+        p.y=area->GetElevationAt(p.x,p.z);
+        if(!ai->GetTerrainManager()->CanMoveToPos(unit->GetArea(),p) || !world.FreeSlot(id,p,policy.spacing)) return false;
+        const bool shot=std::any_of(caps.weapons.begin(),caps.weapons.end(),[&](const auto& w) {
+            if(c.def && !(w.category&c.def->GetCategory())) return false;
+            const float reach=world.Range(w,p,c.pos)*.98f+1.f;
+            return p.SqDistance2D(c.pos)<=reach*reach && world.Trajectory(w,p,c.pos) && !world.FriendlyLine(w,id,p,c.pos);
+        });
+        if(!shot || UnknownStaticBlocks(unit,pos,p) || SiteDanger(policy,p)
+            || !world.Safe(pos,p,StaticMargin(policy),true,policy.pressStatic,GhostRange(policy))) return false;
+        out=p; return true;
+    };
+    if((moving || query) && !marching && destination.x>=0.f && pos.SqDistance2D(destination)>32.f*32.f && good(destination)) return true;
+    AIFloat3 stand;
+    if(!ai->GetBattle()->FindShotStand(def,unit->GetArea(),pos,c.pos,c.def ? c.def->GetHeight()*.5f : 16.f,.98f,1000.f,stand,&undecided,160)) return false;
+    if(good(stand)) return true;
+    // the stand is shared per map cell: a neighbour may hold it, so try beside it, across the shot
+    AIFloat3 dir=c.pos-stand; dir.y=0.f;
+    if(dir.SqLength2D()<1.f) return false;
+    dir.Normalize2D();
+    const AIFloat3 across(-dir.z,0.f,dir.x);
+    for(const float side:{1.f,-1.f,2.f,-2.f}) if(good(stand+across*(side*(policy.spacing+1.f)))) return true;
+    return false;
+}
 bool CRangedEngagement::SafeMove(CCircuitUnit* unit,const AIFloat3& from,const AIFloat3& to,float margin,bool escape)
 {
     const auto& p=unit->GetCircuitDef()->GetRangedPolicy();
@@ -1961,7 +2000,7 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
     if(liveWeapon) {
         const int reload=pokeWeapon && weaponIndex==0?pokeReload:liveWeapon->GetReloadFrame();
         if(reload>lastReload && lastReload>=0) {
-            lastShotFrame=frame; failures=0; refusedCount=0;
+            lastShotFrame=frame; failures=0; refusedCount=0; facedTarget=-1;
             orientUntil=0; // Actual fire completes facing recovery immediately.
             burstUntil=frame+int(caps.weapons[weaponIndex].burst*30.f)+3;
             world.ReserveShot(id,target,reservedDamage,std::min(reload,frame+90));
@@ -2023,6 +2062,8 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
         for(const auto& w:caps.weapons) if(w.category&c.def->GetCategory()) reach=std::max(reach,world.Range(w,pos,c.pos));
         if(!(reach>0.f)) continue;
         const float d=std::sqrt(pos.SqDistance2D(c.pos));
+        if(caps.lineGated && d<=reach+c.radius && std::none_of(caps.weapons.begin(),caps.weapons.end(),
+            [&](const auto& w){ return (w.category&c.def->GetCategory()) && world.Trajectory(w,pos,c.pos); })) continue;   // owner 2026-12-24
         if(d<=reach+c.radius) {
             const float s=ai->GetMilitaryManager()->HighValueScore(def,c.def,c.cost,c.mobile);   // owner 2026-11-24: existing high-value lists
             if(s>fullScore) { fullScore=s; fullTarget=i; }
@@ -2309,7 +2350,11 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
         const bool funded=!selectedWeapon || ai->GetEconomyManager()->GetEnergyCur()>=selectedWeapon->GetCostEShot();
         const bool stalled=funded && policy.mode!=RangedPolicy::Mode::CARRIER && frame-lastShotFrame>
             int((caps.weapons[bestWeapon].reload+8.f)*30.f);
-        if(reorient || (forward && stalled)) {
+        // Owner 2026-12-24 (Medusa): the facing step restarted the stall clock every time, so a forward
+        // hull never counted a refused shot. A lock-on hull faces a target once; that counts as the
+        // first refusal, and the next stall on it goes to the count below.
+        const bool faced=caps.lineGated && facedTarget==c.id;
+        if(reorient || (forward && stalled && !faced)) {
             // D-226: SET_TARGET selects a weapon target, not hull facing. An
             // in-range target behind a forward mount can therefore remain
             // passive forever. Moving back to the outer firing band faces
@@ -2322,6 +2367,7 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
                 && Move(unit,point,false)) {
                 orientUntil=frame+std::max(30,int(escapeSeconds*30.f));
                 lastShotFrame=frame;
+                if(caps.lineGated && stalled) { facedTarget=c.id; refusedTarget=c.id; refusedCount=1; refusedPos=c.pos; refusedFrom=pos; }
                 reorient=false;
                 if(trace) ai->LOG("RANGED: face unit=%d target=%d until=%d",id,c.id,orientUntil);
                 return;
@@ -2396,6 +2442,7 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
         // firing site round it (already in reach: stand), fire held, for minutes.
         if((policy.fireAtWill || policy.alwaysFireAtWill) && Spam(policy,c)) return;
         if(!shunned.empty() && Shunned(c.id)) return;   // owner 2026-11-23: refused shot / no firing site
+        if(!noStand.empty() && NoStand(c.id)) return;   // owner 2026-12-24
         if(CannotEverHit(unit,pos,c)) return;   // owner 2026-11-24: no stand we can reach has a shot
         // D-294: never approach an identified avoided contact. Unidentified
         // dots stay approachable (advance_unknown_radar owns that): approach
@@ -2450,6 +2497,7 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
         if(!shunned.empty() && Shunned(c.id)) continue;   // owner 2026-11-23
         if(((c.mobile && !stillStructure)?!policy.allowMobile:!policy.allowStatic) || (c.def && !(c.def->GetCategory()&def->GetTargetCategory()))) continue;
         if(c.def && (c.def->GetCategory()&policy.avoidCategory)) continue; // D-294 (unknown dots approachable, see above)
+        if(!noStand.empty() && NoStand(c.id)) continue;   // owner 2026-12-24
         if(CannotEverHit(unit,pos,c)) continue;   // owner 2026-11-24
         const float distance=pos.SqDistance2D(c.pos);
         if(kiteFilter && world.KiteIgnored(c)) { if(distance<nearestIgnored) { nearestIgnored=distance; ignoredObjective=i; } continue; }
@@ -2501,6 +2549,23 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
                 }
                 if (March(unit,pos,&ghostPos,realReach)) return;   // stops at 98% of the elevation reach
             }
+        }
+        // Owner 2026-12-24: a lock-on hull whose known targets are all blocked walks on along the
+        // front (safe legs only) instead of standing under them.
+        const bool blocked=caps.lineGated && std::any_of(noStand.begin(),noStand.end(),[&](const std::pair<int,int>& s){ return frame<s.second; });
+        if (blocked && !closing) {
+            // The nearest known enemy is usually one of the blocked ones: head for the nearest that is not
+            // (seen or on radar), else the general march goal.
+            int next=-1; float nextDist=std::numeric_limits<float>::max();
+            for(int i:world.Objectives()) {
+                const auto& o=contacts[i];
+                if(!o.def || o.def->IsAbleToFly() || !(o.def->GetCategory()&def->GetTargetCategory()) || Spam(policy,o)) continue;
+                const float d=pos.SqDistance2D(o.pos);
+                if(d>=nextDist || d<=SQUARE(maxRange) || NoStand(o.id) || CannotEverHit(unit,pos,o)) continue;
+                nextDist=d; next=i;
+            }
+            SetMarchObjective(next>=0?contacts[next].id:-1);
+            if(March(unit,pos,next>=0?&contacts[next].pos:nullptr,maxRange)) return;
         }
         if (policy.holdFireline) Hold(unit,true);
         else if (closing || frame<withdrawalUntil || droneTarget>=0 || (SetMarchObjective(-1),!March(unit,pos,nullptr,maxRange))) Disperse(unit);
@@ -2578,6 +2643,18 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
             if(score<chosenScore) { chosenScore=score; chosen=point; found=true; }
         }
     }
+    // Owner 2026-12-24 (Medusa): no firing site on the ring has a straight shot.
+    bool standUndecided=false;
+    if(!found && caps.lineGated && best<0 && !closing) {
+        if((!c.mobile || c.stillDot) && ClearStand(unit,pos,c,chosen,standUndecided)) {
+            found=true;
+            if(standLogged!=c.id) {
+                standLogged=c.id;
+                ai->LOG("RANGED: clear stand unit=%d def=%s target=%d (%s) from=%.0f,%.0f to=%.0f,%.0f",id,def->GetDef()->GetName(),c.id,
+                    c.def ? c.def->GetDef()->GetName() : "dot",pos.x,pos.z,chosen.x,chosen.z);
+            }
+        }
+    }
     if (!found && policy.stageWhenBlocked && c.def) {
         // D-216: a mid-range support hull must not wait at its spawn merely
         // because the observed static line outranges it. Stage on our side of
@@ -2636,6 +2713,20 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
         // Owner 2026-11-16: no firing site passes from here (the straight walk
         // from the gantry crosses enemy coverage): walk up to that coverage.
         if(report) ai->LOG("RANGED: march to objective unit=%d target=%d",id,c.id);
+    } else if(caps.lineGated && best<0 && !closing && !standUndecided) {
+        // Out of reach: walk up to it. In reach with no clear stand: leave it as an objective for a
+        // while (a mobile one briefly) and take the next one; a shot that opens up is still taken.
+        SetMarchObjective(c.id);
+        if(!March(unit,pos,&c.pos,maxRange)) {
+            noStand.erase(std::remove_if(noStand.begin(),noStand.end(),[&](const std::pair<int,int>& s){ return s.second<=frame || s.first==c.id; }),noStand.end());
+            noStand.emplace_back(c.id,frame+FRAMES_PER_SEC*(c.mobile?5:30));
+            if(noStandLogged!=c.id) {
+                noStandLogged=c.id;
+                ai->LOG("RANGED: no clear stand unit=%d def=%s target=%d (%s) from=%.0f,%.0f dist=%.0f",id,def->GetDef()->GetName(),c.id,
+                    c.def ? c.def->GetDef()->GetName() : "dot",pos.x,pos.z,std::sqrt(pos.SqDistance2D(c.pos)));
+            }
+            if(!moving) world.SetSlot(id,pos,spacing,def->GetCostM());
+        }
     } else if(!moving) world.SetSlot(id,pos,spacing,def->GetCostM());
     if(report) ai->LOG("RANGED: sites unit=%d target=%d known=%d found=%d terrain=%d slots=%d coverage=%d fire=%d dest=%.0f,%.0f moving=%d query=%d queryid=%d generation=%u",id,c.id,c.def!=nullptr,int(found),terrainRejected,slotRejected,coverageRejected,fireRejected,chosen.x,chosen.z,int(moving),query?int(query->GetState()):-1,query?query->GetId():-1,generation);
     if(pos.SqDistance2D(lastPos)>1024.f) { lastPos=pos; lastProgressFrame=frame; failures=0; }

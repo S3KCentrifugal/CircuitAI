@@ -463,6 +463,12 @@ const CBattleAnalysis::ShotModel& CBattleAnalysis::MainShotModel(CCircuitDef* cd
 	}
 	// the aim point (aimfrom piece) of a ground hull: about half its model height
 	m.aimFrom = std::clamp(cdef->GetHeight() * 0.5f, 8.f, 48.f);
+	// Owner 2026-12-24 (Medusa): a laser that a starburst is slaved to sits on top of the hull (as CRangedWorld gateRise)
+	if (m.mode == ShotMode::LINE) for (WeaponMount* raw : cdef->GetDef()->GetWeaponMounts()) {
+		const std::unique_ptr<WeaponMount> mount(raw);
+		const std::unique_ptr<WeaponDef> wd((mount->GetSlavedTo() > 0) ? mount->GetWeaponDef() : nullptr);
+		if ((wd != nullptr) && (std::string(wd->GetType()) == "StarburstLauncher")) m.aimFrom = std::clamp(cdef->GetHeight(), 8.f, 64.f);
+	}
 	return shotModels.emplace(cdef->GetId(), m).first->second;
 }
 
@@ -528,7 +534,7 @@ bool CBattleAnalysis::ShotClearFrom(CCircuitDef* cdef, const AIFloat3& from, con
 }
 
 bool CBattleAnalysis::FindShotStand(CCircuitDef* cdef, terrain::SArea* area, const AIFloat3& from,
-	const AIFloat3& target, float targetAim, float fraction, float maxMove, AIFloat3& out)
+	const AIFloat3& target, float targetAim, float fraction, float maxMove, AIFloat3& out, bool* undecided, int maxTests)
 {
 	if ((cdef == nullptr) || !std::isfinite(target.x) || !std::isfinite(target.z)) return false;
 	const ShotModel& m = MainShotModel(cdef);
@@ -537,14 +543,18 @@ bool CBattleAnalysis::FindShotStand(CCircuitDef* cdef, terrain::SArea* area, con
 	const int cx = std::max(0, int(target.x) / 32), cz = std::max(0, int(target.z) / 32);
 	const std::uint64_t key = (std::uint64_t(std::uint32_t(cdef->GetId())) << 44)
 		^ (std::uint64_t(cz & 0xFFF) << 12) ^ std::uint64_t(cx & 0xFFF)
-		^ (std::uint64_t((int(std::max(0.f, from.x)) / 128) & 0xFF) << 24) ^ (std::uint64_t((int(std::max(0.f, from.z)) / 128) & 0xFF) << 32);
+		^ (std::uint64_t((int(std::max(0.f, from.x)) / 128) & 0xFF) << 24) ^ (std::uint64_t((int(std::max(0.f, from.z)) / 128) & 0xFF) << 32)
+		^ (std::uint64_t(int(maxMove / 100.f) & 0xFF) << 56);   // callers search different distances
 	auto it = shotStandCache.find(key);
 	if ((it != shotStandCache.end()) && (it->second.until > frame)) {
 		if (it->second.found) out = it->second.pos;
 		return it->second.found;
 	}
 	if (frame != shotStandFrame) { shotStandFrame = frame; shotStandFresh = 0; }
-	if (++shotStandFresh > 4) return false;
+	if (++shotStandFresh > 4) {
+		if (undecided != nullptr) *undecided = true;
+		return false;
+	}
 	if (frame - shotStandPurge > FRAMES_PER_SEC * 30) {
 		shotStandPurge = frame;
 		for (auto i = shotStandCache.begin(); i != shotStandCache.end(); ) i = (i->second.until <= frame) ? shotStandCache.erase(i) : std::next(i);
@@ -582,7 +592,7 @@ bool CBattleAnalysis::FindShotStand(CCircuitDef* cdef, terrain::SArea* area, con
 	int tests = 0;
 	for (const Cand& c : cands) {
 		if (!terrainMgr->CanStandAt(cdef, c.pos) || ((area != nullptr) && !terrainMgr->CanMoveToPos(area, c.pos))) continue;
-		if (++tests > 40) break;
+		if (++tests > maxTests) break;
 		if (ShotClear(cdef, c.pos, c.fromY, target, aimY)) { out = c.pos; found = true; break; }
 	}
 	ShotStand& s = shotStandCache[key];

@@ -85,7 +85,19 @@ const CRangedWorld::Capabilities& CRangedWorld::CapabilitiesFor(CCircuitDef* def
     c.cloakCost=ud->GetCloakCost(); c.cloakMoving=ud->GetCloakCostMoving();
     const std::unique_ptr<springai::WeaponDef> death(ud->GetDeathExplosion());
     if (death) c.blastRadius=death->GetAreaOfEffect(); // wrapper already returns radius
-    for (auto* raw: ud->GetWeaponMounts()) {
+    const auto mounts=ud->GetWeaponMounts();
+    // Owner 2026-12-24: the straight-shot weapons another mount can be slaved to (slaveTo is the
+    // 1-based weapon number). Read before the loop below, which frees the mounts it skips.
+    struct Gate { int id; float range, heightMod, cylinder, splash; };
+    std::vector<Gate> gates;
+    if(std::any_of(mounts.begin(),mounts.end(),[](springai::WeaponMount* m){ return m->GetSlavedTo()>0; })) for(auto* m:mounts) {
+        const std::unique_ptr<springai::WeaponDef> md(m->GetWeaponDef());
+        if(!md) continue;
+        const std::string type=md->GetType();
+        if(type=="BeamLaser" || type=="LaserCannon" || type=="LightningCannon")
+            gates.push_back({m->GetWeaponMountId(),md->GetRange(),md->GetHeightMod(),md->GetCylinderTargetting(),md->GetAreaOfEffect()});
+    }
+    for (auto* raw: mounts) {
         Weapon w; w.mount.reset(raw);
         const std::unique_ptr<springai::WeaponDef> wd(raw->GetWeaponDef());
         if (!wd || wd->IsShield() || wd->IsManualFire()) continue;
@@ -133,6 +145,13 @@ const CRangedWorld::Capabilities& CRangedWorld::CapabilitiesFor(CCircuitDef* def
             w.pursuit.aoe=wd->GetAreaOfEffect();
         }
         w.highFixed=w.ballistic && w.high && wd->GetHighTrajectory()==1;
+        if(w.starburst && !gates.empty()) for(const auto& g:gates) if(g.id==raw->GetSlavedTo()-1) {
+            // The lock is the shot: the laser's own reach (a sphere, no starburst climb bonus) and ray.
+            w.lineGate=true; w.gateSplash=g.splash; w.gateRise=std::clamp(def->GetHeight(),8.f,64.f); w.starburst=false;
+            w.range=std::min(w.range,g.range); w.heightMod=g.heightMod; w.cylinder=g.cylinder;
+            c.lineGated=true;
+            circuit->LOG("RANGED: %s weapon %d is slaved to laser %d: straight-line shots only, range %.0f",ud->GetName(),w.index+1,g.id+1,w.range);
+        }
         c.weapons.push_back(std::move(w));
     }
     return c;
@@ -872,6 +891,21 @@ bool CRangedWorld::Trajectory(const Weapon& w,const AIFloat3& from,const AIFloat
 {
     if(w.fake) return true; // carrier requires actual firing fixture
     const auto* area=circuit->GetTerrainManager()->GetAreaData();
+    if(w.lineGate) {
+        // Owner 2026-12-24 (Medusa): the lock-on laser's ray as the engine tests it, from the turret to the
+        // target's own aim point, every heightmap square. The looser test below lifts both ends by 24, and on
+        // Delta Siege that passed shots the engine refused by 13-27 elmos. 2 elmos of clearance for grazing rays.
+        const float distance=std::sqrt(from.SqDistance2D(to));
+        const float y0=area->GetElevationAt(from.x,from.z)+w.gateRise;
+        for(float x=8.f;x<distance;x+=8.f) {
+            const float t=x/distance, y=y0+(to.y-y0)*t;
+            if(area->GetElevationAt(from.x+(to.x-from.x)*t,from.z+(to.z-from.z)*t)>y-2.f) {
+                const float rest=distance-x, dy=to.y-y;
+                return rest*rest+dy*dy<=std::max(64.f,w.gateSplash*w.gateSplash);
+            }
+        }
+        return true;
+    }
     // Owner 2026-12-05 (Darkside 34:00, a Catapult held T1 targets behind a small cliff and
     // never fired): a trajectoryHeight missile was "high", so always clear. Test its pursuit
     // curve as the engine does; a close target falls back to the straight ray below.
