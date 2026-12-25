@@ -592,7 +592,7 @@ namespace Front {
             // Backup rule for the T2 bot lab, base-seat constructor only (owner 2026-12-25): both 10 s minimum incomes
             // and the metal cost of our finished mobile army above MinimumArmyMetalForT2Lab.
             float MinimumMetalIncomeForT2Lab = 35.0f;
-            float MinimumEnergyIncomeForT2Lab = 1500.0f;
+            float MinimumEnergyIncomeForT2Lab = 1200.0f;
             float MinimumArmyMetalForT2Lab = 1000.0f;
             // Permanent admission floor once TECH acknowledges a constructor plan.
             // Uses the existing ten-second minimum income; no plan keeps defaults.
