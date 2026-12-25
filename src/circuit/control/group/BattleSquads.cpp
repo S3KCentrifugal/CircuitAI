@@ -620,6 +620,48 @@ int CBattleSquads::DiveOf(int squad) const
     return it == squads.end() ? -1 : int(it->second.dive);
 }
 
+std::vector<CBattleSquads::SquadView> CBattleSquads::Snapshot(int frame) const
+{
+    std::vector<SquadView> out;
+    out.reserve(squads.size());
+    for (const auto& [id, s] : squads) {
+        const BattleSquadTemplate& t = templates[s.tmpl];
+        SquadView view;
+        squad_record::View& r = view.record;
+        AIFloat3 centre;
+        for (const Member& m : s.members) {
+            CCircuitUnit* unit = m.id < 0 ? nullptr : ai->GetTeamUnit(m.id);
+            if (unit == nullptr || unit->IsDead()) continue;
+            r.members.push_back(m.id);
+            centre += unit->GetPos(frame);
+        }
+        if (r.members.empty()) continue;
+        centre *= 1.f / float(r.members.size());
+        for (int guarded : s.follow) {
+            CCircuitUnit* unit = ai->GetTeamUnit(guarded);
+            if (unit != nullptr && !unit->IsDead()) r.escorted.push_back(guarded);
+        }
+        r.id = id; r.label = s.label; r.templateName = t.name;
+        r.defense = s.defense; r.defenseState = s.defenseState; r.phase = s.phase;
+        r.reserve = s.reserve; r.reserveMode = s.reserveMode;
+        r.escort = s.escort; r.launched = s.launched; r.homeward = s.homeward; r.dive = s.dive;
+        r.shellMode = s.shellMode; r.order = s.order;
+        r.target = s.defense == 1 ? s.focus : s.target;   // an intercept's commander, in sight or not
+        r.x = centre.x; r.z = centre.z;
+        // Where it is going: the rally until launch, a reserve's post, else the goal.
+        const AIFloat3& goal = !s.launched ? s.rally : s.reserve ? s.post : s.goal;
+        if (Valid(goal)) { r.goalX = goal.x; r.goalZ = goal.z; }
+        r.own = s.own; r.hostile = s.hostile; r.momentum = s.momentum;
+        trade::Ledger trades = s.trades;   // decayed on the copy: a read never moves the squad's own ledger
+        trade::Decay(trades, frame, int(t.momentumHalfLife * FRAMES_PER_SEC));
+        r.killed = trades.killed; r.lost = trades.lost;
+        r.ageSeconds = (frame - s.created) / FRAMES_PER_SEC;
+        view.route = s.route;
+        out.push_back(std::move(view));
+    }
+    return out;
+}
+
 float CBattleSquads::Value(int squad) const
 {
     const auto it = squads.find(squad);

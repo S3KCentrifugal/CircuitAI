@@ -35,6 +35,7 @@
 #include "control/kernel/SquadFormation.h"
 #include "control/kernel/TradeMomentum.h"
 #include "control/kernel/DefensiveGroup.h"
+#include "control/kernel/SquadRecord.h"
 #include "AIFloat3.h"
 
 #include <map>
@@ -507,6 +508,12 @@ public:
     // route, 0 cannot tell. O(N log N) when the squad's field is stale, else O(M).
     float RouteLength(int squad, const springai::AIFloat3& point);
     float Detour(int squad, const springai::AIFloat3& point);
+
+    // The unit monitor's read-only view of every squad with a living member, in squad id order (GroupMonitor.cpp).
+    // `route` is the squad's route task, null before its first order. Copied on request only, O(S + M); nothing
+    // here runs per frame.
+    struct SquadView { squad_record::View record; const IUnitTask* route = nullptr; };
+    std::vector<SquadView> Snapshot(int frame) const;
 
     static constexpr int UPDATE_FRAMES = 15;
 

@@ -9,7 +9,9 @@
 --     shows what it belongs to (battle group, screen or support cohort, task or squad),
 --     its controller, stance, order and cohort mode. Every membership is a
 --     chip that opens that group. The monitor follows the unit's team.
---   * Groups: every battle group (group controller), cohort (formation bucket of the
+--   * Groups: every named battlegroup (Brush Guard, Commander Intercept,
+--     Artillery Screen, heavy squads, waves, Lane Reserve...), battle group (group
+--     controller), cohort (formation bucket of the
 --     ranged and skirmisher units), squad and multi-unit fighter task, with
 --     filter chips and member counts. Hover a row to preview, click to select,
 --     double-click to fly the camera there.
@@ -19,7 +21,8 @@
 --     Select units and Go to. The selected unit shows its own activity and
 --     factors too (D-508).
 --   * Glow: the selected group's units glow in its colour with a pulsing ring,
---     a centre marker, its facing arrow (battle groups) and a label; the hovered row
+--     a centre marker, its facing arrow (battle groups), a line to its goal
+--     (named battlegroups) and a label; the hovered row
 --     previews with rings. "All" rings every listed group in its own colour.
 --
 -- Data: the AI publishes the state keys "groups" and "unitinfo" while this
@@ -75,16 +78,17 @@ local PULSE_SPEED = 3.2
 local STALE_SECONDS = 8                -- game seconds without a fresh snapshot
 local FORMAT = 2   -- D-500: battle group records "G", unit key "group"
 
-local KIND_ORDER = { group = 1, cohort = 2, squad = 3, task = 4 }
-local KIND_LABEL = { group = "Battle group", cohort = "Cohort", squad = "Squad", task = "Task" }
+local KIND_ORDER = { named = 0, group = 1, cohort = 2, squad = 3, task = 4 }
+local KIND_LABEL = { named = "Battlegroup", group = "Battle group", cohort = "Cohort", squad = "Squad", task = "Task" }
 local KIND_HINT = {
+	named = "Named battlegroup: units the AI's script formed for one job and moves together",
 	group = "Battle group: a group controller riding a screen cohort and the support cohort paired behind it",
 	cohort = "Cohort: ranged or skirmisher units the AI moves and assesses as one formation bucket",
 	squad = "Squad: a native attack, defend, raid, bomb, anti-air or anti-heavy group with a leader",
 	task = "Task: any other fighter task with two or more units",
 }
-local FILTERS = { "all", "group", "cohort", "squad", "task" }
-local FILTER_LABEL = { all = "All", group = "Groups", cohort = "Cohorts", squad = "Squads", task = "Tasks" }
+local FILTERS = { "all", "named", "group", "cohort", "squad", "task" }
+local FILTER_LABEL = { all = "All", named = "Named", group = "Groups", cohort = "Cohorts", squad = "Squads", task = "Tasks" }
 
 -- the same art and palette as the team link
 local ICON = {
@@ -93,10 +97,19 @@ local ICON = {
 	camera     = "LuaUI/Images/advplayerslist/camera.dds",
 	select   = "LuaUI/Images/advplayerslist/indicator.dds",
 	all      = "icons/radar_t2.png",
+	named    = "icons/bot_t2.png",
 	group    = "icons/bot_t2.png",
 	cohort   = "icons/bot.png",
 	squad    = "icons/air.png",
 	task     = "icons/worker.png",
+}
+-- One-unit scouting groups the AI makes by the dozen: listed under Named only.
+local MINOR_NAMED = { ["Probe"] = true }
+-- What a named battlegroup is for, by the record's kind (control/kernel/SquadRecord.h).
+local NAMED_JOB = {
+	intercept = "hunts an enemy commander", brush = "sweeps an enemy push off our side", guard = "guards our artillery",
+	assault = "assaults down the lane", reserve = "holds behind the front porc", escort = "screens rocket artillery",
+	battle = "fights down its lane",
 }
 local C = {
 	onSurface        = { 0.93, 0.93, 0.93, 1 },
@@ -237,7 +250,7 @@ end
 local function parseGroups(payload)
 	local records = split(payload, ";")
 	if tonumber(records[1]) ~= FORMAT then return nil end
-	local s = { frame = tonumber(records[2]) or 0, battleGroups = {}, cohorts = {}, tasks = {}, groups = {}, byKey = {}, byUnit = {} }
+	local s = { frame = tonumber(records[2]) or 0, named = {}, battleGroups = {}, cohorts = {}, tasks = {}, groups = {}, byKey = {}, byUnit = {} }
 	for i = 3, #records do
 		local f = split(records[i], ",")
 		if f[1] == "N" then
@@ -263,6 +276,16 @@ local function parseGroups(payload)
 				momentum = tonumber(f[33]) or 0, killed = tonumber(f[34]) or 0, lost = tonumber(f[35]) or 0,
 				-- D-514: repair bots needed, the crew, the member on its repair trip (-1: none)
 				crewNeed = tonumber(f[36]) or 0, crew = members(f[37]), tripUnit = tonumber(f[38]) or -1,
+			}
+		elseif f[1] == "S" and #f >= 23 then
+			-- a named battlegroup (control/kernel/SquadRecord.h)
+			s.named[#s.named + 1] = {
+				id = tonumber(f[2]) or -1, name = f[3], template = f[4], job = f[5], state = f[6], order = f[7],
+				launched = f[8] == "1", dive = f[9] == "1", task = f[10], target = tonumber(f[11]) or -1,
+				x = tonumber(f[12]) or 0, z = tonumber(f[13]) or 0, goalX = tonumber(f[14]) or -1, goalZ = tonumber(f[15]) or -1,
+				own = tonumber(f[16]) or 0, hostile = tonumber(f[17]) or 0, momentum = tonumber(f[18]) or 0,
+				killed = tonumber(f[19]) or 0, lost = tonumber(f[20]) or 0, age = tonumber(f[21]) or 0,
+				members = members(f[22]), escorted = members(f[23]),
 			}
 		elseif f[1] == "C" and #f >= 17 then
 			local c = {
@@ -298,8 +321,18 @@ local function addGroup(s, g)
 	end
 end
 
--- Builds the group list and the unit index: battle groups own their two cohorts.
+-- Builds the group list and the unit index: battle groups own their two cohorts,
+-- and a named battlegroup replaces the row of its own route task.
 local function buildGroups(s)
+	local routeOf, sameName = {}, {}
+	for _, n in ipairs(s.named) do sameName[n.name] = (sameName[n.name] or 0) + 1 end
+	for _, n in ipairs(s.named) do
+		if n.task ~= "-" then routeOf[n.task] = true end
+		local label = n.name ~= "" and (string.upper(string.sub(n.name, 1, 1)) .. string.sub(n.name, 2)) or "Battlegroup"
+		if sameName[n.name] > 1 then label = label .. " #" .. n.id end
+		addGroup(s, { key = "S" .. n.id, kind = "named", data = n, members = n.members, label = label,
+			badge = n.state, minor = MINOR_NAMED[n.name] == true, children = {} })
+	end
 	local lineOf = {}
 	for _, l in ipairs(s.battleGroups) do
 		local front, rear = s.cohorts[l.key], s.cohorts[l.partner]
@@ -324,16 +357,17 @@ local function buildGroups(s)
 		addGroup(s, g)
 		if parent then parent[1].children[#parent[1].children + 1] = g end
 	end
-	for _, t in ipairs(s.tasks) do
+	for _, t in ipairs(s.tasks) do if not routeOf[t.id] then
 		local squad = t.leader >= 0
 		local g = { key = "T" .. t.id, kind = squad and "squad" or "task", data = t, members = t.members,
 			label = (squad and "Squad · " or "Task · ") .. t.fight, badge = t.fight, children = {} }
 		addGroup(s, g)
-	end
+	end end
 	s.unitCount = 0
 	for _ in pairs(s.byUnit) do s.unitCount = s.unitCount + 1 end
 	table.sort(s.groups, function(a, b)
 		if a.kind ~= b.kind then return KIND_ORDER[a.kind] < KIND_ORDER[b.kind] end
+		if a.minor ~= b.minor then return not a.minor end
 		if #a.members ~= #b.members then return #a.members > #b.members end
 		return a.key < b.key
 	end)
@@ -438,6 +472,7 @@ local function factorText(list)
 end
 -- A list row's badge: the cohort's activity (a battle group's is its screen's).
 local function badgeOf(g)
+	if g.kind == "named" then return phrase(g.data.state) end
 	local d = g.kind == "group" and g.screen or (g.kind == "cohort" and g.data or nil)
 	return (d and activityName(d.activity)) or g.data.activity or g.badge or ""
 end
@@ -560,15 +595,15 @@ local function filtered()
 	local out = {}
 	if not snapshot then return out end
 	for _, g in ipairs(snapshot.groups) do
-		if filter == "all" or g.kind == filter then out[#out + 1] = g end
+		if (filter == "all" and not g.minor) or g.kind == filter then out[#out + 1] = g end
 	end
 	return out
 end
 
 local function counts()
-	local n = { all = 0, group = 0, cohort = 0, squad = 0, task = 0 }
+	local n = { all = 0, named = 0, group = 0, cohort = 0, squad = 0, task = 0 }
 	if snapshot then
-		for _, g in ipairs(snapshot.groups) do n.all = n.all + 1; n[g.kind] = n[g.kind] + 1 end
+		for _, g in ipairs(snapshot.groups) do if not g.minor then n.all = n.all + 1 end; n[g.kind] = n[g.kind] + 1 end
 	end
 	return n
 end
@@ -805,9 +840,30 @@ local function drawList(left, right, top, bottom)
 	end
 end
 
+-- The states in which a named battlegroup is not pressing: shown in the warning colour.
+local NAMED_WARN = { withdraw = true, pulling_back = true, repairing = true, walking_home = true, outnumbered = true,
+	leaving_shelling = true, blocked_by_heavy_porc = true, unreachable = true, returning_to_post = true }
+
 local function detailRows(g)
 	local d = g.data
-	if g.kind == "group" then
+	if g.kind == "named" then
+		return {
+			{ "Doing", phrase(d.state), NAMED_WARN[d.state] and C.warn or nil },
+			{ "Order", d.order },
+			{ "Launched", d.launched and (d.dive and "yes, diving" or "yes") or "no, gathering" },
+			{ "Age", string.format("%d:%02d", mathFloor(d.age / 60), d.age % 60) },
+			{ "Own value", d.own > 0 and string.format("%d", d.own) or "-" },
+			{ "Hostile value", d.hostile > 0 and string.format("%d", d.hostile) or "-",
+				(d.hostile > 0 and d.hostile > d.own) and C.warn or nil },
+			{ "Trades", string.format("killed %d, lost %d", d.killed, d.lost),
+				d.killed > d.lost and C.ok or (d.lost > d.killed and C.warn or nil) },
+			{ "Momentum", string.format("%+.2f", d.momentum) },
+			{ d.job == "intercept" and "Commander" or "Target", d.target >= 0 and ("#" .. d.target) or "-" },
+			{ d.launched and "Goal" or "Rally", d.goalX >= 0 and string.format("%d, %d", d.goalX, d.goalZ) or "-" },
+			{ "Escorting", #d.escorted > 0 and (#d.escorted .. " guns") or "-" },
+			{ "Log id", "squad=" .. d.id }, { "Template", d.template },
+		}, nil
+	elseif g.kind == "group" then
 		local mix = string.format("%d short · %d peer · %d long · %d static · %d comm",
 			d.threat.short, d.threat.peer, d.threat.long, d.threat.static, d.threat.commander)
 		local act = g.screen and activityName(g.screen.activity) or nil
@@ -880,7 +936,8 @@ local function drawDetail(left, right, top)
 	labelButton(bx2 - px(140), y - bh + px(2), bx2 - px(64), y + px(2), ICON.select, "Select", "selectunits", function() playClick(); selectUnits(g) end,
 		"Select the group's units in the game (Enter)")
 	y = y - px(24)
-	text(font, fitText(font, KIND_HINT[g.kind], px(8), right - left), left, y - px(8), px(8), "o", C.onSurfaceVariant)
+	local hint = g.kind == "named" and NAMED_JOB[g.data.job] and ("Battlegroup: " .. NAMED_JOB[g.data.job]) or KIND_HINT[g.kind]
+	text(font, fitText(font, hint, px(8), right - left), left, y - px(8), px(8), "o", C.onSurfaceVariant)
 	y = y - px(16)
 	local rows, extra = detailRows(g)
 	y = fields(left, right, y - px(8), rows)
@@ -941,7 +998,7 @@ local function drawBody(P, left, right, top, bottom)
 	for _, key in ipairs(FILTERS) do
 		cx = chip(cx, y - px(17), px(17), FILTER_LABEL[key] .. " " .. n[key], "filter:" .. key, function()
 			playClick(); filter = key; listScroll = 0
-		end, "Show " .. string.lower(FILTER_LABEL[key]), filter == key) + px(4)
+		end, key == "named" and "Show the named battlegroups, one-unit probes included" or "Show " .. string.lower(FILTER_LABEL[key]), filter == key, nil, right - cx) + px(4)
 	end
 	y = y - px(23)
 
@@ -1036,6 +1093,14 @@ local function drawCentre(g, pulse)
 			gl.Vertex(ex, spGetGroundHeight(ex, ez) + 6, ez); gl.Vertex(bx + hx, spGetGroundHeight(bx, bz) + 6, bz + hz)
 			gl.Vertex(ex, spGetGroundHeight(ex, ez) + 6, ez); gl.Vertex(bx - hx, spGetGroundHeight(bx, bz) + 6, bz - hz)
 		end)
+	end
+	-- a named battlegroup's goal: the rally while it gathers, else where it is sent
+	if g.kind == "named" and d.goalX >= 0 then
+		local gy = spGetGroundHeight(d.goalX, d.goalZ)
+		gl.LineWidth(2)
+		glColor(col[1], col[2], col[3], 0.8)
+		gl.BeginEnd(GL.LINES, function() gl.Vertex(x, y + 8, z); gl.Vertex(d.goalX, gy + 8, d.goalZ) end)
+		gl.DrawGroundCircle(d.goalX, gy, d.goalZ, 60, 20)
 	end
 	gl.LineWidth(1)
 end
