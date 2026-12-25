@@ -15,6 +15,8 @@
 #include "util/math/Geometry.h"
 #include "json/json.h"
 #include "Log.h"
+#include "MoveData.h"
+#include "Pathing.h"
 
 #include <algorithm>
 #include <limits>
@@ -30,6 +32,7 @@ using battle_group::Stance;
 
 namespace {
 constexpr float MAX_ASSAULT_REACH = 3000.f;           // owner 2026-12-04 outrange assault: map-wide specials excluded
+constexpr float NO_SHOT_RADIUS = 600.f;               // owner 2026-12-25 no_shot_seconds: aims this near a released one are dropped with it
 constexpr int ASSAULT_HOLD = 10 * FRAMES_PER_SEC;     // a started outrange assault is held at least 10 s
 ranged::Point P(const AIFloat3& p) { return {p.x, p.z}; }
 bool Valid(const AIFloat3& p) { return p.x >= 0.f; }
@@ -120,6 +123,11 @@ const Lever LEVERS[] = {
     {"max_detour", &BattleSquadTemplate::maxDetour, 0.f, 10.f},              // owner 2026-12-16 circuitous routes
     {"detour_min_distance", &BattleSquadTemplate::detourMinDistance, 0.f, 6000.f},
     {"detour_refresh", &BattleSquadTemplate::detourRefresh, 64.f, 2000.f},
+    {"blind_aim", &BattleSquadTemplate::blindAim, 0.f, 1.f},                  // owner 2026-12-25 cliff foot
+    {"no_shot_seconds", &BattleSquadTemplate::noShotSeconds, 0.f, 600.f},
+    {"no_shot_ignore_seconds", &BattleSquadTemplate::noShotIgnoreSeconds, 5.f, 600.f},
+    {"climb_max", &BattleSquadTemplate::climbMax, 0.f, 12000.f},
+    {"climb_after_seconds", &BattleSquadTemplate::climbAfterSeconds, 0.f, 600.f},
     {"retreat_route", &BattleSquadTemplate::retreatRoute, 0.f, 1.f},          // owner 2026-12-16 retreat by land
     // owner 2026-12-16 TECH t3 rush (Tartar Steppe AI 8)
     {"hunt", &BattleSquadTemplate::hunt, 0.f, 1.f},
@@ -806,6 +814,190 @@ bool CBattleSquads::Circuitous(Squad& s, const BattleSquadTemplate& t, const AIF
     return route >= 0.f && route > t.maxDetour * straight;
 }
 
+// Half the target's height above its ground: where the shot is aimed.
+static float AimHeight(CCircuitAI* ai, int id)
+{
+    const CEnemyInfo* e = ai->GetEnemyInfo(id);
+    return e != nullptr && e->GetCircuitDef() != nullptr ? e->GetCircuitDef()->GetHeight() * .5f : 16.f;
+}
+
+bool CBattleSquads::Blind(Squad& s, const BattleSquadTemplate& t, int id, const AIFloat3& p)
+{
+    CBattleAnalysis* battle = ai->GetBattle();
+    if (t.blindAim <= 0.f || battle == nullptr) return false;
+    const CEnemyInfo* enemy = ai->GetEnemyInfo(id);
+    const bool mobile = enemy != nullptr && enemy->GetCircuitDef() != nullptr && enemy->GetCircuitDef()->IsMobile();
+    const float straight = NearestMember(s, p);
+    // Structures are tested at any distance: the attack slots lie straight toward them, so one that is blind from that
+    // side would only bring the squad back to the cliff foot. A mobile moves on: only within gun reach.
+    if (straight < 0.f || (mobile && straight > s.reachMax)) return false;
+    const int frame = ai->GetLastFrame();
+    if (straight <= s.reachMax && HitsNow(s, t, id, p, frame, false)) return false;   // CanEverHit's cache can be 30 s old
+    const auto known = std::find(s.blindIds.begin(), s.blindIds.end(), id);
+    // The lane grid is no help here: headless Delta Siege 12-25 it led 437 elmos up the cliff a Mammoth's engine path
+    // goes 2,700 round. CanEverHit floods the engine's slope map from each member instead.
+    const float aimY = AimHeight(ai, id);
+    bool any = false;
+    for (const Member& m : s.members) {
+        if (m.rank == Rank::UTILITY || m.joining) continue;
+        CCircuitUnit* unit = ai->GetTeamUnit(m.id);
+        if (unit == nullptr || unit->IsDead()) continue;
+        const auto reach = battle->CanEverHit(unit->GetCircuitDef(), unit->GetArea(), unit->GetPos(frame), p, aimY, t.rangeFraction);
+        // the frame's test budget is spent: the last verdict; an untested structure waits for the next decision
+        if (reach == CBattleAnalysis::ShotReach::UNKNOWN) return known != s.blindIds.end() || (!mobile && id != s.target);
+        if (reach == CBattleAnalysis::ShotReach::OK) {
+            if (known != s.blindIds.end()) s.blindIds.erase(known);
+            return false;
+        }
+        any = true;
+    }
+    if (any && known == s.blindIds.end()) {
+        if (s.blindIds.size() >= 256) s.blindIds.erase(s.blindIds.begin());   // dead structures age out
+        s.blindIds.push_back(id);
+    }
+    return any;
+}
+
+void CBattleSquads::WatchShots(Squad& s, const BattleSquadTemplate& t, const AIFloat3& centre, int frame)
+{
+    if (t.noShotSeconds <= 0.f) return;
+    auto world = military->GetRangedWorld();
+    bool fired = false;
+    for (Member& m : s.members) {
+        if (m.rank == Rank::UTILITY) continue;
+        CCircuitUnit* unit = ai->GetTeamUnit(m.id);
+        if (unit == nullptr || unit->IsDead()) continue;
+        if (m.reloads.empty()) {
+            for (const auto& gun : world->CapabilitiesFor(unit->GetCircuitDef()).weapons)
+                if (!gun.fake && (gun.category & ai->GetLandCategory()))
+                    m.reloads.emplace_back(gun.index, ai->GetUnitAPI()->GetVisibleWeaponReload(m.id, gun.index));
+            continue;
+        }
+        for (auto& [index, previous] : m.reloads) {
+            const int reload = ai->GetUnitAPI()->GetVisibleWeaponReload(m.id, index);
+            if (reload > previous) fired = true;
+            previous = reload;
+        }
+    }
+    // memPos: the last decision's aim. Walking in from beyond gun reach is progress, standing or shuffling is not. A
+    // shot counts only while the aim itself can be hit: raiders passing the cliff foot kept the headless squad there.
+    const bool attacking = s.order == Order::ATTACK && s.target >= 0 && Valid(s.memPos);
+    if (fired && attacking && !HitsNow(s, t, s.target, s.memPos, frame, false)) fired = false;
+    if (fired) s.releaseUntil = -1;
+    const bool walkedIn = attacking && Valid(s.shotPos) && centre.SqDistance2D(s.shotPos) > 128.f * 128.f
+        && NearestMember(s, s.memPos) > s.reachMax + 64.f;
+    if (fired || !attacking || walkedIn || s.shotFrame < 0) { s.shotFrame = frame; s.shotPos = centre; return; }
+    if (frame - s.shotFrame < int(t.noShotSeconds * FRAMES_PER_SEC)) return;
+    s.releasePos = s.memPos; s.releaseUntil = frame + int(t.noShotIgnoreSeconds * FRAMES_PER_SEC);
+    if (t.log > 0.f) ai->LOG("SQUAD: no-shot release squad=%i team=%i label=%s target=%i at=%.0f,%.0f centre=%.0f,%.0f after=%is frame=%i",
+        s.id, ai->GetTeamId(), s.label.c_str(), s.target, s.memPos.x, s.memPos.z, centre.x, centre.z,
+        (frame - s.shotFrame) / FRAMES_PER_SEC, frame);
+    s.shotFrame = frame; s.shotPos = centre;
+}
+
+bool CBattleSquads::HitsNow(const Squad& s, const BattleSquadTemplate& t, int id, const AIFloat3& p, int frame, bool half) const
+{
+    const float aimY = AimHeight(ai, id);
+    int armed = 0, hits = 0;
+    for (const Member& m : s.members) {
+        if (m.rank == Rank::UTILITY || m.joining) continue;
+        CCircuitUnit* unit = ai->GetTeamUnit(m.id);
+        if (unit == nullptr || unit->IsDead()) continue;
+        ++armed;
+        const float range = unit->GetCircuitDef()->GetMaxRange(CCircuitDef::RangeType::LAND);
+        const AIFloat3& here = unit->GetPos(frame);
+        // the range check covers lobbed weapons, which CanHitFrom always passes
+        if (here.SqDistance2D(p) <= range * range
+            && ai->GetBattle()->CanHitFrom(unit->GetCircuitDef(), here, p, aimY, 1.f)) ++hits;
+    }
+    return hits > 0 && (!half || hits * 2 >= armed);
+}
+
+bool CBattleSquads::Climb(Squad& s, const BattleSquadTemplate& t, int id, const AIFloat3& p, bool direct,
+    const AIFloat3& centre, int frame)
+{
+    CBattleAnalysis* battle = ai->GetBattle();
+    auto* terrain = ai->GetTerrainManager();
+    // A refused structure is left alone for 2 minutes, and the next one is tried 10 s later: each try is a path query.
+    const auto refuse = [&](int target) {
+        if (s.climbSkips.size() >= 32) s.climbSkips.erase(s.climbSkips.begin());
+        s.climbSkips.emplace_back(target, frame + 120 * FRAMES_PER_SEC);
+        s.climbNext = frame + 10 * FRAMES_PER_SEC;
+    };
+    const auto end = [&](const char* why, bool skip) {
+        if (t.log > 0.f) ai->LOG("SQUAD: climb end squad=%i team=%i label=%s target=%i why=%s after=%is centre=%.0f,%.0f frame=%i",
+            s.id, ai->GetTeamId(), s.label.c_str(), s.climbId, why, (frame - s.climbFrame) / FRAMES_PER_SEC, centre.x, centre.z, frame);
+        if (skip) refuse(s.climbId);
+        s.climbId = -1; s.anchor = centre; s.waitSince = -1;
+        s.stillPos = centre; s.stillFrame = frame;
+        for (Member& m : s.members) m.sent = NONE_POS;   // Place sends every slot afresh
+        return false;
+    };
+    if (s.climbId < 0) {
+        if (id < 0 || battle == nullptr || frame < s.climbNext) return false;
+        // The stand nearest the target itself, so it is on the target's ground, for the first armed member.
+        AIFloat3 stand; bool undecided = false, found = false; float slowest = 1e6f;
+        CCircuitUnit* walker = nullptr;
+        for (const Member& m : s.members) {
+            CCircuitUnit* unit = m.joining ? nullptr : ai->GetTeamUnit(m.id);
+            if (unit == nullptr || unit->IsDead()) continue;
+            CCircuitDef* def = unit->GetCircuitDef();
+            const float speed = military->GetRangedWorld()->CapabilitiesFor(def).speed;
+            if (speed > 1.f) slowest = std::min(slowest, speed);
+            if (found || undecided || m.rank == Rank::UTILITY) continue;
+            found = battle->FindShotStand(def, unit->GetArea(), p, p, AimHeight(ai, id), t.rangeFraction,
+                def->GetMaxRange(CCircuitDef::RangeType::LAND), stand, &undecided);
+            if (found) walker = unit;
+        }
+        if (undecided) return false;   // the per-frame search budget is spent: asked again next decision
+        // the engine's own path length for that member's hull, one query per climb
+        float route = -1.f;
+        if (walker != nullptr) if (const auto* mt = terrain->GetMobileTypeById(walker->GetCircuitDef()->GetMobileId())) {
+            stand.y = terrain->GetAreaData()->GetElevationAt(stand.x, stand.z);
+            route = ai->GetPathing()->GetApproximateLength(walker->GetPos(frame), stand, mt->moveData->GetPathType(), 0.f);
+        }
+        if (route <= 0.f || route > t.climbMax) {
+            if (t.log > 0.f) ai->LOG("SQUAD: no climb squad=%i team=%i label=%s target=%i stand=%i route=%.0f frame=%i",
+                s.id, ai->GetTeamId(), s.label.c_str(), id, int(found), route, frame);
+            refuse(id);
+            return false;
+        }
+        s.climbId = id; s.climbPos = p; s.climbStand = stand; s.climbFrame = frame;
+        s.climbUntil = frame + int((t.climbMax / std::max(10.f, slowest) * 1.5f + 30.f) * FRAMES_PER_SEC);
+        for (Member& m : s.members) m.sent = NONE_POS;
+        if (t.log > 0.f) ai->LOG("SQUAD: climb squad=%i team=%i label=%s target=%i at=%.0f,%.0f stand=%.0f,%.0f route=%.0f limit=%is centre=%.0f,%.0f frame=%i",
+            s.id, ai->GetTeamId(), s.label.c_str(), id, p.x, p.z, stand.x, stand.z, route,
+            (s.climbUntil - frame) / FRAMES_PER_SEC, centre.x, centre.z, frame);
+    } else {
+        const CEnemyInfo* e = ai->GetEnemyInfo(s.climbId);
+        if (e == nullptr || e->IsHidden()) return end("gone", false);
+        if (direct || HitsNow(s, t, s.climbId, s.climbPos, frame, true)) return end("in reach", false);
+        if (frame > s.climbUntil) return end("timeout", true);
+    }
+    // Plain moves (not FIGHT, which would stop at the foot for enemies it sees and cannot hit), one place each across
+    // the line to the target; the engine finds the ramp.
+    CRouteTask* route2 = EnsureRoute(s);
+    const ranged::Point fwd = squad_formation::Toward(P(s.climbStand), P(s.climbPos), s.forward);
+    const float aimY = AimHeight(ai, s.climbId);
+    int n = 0;
+    for (Member& m : s.members) {
+        CCircuitUnit* unit = ai->GetTeamUnit(m.id);
+        const int k = n++;
+        if (unit == nullptr || unit->IsDead() || unit->GetTask() != route2) continue;
+        if (Valid(m.sent) && (frame - m.sentFrame < 15 * FRAMES_PER_SEC
+            || unit->GetPos(frame).SqDistance2D(m.sent) < 128.f * 128.f)) continue;
+        const float side = float((k + 1) / 2) * t.spacing * ((k & 1) ? 1.f : -1.f);
+        AIFloat3 point(s.climbStand.x - fwd.z * side, 0.f, s.climbStand.z + fwd.x * side);
+        CTerrainManager::CorrectPosition(point);
+        if (!terrain->CanStandAt(unit->GetCircuitDef(), point) || !terrain->CanMoveToPos(unit->GetArea(), point)
+            || (m.rank != Rank::UTILITY && !battle->CanHitFrom(unit->GetCircuitDef(), point, s.climbPos, aimY, 1.f))) point = s.climbStand;
+        point.y = terrain->GetAreaData()->GetElevationAt(point.x, point.z);
+        if (route2->SetUnitRoute(unit, {point}, 48.f)) { m.sent = point; m.sentFrame = frame; m.sentOrder = s.order; m.sentLead = 0.f; }
+    }
+    s.anchor = s.climbStand;
+    return true;
+}
+
 float CBattleSquads::RouteLength(int squad, const AIFloat3& point)
 {
     const auto it = squads.find(squad);
@@ -1388,10 +1580,31 @@ void CBattleSquads::Decide(Squad& s, int frame)
     const bool detourOn = t.maxDetour > 0.f && !s.homeward && EnsureLandField(s, t, centre, frame);
     int detourSkipped = 0, detourExample = -1; float detourRoute = 0.f, detourStraight = 0.f;
     AIFloat3 detourAt;
+    // Owner 2026-12-25: aims blocked by a cliff or released unshot (blind_aim, no_shot_seconds), and the nearest
+    // skipped structure a stuck squad may climb to (climb_max).
+    if (!s.homeward) WatchShots(s, t, centre, frame);
+    int blindSkipped = 0, blindExample = -1, climbPick = -1; float climbD = 0.f;
+    AIFloat3 blindAt, climbAt;
+    const auto climbable = [&](int id, const AIFloat3& p) {
+        const float d = p.SqDistance2D(centre);
+        if (t.climbMax <= 0.f || (climbPick >= 0 && d >= climbD)
+            || std::any_of(s.climbSkips.begin(), s.climbSkips.end(),
+                [&](const std::pair<int, int>& k) { return k.first == id && frame < k.second; })) return;
+        const CEnemyInfo* e = ai->GetEnemyInfo(id);
+        if (e == nullptr || e->GetCircuitDef() == nullptr || e->GetCircuitDef()->IsMobile()) return;
+        climbPick = id; climbD = d; climbAt = p;
+    };
     const auto roundabout = [&](int id, const AIFloat3& p) {
-        if (!detourOn) return false;
+        const bool released = frame < s.releaseUntil && p.SqDistance2D(s.releasePos) < NO_SHOT_RADIUS * NO_SHOT_RADIUS;
+        if (!s.homeward && (released || Blind(s, t, id, p))) {
+            if (blindSkipped++ == 0) { blindExample = id; blindAt = p; }
+            climbable(id, p);
+            return true;
+        }
         float route = 0.f, straight = 0.f;
+        if (!detourOn) return false;
         if (!Circuitous(s, t, p, &route, &straight)) return false;
+        climbable(id, p);
         if (detourSkipped++ == 0) { detourExample = id; detourRoute = route; detourStraight = straight; detourAt = p; }
         return true;
     };
@@ -1648,6 +1861,12 @@ void CBattleSquads::Decide(Squad& s, int frame)
             s.id, s.label.c_str(), detourSkipped, detourExample, detourAt.x, detourAt.z, detourRoute, detourStraight,
             s.landCls, aimFrom, frame);
     }
+    if (blindSkipped > 0 && t.log > 0.f && frame >= s.blindLog) {
+        s.blindLog = frame + 30 * FRAMES_PER_SEC;
+        ai->LOG("SQUAD: blind aims skipped squad=%i team=%i label=%s n=%i first=%i at=%.0f,%.0f released=%i centre=%.0f,%.0f aim=%s frame=%i",
+            s.id, ai->GetTeamId(), s.label.c_str(), blindSkipped, blindExample, blindAt.x, blindAt.z,
+            int(frame < s.releaseUntil), centre.x, centre.z, aimFrom, frame);
+    }
     s.own = own; s.hostile = hostile;
     // Owner 2026-12-16 hunt: a squad with no lane marches on the nearest valid enemy (GoalOf), held.
     Hunt(s, t, gunCentre, engageLimit, frame);
@@ -1685,6 +1904,14 @@ void CBattleSquads::Decide(Squad& s, int frame)
     if (wanted == Order::ADVANCE && aim) wanted = Order::ATTACK;  // an unarmed structure in reach
     // A dive walks through: it attacks economy in reach and otherwise advances, whatever the balance.
     if (s.dive && !s.homeward) wanted = aim ? Order::ATTACK : Order::ADVANCE;
+    // Owner 2026-12-25: the only enemies here are ones it cannot hit: an attack with no aim would stand still.
+    if (wanted == Order::ATTACK && !aim && blindSkipped > 0) wanted = Order::ADVANCE;
+    // On its way up, an aim counts only once half the squad can hit it from where it stands: from the ramp the
+    // straight-line attack slots would lead back down to the cliff foot.
+    const bool climbDirect = s.climbId >= 0 && aim && HitsNow(s, t, aimId, aimPos, frame, true);
+    if (s.climbId >= 0 && !climbDirect && !s.homeward && wanted != Order::WITHDRAW) {
+        aim = false; s.target = -1; wanted = Order::ADVANCE;
+    }
     // Owner 2026-12-05: a bounded withdrawal leg is over once the guns reach its end (or the hold runs out).
     const bool bounded = t.withdrawMax > 0.f && !s.homeward;
     const int holdFrames = int(t.withdrawHoldSeconds * FRAMES_PER_SEC);
@@ -1820,6 +2047,19 @@ void CBattleSquads::Decide(Squad& s, int frame)
         s.orderFrame = frame;
         if (t.log > 0.f) ai->LOG("SQUAD: withdraw leg squad=%i label=%s dist=%.0f own=%.0f hostile=%.0f from=%.0f,%.0f frame=%i",
             s.id, s.label.c_str(), s.legDist, own, hostile, gunCentre.x, gunCentre.z, frame);
+    }
+    // Owner 2026-12-25 climb_max: advancing without getting anywhere under a structure it skipped: up the ramp to it.
+    if (t.climbMax > 0.f) {
+        if (!Valid(s.stillPos) || centre.SqDistance2D(s.stillPos) > 96.f * 96.f || s.order != Order::ADVANCE) {
+            s.stillPos = centre; s.stillFrame = frame;
+        }
+        const bool stuck = s.order == Order::ADVANCE && !aim && !s.homeward
+            && frame - s.stillFrame >= int(t.climbAfterSeconds * FRAMES_PER_SEC);
+        if (s.climbId >= 0 && (s.homeward || s.order == Order::WITHDRAW)) {
+            s.climbId = -1; s.anchor = centre;
+            for (Member& m : s.members) m.sent = NONE_POS;
+        }
+        if ((s.climbId >= 0 || stuck) && Climb(s, t, stuck ? climbPick : -1, climbAt, climbDirect, centre, frame)) return;
     }
     const AIFloat3* target = (s.order == Order::ATTACK && aim) ? &aimPos : nullptr;
     // Owner 2026-12-03: an armed structure's reach, so the screen holds outside it while the guns outrange it.

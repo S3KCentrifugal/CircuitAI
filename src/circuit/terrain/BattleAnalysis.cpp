@@ -418,6 +418,10 @@ const CBattleAnalysis::ShotModel& CBattleAnalysis::MainShotModel(CCircuitDef* cd
 			|| (wd->GetInterceptor() != 0) || wd->IsShield()) continue;
 		const std::string type = wd->GetType();
 		const int high = (type == "Cannon") ? wd->GetHighTrajectory() : 0;
+		// Owner 2026-12-25 (Delta Siege Dry cliff foot): a sound-only mount (Mammoth and Sumo "Laserroar", Behemoth
+		// footsteps) is a "Cannon" with the default trajectory setting 2: it made the whole unit RANGE_ONLY, so no cliff
+		// or line-of-fire test applied. Fake mounts with a real range (Medusa, Pilum, Neptune aiming) still count.
+		if ((high == 2) && (wd->GetRange() < 16.f) && (cp.count("bogus") > 0)) continue;
 		if (high == 2) lobs = true;   // switchable: may lob when the low arc is blocked
 		const float range = wd->GetRange();
 		if (range <= bestRange) { if (high == 1) lobs = true; continue; }   // another mount lobs
