@@ -127,9 +127,8 @@ namespace RoleFront {
 
     ******************************************************************************/
 
-    // Compute the total metal "power" of all FRONT army units using the military manager's armyCost.
-    // This is an approximate metal-equivalent value including both mobile and static forces so that
-    // base fortifications contribute when comparing against enemy surface investment.
+    // Metal cost of the finished mobile army units we own (native armyCost: fighters, scouts and aircraft;
+    // no commander, constructors, rez bots, drones or turrets).
     float Front_GetArmyMetalCostEstimate()
     {
         // NOTE: aiMilitaryMgr.armyCost is used elsewhere (e.g. factory switch logic) as a
@@ -1525,13 +1524,14 @@ namespace RoleFront {
                 if (tVeh !is null) return tVeh;
             }
 
-            // Try T2 lab if eco allows
-            bool shouldT2Lab = EconomyHelpers::ShouldBuildT2BotLab(
+            // Backup rule (owner 2026-12-25): both incomes, and an army worth more than the floor
+            const float armyMetal = Front_GetArmyMetalCostEstimate();
+            bool shouldT2Lab = armyMetal > Global::RoleSettings::Front::MinimumArmyMetalForT2Lab && EconomyHelpers::ShouldBuildT2BotLab(
                 /*mi*/ metalIncome,
                 /*ei*/ energyIncome,
                 /*metalCurrent*/ aiEconomyMgr.metal.current,
                 /*requiredMetalIncome*/ Global::RoleSettings::Front::MinimumMetalIncomeForT2Lab,
-                /*requiredMetalCurrent*/ Global::RoleSettings::Front::RequiredMetalCurrentForT2Lab,
+                /*requiredMetalCurrent*/ 0.0f,
                 /*requiredEnergyIncome*/ Global::RoleSettings::Front::MinimumEnergyIncomeForT2Lab,
                 /*constructorDef*/ u.circuitDef,
                 /*t2BotLabCount*/ t2LabCount,
@@ -1543,7 +1543,11 @@ namespace RoleFront {
                 // Place near our T1 Bot Lab (or commander fallback via Factory)
                 AIFloat3 anchor = Global::Map::StartPos;
                 IUnitTask@ tLab = Builder::EnqueueT2BotLabIfNeeded(unitSide, anchor, SQUARE_SIZE * 30, SECOND * 300);
-                if (tLab !is null) return tLab;
+                if (tLab !is null) {
+                    GenericHelpers::LogUtil("[FRONT][T2Lab] backup rule: base seat " + u.id + " ordered " + UnitHelpers::GetT2BotLabForSide(unitSide)
+                        + " mi=" + int(metalIncome) + " ei=" + int(energyIncome) + " army=" + int(armyMetal), 1);
+                    return tLab;
+                }
             }
 
             // After T2 lab attempt: build a T1 nano caretaker when either reserves allow
