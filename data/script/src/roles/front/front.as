@@ -1524,9 +1524,9 @@ namespace RoleFront {
                 if (tVeh !is null) return tVeh;
             }
 
-            // Backup rule (owner 2026-12-25): both incomes, and an army worth more than the floor
+            // Backup rule (owner 2026-12-25): both incomes, and an army worth at least the floor
             const float armyMetal = Front_GetArmyMetalCostEstimate();
-            bool shouldT2Lab = armyMetal > Global::RoleSettings::Front::MinimumArmyMetalForT2Lab && EconomyHelpers::ShouldBuildT2BotLab(
+            bool shouldT2Lab = armyMetal >= Global::RoleSettings::Front::MinimumArmyMetalForT2Lab && EconomyHelpers::ShouldBuildT2BotLab(
                 /*mi*/ metalIncome,
                 /*ei*/ energyIncome,
                 /*metalCurrent*/ aiEconomyMgr.metal.current,
@@ -1544,6 +1544,7 @@ namespace RoleFront {
                 AIFloat3 anchor = Global::Map::StartPos;
                 IUnitTask@ tLab = Builder::EnqueueT2BotLabIfNeeded(unitSide, anchor, SQUARE_SIZE * 30, SECOND * 300);
                 if (tLab !is null) {
+                    T1FactoryLock::WatchOrder(tLab);   // its frame starts the T1 factory lock
                     GenericHelpers::LogUtil("[FRONT][T2Lab] backup rule: base seat " + u.id + " ordered " + UnitHelpers::GetT2BotLabForSide(unitSide)
                         + " mi=" + int(metalIncome) + " ei=" + int(energyIncome) + " army=" + int(armyMetal), 1);
                     return tLab;

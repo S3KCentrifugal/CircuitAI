@@ -8,6 +8,11 @@ namespace T1FactoryLock {
         // Not locked: a lab Spam pumps on a lane, the edge lane lab and RezReplenish's rez lab.
         bool Enabled = true;
         int AfterT2Seconds = 120;
+        // Owner 2026-12-25: a T2 bot lab ordered by FRONT's backup rule starts the lock when its frame is begun
+        // instead of AfterT2Seconds after it is finished. The lock lifts when that lab is lost, and while its
+        // frame has gained no progress for EarlyIdleSeconds (abandoned). Other T2 factories keep the timer.
+        bool EarlyFromBackupFrame = true;
+        int EarlyIdleSeconds = 60;
         // [T1Lock] stat line: blocked orders and what the locked labs built, every LogSeconds.
         int LogSeconds = 60;
         // Owner 2026-12-18: T1 constructors hogged the metal meant for T2 units and porc. While the lock

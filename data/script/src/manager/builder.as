@@ -2466,6 +2466,7 @@ namespace Builder {
 
 	void AiTaskRemoved(IUnitTask@ task, bool done)
 	{
+		T1FactoryLock::OrderRemoved(task);   // owner, 2026-12-25: a backup-rule T2 order ended
 		FrontT2LabCrew::TaskRemoved(task, done);   // owner, 2026-11-23: drops the crew's order handles
 		AirSightAA::TaskRemoved(task, done);       // owner, 2026-11-24: AA interrupt order ended, resume marked
 		TechBuild::ReactorTaskRemoved(task);

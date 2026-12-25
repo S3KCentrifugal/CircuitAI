@@ -590,10 +590,11 @@ namespace Front {
             // If total T2 labs (bot + vehicle) < 1 and metal income >= this, FRONT will attempt to build one.
             float MinimumMetalIncomeForFirstT2Lab = 50.0f;
             // Backup rule for the T2 bot lab, base-seat constructor only (owner 2026-12-25): both 10 s minimum incomes
-            // and the metal cost of our finished mobile army above MinimumArmyMetalForT2Lab.
+            // and the metal cost of our finished mobile army at least MinimumArmyMetalForT2Lab. Its T2 frame starts the
+            // T1 factory lock early (T1FactoryLock::EarlyFromBackupFrame).
             float MinimumMetalIncomeForT2Lab = 35.0f;
-            float MinimumEnergyIncomeForT2Lab = 1200.0f;
-            float MinimumArmyMetalForT2Lab = 1000.0f;
+            float MinimumEnergyIncomeForT2Lab = 1100.0f;
+            float MinimumArmyMetalForT2Lab = 1200.0f;
             // Permanent admission floor once TECH acknowledges a constructor plan.
             // Uses the existing ten-second minimum income; no plan keeps defaults.
             float DeliveredConstructorT2FactoryIncome = 40.0f;
