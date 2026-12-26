@@ -2810,6 +2810,7 @@ namespace Layout {
         // lab, any facing (played: the pair's slot is -1 there and every order aborted)
         if (fallback) {
             // the footprint held beside the first lab (ReserveCrampedLabSlot) first
+            if (labSlot < 0) CompactEco::HoldPadLab();
             if (labSlot >= 0 && !aiTerrainMgr.IsSlotDead(labSlot) && aiTerrainMgr.GetReservationPos(labSlot).x >= 0.0f)
                 return OrderLabOn(t2, labSlot, timeout, false, "on its cramped slot beside the first lab (D-121)",builder);
             const AIFloat3 at = CrampedAnchor(null);

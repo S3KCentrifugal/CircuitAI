@@ -60,11 +60,11 @@ namespace CompactEco {
 
     // The T2 bot lab beside the pad, where LabMinTurrets of its turrets reach it; else beside the first lab as before
     // (Layout::ReserveCrampedLabSlot).
-    void PlanPadLab(const AIFloat3 &in centre, int group, CCircuitUnit@ walker)
+    void PlanPadLab(const AIFloat3 &in centre, int group, CCircuitUnit@ walker, bool support = true)
     {
         CCircuitDef@ lab = ai.GetCircuitDef(UnitHelpers::GetT2BotLabForSide(Global::AISettings::Side));
         if (lab is null || Layout::labSlot >= 0) return;
-        const int id = Layout::CrampedLabSite(lab, centre, Global::CrampedPad::LabRadius, walker, 32.0f, true);
+        const int id = Layout::CrampedLabSite(lab, centre, Global::CrampedPad::LabRadius, walker, 32.0f, support);
         const AIFloat3 at = id >= 0 ? aiTerrainMgr.GetReservationPos(id) : AIFloat3(-1.0f, 0.0f, -1.0f);
         const int reached = id >= 0 ? aiTerrainMgr.CountGroupSlotsWithin(group, at, Layout::nano.GetBuildDistance() + 72.0f) : 0;
         GenericHelpers::LogUtil("[CrampedPad] T2 lab " + (id < 0 ? "has no room by the pad" : "at " + int(at.x) + "," + int(at.z) + " "
@@ -77,6 +77,18 @@ namespace CompactEco {
         }
         Layout::labSlot = id;
         aiTerrainMgr.SetLayoutInt(Layout::BOX + ".lab_slot", id);
+    }
+
+    // Nuke rush: TECH refunds its first advanced lab for the silo and builds one again when the silo stands. Played
+    // (Coastlines Dry, 4 of 4 such games): the freed bay went to the T1 air plant and the new lab stood off the pad with 2
+    // turret slots; one frame decayed and TECH had no advanced lab, and one T2 converter, until minute 34. The pad keeps
+    // a bay for it. The pad's turrets serve it, so no turret ground of its own is asked for.
+    int padLabRetry = 0;
+    void HoldPadLab()
+    {
+        if (!HasPad() || Layout::labSlot >= 0 || ai.frame < padLabRetry) return;
+        padLabRetry = ai.frame + Global::CrampedPad::RetrySeconds * SECOND;
+        PlanPadLab(CrampedPad::Centre(PAD), CrampedPad::Group(PAD, "support"), null, false);
     }
 
     // The pad's own bay for definition nearest its turrets that the worker reaches; -1 when it holds none.
@@ -112,7 +124,7 @@ namespace CompactEco {
         failedSearchFrame = -100000;
         moduleBanks = 0; moduleRetryFrame = -100000;
         searchCursor = 0; searchOrigin = AIFloat3(-1.0f, 0.0f, -1.0f);
-        normalPad = false; padRetryFrame = 0;
+        normalPad = false; padRetryFrame = 0; padLabRetry = 0;
     }
 
     void Adopt()
