@@ -135,6 +135,9 @@ namespace Military {
 
 	IUnitTask@ AiMakeTask(CCircuitUnit@ u)
 	{
+        // owner 2026-12-18: a TECH heavy rush gift in the lane group has no other owner
+        IUnitTask@ heavyLane = HeavyLaneGroup::MilitaryTask(u);
+        if (heavyLane !is null) return heavyLane;
         if(Global::AISettings::Role==AiRole::TACTICAL) {
             IUnitTask@ tacticalMuster=TacticalMuster::MilitaryTask(u);
             if(tacticalMuster !is null) return tacticalMuster;
