@@ -102,17 +102,20 @@ namespace CompactEco {
         PlanPadLab(CrampedPad::Centre(PAD), CrampedPad::Group(PAD, "support"), builder, false);
     }
     // The rebuilt lab comes before the advanced fusion's helpers. Played: the chain gave every constructor to the fusion
-    // until +80 metal, which one T2 converter never reached, so no lab was ordered for 8 to 20 minutes.
+    // until +80 metal, which one T2 converter never reached, so no lab was ordered for 8 to 20 minutes. Once only: when
+    // that lab has stood, the ordinary rules refund it (D-078) and order the next one.
+    bool padLabRebuilt = false;
     IUnitTask@ RebuildPadLab(CCircuitUnit@ u)
     {
-        if (!HasPad() || u is null || u.circuitDef is null || UnitHelpers::IsCommander(u.circuitDef)) return null;
+        if (padLabRebuilt || !HasPad() || u is null || u.circuitDef is null || UnitHelpers::IsCommander(u.circuitDef)) return null;
         CCircuitDef@ lab = ai.GetCircuitDef(UnitHelpers::GetT2BotLabForSide(Global::AISettings::Side));
         if (lab is null || !lab.IsAvailable(ai.frame) || !u.circuitDef.CanBuild(lab)) return null;
         if (aiBuilderMgr.GetUnfinishedCount(lab) > 0) {
             CCircuitUnit@ frame = aiBuilderMgr.FindUnfinishedNear(CrampedPad::Centre(PAD), Global::RoleSettings::Tech::ChainAssistRadius, lab);
             return frame is null ? null : aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::HIGH, frame, 60 * SECOND));
         }
-        if (TechFlank::NormalLabCount() > 0 || aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::FACTORY), lab) > 0) return null;
+        if (TechFlank::NormalLabCount() > 0) { padLabRebuilt = true; return null; }
+        if (aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::FACTORY), lab) > 0) return null;
         return Layout::T2LabTask(300 * SECOND, u);
     }
 
@@ -149,7 +152,7 @@ namespace CompactEco {
         failedSearchFrame = -100000;
         moduleBanks = 0; moduleRetryFrame = -100000;
         searchCursor = 0; searchOrigin = AIFloat3(-1.0f, 0.0f, -1.0f);
-        normalPad = false; padRetryFrame = 0; padLabRetry = 0;
+        normalPad = false; padRetryFrame = 0; padLabRetry = 0; padLabRebuilt = false;
     }
 
     void Adopt()
