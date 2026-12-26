@@ -23,6 +23,7 @@ namespace Global { namespace CrampedPad {
     int Tries = 10;                  // native plans per search
     int RetrySeconds = 15;
     int GiveUpSeconds = 150;         // then the role's old placement
+    int LostPadLimit = 2;            // AIR: pads given up a game because allies took their ground before the first reactor
     float AirPlantDistance = 800.0f; // AIR: the T2 air plant at most this far from the pad centre
     int AirPlantMinTurrets = 10;     // AIR: turret sites the plant's ground must hold (T2HalfSupport builds 10 first)
     float AirPlantSeparation = 192.0f; // AIR: from an advanced fusion, instead of EcoFactorySeparation (384)
