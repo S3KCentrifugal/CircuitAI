@@ -703,7 +703,9 @@ namespace AirEcoLayout {
             const AIFloat3 at(float(aiTerrainMgr.GetLayoutInt(PAD + ".x", int(c.x))), 0.0f, float(aiTerrainMgr.GetLayoutInt(PAD + ".z", int(c.z))));
             // v13: the native planner already holds the 80% fit, and holds bays only a few ahead, so these counts
             // say nothing about its size (2026-12-04: a 47/48-turret 12-AFUS plan was released on converterBays=4).
-            const bool small = !PadV13() && (turrets < Global::RoleSettings::Air::EcoPadSiteMinTurrets || reactors < Global::RoleSettings::Air::EcoPadSiteMinReactors
+            const int minReactors = CrampedPad::Enabled() ? AiMax(Global::RoleSettings::Air::EcoPadSiteMinReactors,
+                Global::CrampedPad::MinAfus + Global::RoleSettings::Air::EcoPadFusions) : Global::RoleSettings::Air::EcoPadSiteMinReactors;
+            const bool small = !PadV13() && (turrets < Global::RoleSettings::Air::EcoPadSiteMinTurrets || reactors < minReactors
                 || convs < Global::RoleSettings::Air::EcoPadSiteMinConverters);
             GenericHelpers::LogUtil("[AIR][PadSite] " + (small && t + 1 < tries ? "released" : "kept") + " plan at " + int(at.x) + "," + int(at.z)
                 + " from origin " + int(c.x) + "," + int(c.z) + " score " + int(s * 100.0f) + " flat " + int(flats[best] * 100.0f)
@@ -732,10 +734,28 @@ namespace AirEcoLayout {
             AirLayout::Offset(start, f, -640.0f, -200.0f), AirLayout::Offset(start, f, 640.0f, -200.0f),
             AirLayout::Offset(start, f, 0.0f, -900.0f)};
         bool planned = aiTerrainMgr.GetLayoutInt(PAD + ".zone", 0) > 0;
-        if (!planned && Global::RoleSettings::Air::EcoPadSiteSearch) planned = PlanPadSearch(nano, afus, conv, prefs);
-        for (uint i = 0; i < origins.length() && !planned; ++i) {
+        const bool skipNormal = CrampedPad::Enabled() && Global::CrampedPad::SkipNormal;
+        if (!planned && !skipNormal && Global::RoleSettings::Air::EcoPadSiteSearch) planned = PlanPadSearch(nano, afus, conv, prefs);
+        for (uint i = 0; i < origins.length() && !planned && !skipNormal; ++i) {
             if (!AirLayout::Inside(origins[i], 64.0f)) continue;
             planned = PlanAt(origins[i], nano, afus, conv, prefs, Global::RoleSettings::Air::EcoPadSpineSearchRadius);
+        }
+        // Owner 2026-12-25 (Coastlines Dry): the search above keeps a pad with few advanced fusion bays (5 of 8 played)
+        // or none at all; the small cramped pad then takes its place.
+        int fusionBays = Global::RoleSettings::Air::EcoPadFusions;
+        bool cramped = false;
+        if (CrampedPad::Enabled() && !PadV13()) {
+            if (planned && !CrampedPad::Serves(PAD, fusionBays)) {
+                GenericHelpers::LogUtil("[AIR][Pad] normal pad gives way: afusBays=" + (CrampedPad::Count(PAD, "reactor") - fusionBays) + " "
+                    + int(CrampedPad::FromStart(PAD)) + " from start", 1);
+                ReleasePadPlan();
+                planned = false;
+            }
+            if (!planned) {
+                cramped = CrampedPad::Plan(PAD, nano, afus, conv, f, Global::CrampedPad::AirFusions, null);
+                planned = cramped;
+            }
+            if (cramped) fusionBays = AiMin(fusionBays, CrampedPad::Count(PAD, "reactor") - Global::CrampedPad::MinAfus);
         }
         if (!planned) {
             GenericHelpers::LogUtil("[AIR][Pad] no half pad site yet (TECH starts " + prefs.length() + ")", 1);
@@ -753,7 +773,7 @@ namespace AirEcoLayout {
             float(aiTerrainMgr.GetLayoutInt(PAD + ".z", int(start.z))));
         // TECH ReserveSpineFusion: free the reactor bay nearest the turrets and pack the
         // smaller fusion footprint there, once per pad fusion.
-        for (int k = 0; k < Global::RoleSettings::Air::EcoPadFusions; ++k) {
+        for (int k = 0; k < fusionBays; ++k) {
             const int bay = aiTerrainMgr.NextSlotAny(b.reactorGroup, b.centre);
             if (bay < 0) break;
             const AIFloat3 at = aiTerrainMgr.GetReservationPos(bay);
@@ -771,6 +791,8 @@ namespace AirEcoLayout {
             + " converterBays=" + aiTerrainMgr.GetGroupCount(b.convGroup, false) + " fusionSlots=" + b.fusionSlots.length()
             + " zone=" + b.zone + " techStarts=" + prefs.length() + " " + int(MapHelpers::SqDist(b.centre, start) > 0.0f
                 ? sqrt(MapHelpers::SqDist(b.centre, start)) : 0.0f) + " from start", 1);
+        // the T2 air plant beside the cramped pad, before the campus search spreads plants over the map
+        if (cramped) AirLayout::ReservePadPlant(b.centre);
         return true;
     }
     // Owner 2026-12-16 (Rock Jungle, AI 8 Cortex AIR): fusion 3 went to the same bay

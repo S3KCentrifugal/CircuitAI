@@ -94,6 +94,19 @@ int main(int argc, char**) {
         b.reactors = 11;
         check(Better(RankOf(a, 5.0f), RankOf(b, 1.0f)), "more reactors first");
     }
+    // The cramped pad (owner 2026-12-25): 4x4 and 4x6 with 20% of the turret sites blocked keep eight reactors in reach.
+    for (int rows : {4, 6}) {
+        Params small = p;
+        small.rows = rows; small.reactors = 10;
+        const int blockedMax = 4 * rows - CeilShare(0.8f, 4 * rows);
+        for (int extra : {0, 1}) {
+            int seen = 0;
+            auto rocks = [&](Family f, const Slot&) { return f == SUPPORT && seen++ < blockedMax + extra ? BLOCKED : FREE; };
+            const Plan plan = Generate(Point{1000, 1000}, 0, false, small, rocks);
+            check(plan.accepted == (extra == 0), "cramped pad 80% turret share");
+            if (plan.accepted) check(plan.reactors >= 8, "cramped pad holds eight reactors");
+        }
+    }
     check(!Generate(Point{0, 0}, 5, false, p, free).accepted, "invalid facing refused");
     std::cout << checks << " air pad checks; " << failures << " failures\n";
     return failures != 0;

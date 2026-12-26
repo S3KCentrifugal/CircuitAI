@@ -38,6 +38,7 @@ class MapConfig {
     int TechOpeningMexCap = 0;           // 0 = every spot inside the radius
     int TechLayoutNanoRows = 0;          // turret rows in the box
     bool TechCompactEconomy = false;     // independent small clusters on constrained terrain
+    bool CrampedEcoPad = false;          // AIR and TECH: a small fallback eco pad near the start when the normal pad does not fit (owner 2026-12-25)
     int SeaPicketRadars = 0;             // SEA picket radars out from the harbour; 0 = role default (owner 2026-12-14)
     // Sea-lane islands on an archipelago (owner 2026-12-17, Serene Caldera): the island mexes on the
     // way, beside each SEA's lane to its mirror (thin lanes, the usual lane distance), go to that SEA;

@@ -10,6 +10,7 @@
 #include "../../helpers/spatial/map_helpers.as"
 #include "../../helpers/spatial/layout_helpers.as"
 #include "../presentation/widget_link.as"
+#include "cramped_pad.as"
 #include "compact_eco.as"
 #include "../team/ally_clear.as"
 
@@ -1472,9 +1473,45 @@ namespace Layout {
     int ZoneCount() { return HasBox() ? 1 + int(extraZones.length()) : 0; }
     int ZoneAt(int i) { return (i == 0) ? boxZone : extraZones[i - 1]; }
 
+    // Startup only: one pass over our units (the commander, a constructor or two).
+    CCircuitUnit@ Commander()
+    {
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (u !is null && u.circuitDef.IsRoleAny(Unit::Role::COMM.mask)) return u;
+        }
+        return null;
+    }
+
     void Plan(const string& in side, bool sharedSequence = false)
     {
         if ((!sharedSequence && !Global::RoleSettings::Tech::ExperimentalBuild) || !Global::RoleSettings::Tech::LayoutEnabled || !Enable(true)) return;
+        // Owner 2026-12-25 (Coastlines Dry): the normal pad first, near the start; only when it does not fit or has too few
+        // advanced fusion bays does the cramped economy below plan its small pad.
+        if (CompactEco::Configured() && CrampedPad::Enabled()) {
+            CompactEco::normalPad = aiTerrainMgr.GetLayoutInt(SPINE + ".zone", 0) > 0;
+            if (!CompactEco::normalPad && !CompactEco::HasPad() && !Global::CrampedPad::SkipNormal && ResolveDefs(side)) {
+                facing = LayoutHelpers::FacingToward(Global::Map::StartPos, LayoutHelpers::TerrainCentre());
+                const bool fits = PlanSpine(side);
+                const int bays = fits ? aiTerrainMgr.GetGroupCount(spineReactorGroup, false) : 0;
+                const float away = fits ? sqrt(MapHelpers::SqDist(boxCentre, Global::Map::StartPos)) : 0.0f;
+                CCircuitUnit@ walker = Commander();
+                const bool reached = !fits || walker is null || (aiTerrainMgr.CanReachAt(walker, boxCentre, Global::CrampedPad::ReachElmos)
+                    && aiTerrainMgr.CanReachAt(walker, aiTerrainMgr.GetReservationPos(labSlot), Global::CrampedPad::ReachElmos));
+                if (fits && reached && bays >= Global::CrampedPad::MinAfus && away <= Global::CrampedPad::MaxDistance) {
+                    CompactEco::normalPad = true;
+                    planned = true;
+                    fallback = false;
+                } else if (fits) {
+                    aiTerrainMgr.ReleaseReservation(aiTerrainMgr.GetLayoutInt(SPINE + ".opening_slot", -1));
+                    RejectSpine();
+                }
+                GenericHelpers::LogUtil("[CrampedPad] TECH's normal pad " + (CompactEco::normalPad ? "stands" : "does not serve") + ": afusBays=" + bays
+                    + " at (" + int(boxCentre.x) + ", " + int(boxCentre.z) + ") " + int(away) + " from start" + (reached ? "" : ", out of walking reach"), 1);
+                if (CompactEco::normalPad) return;
+            }
+        }
         if (CompactEco::Active()) {
             // This map cannot fit the atomic pair. Keep the existing cramped
             // factory/exit policy, but give economy its own small pinned banks.
@@ -1483,6 +1520,7 @@ namespace Layout {
             CompactEco::Adopt();
             GenericHelpers::LogUtil("[Layout] compact economy enabled: adaptive single-footprint banks, up to "
                 + (Global::RoleSettings::Tech::CompactEcoColumns * Global::RoleSettings::Tech::CompactEcoRows) + " turrets each", 1);
+            CompactEco::PlanPad(Commander());
             return;
         }
         if (Adopt(side)) return;
