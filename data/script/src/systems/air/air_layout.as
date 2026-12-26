@@ -287,7 +287,7 @@ namespace AirLayout {
                 const int edge = k / along;
                 const AIFloat3 p = Offset(bay.centre, bay.facing, edge == 0 ? a : edge == 1 ? d : edge == 2 ? -a : -d,
                     edge == 0 ? -d : edge == 1 ? a : edge == 2 ? d : -a);
-                if (!Inside(p, nw) || MapHelpers::SqDist(p, bay.centre) > reach * reach || aiTerrainMgr.IsZoneAlly(p)
+                if (!Inside(p, nw) || MapHelpers::SqDist(p, bay.centre) > reach * reach
                     || !aiTerrainMgr.CanReserveBuilding(nano, p, bay.facing)) continue;
                 const int slot = aiTerrainMgr.ReservePersistentBuilding(nano, p, bay.facing);
                 if (slot >= 0) bay.nanos.insertLast(slot);
@@ -298,7 +298,9 @@ namespace AirLayout {
     {
         CCircuitDef@ nano = ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Global::AISettings::Side));
         if (nano is null || plant is null) return false;
-        // Our own ground first: an ally builds on ground nearer its start before we get there.
+        // Our own ground first: an ally builds on ground nearer its start before we get there. Then any ground: the
+        // allied cells are coarse and can cover the whole home (played: all 1,040 sites refused); CanReserveBuilding
+        // still keeps off every allied plan and building.
         const array<AIFloat3> allies = CrampedPad::AllyStarts();
         const float step = 48.0f;
         const int rings = int(Global::CrampedPad::AirPlantDistance / step);
@@ -306,8 +308,8 @@ namespace AirLayout {
         for (int shared = 0; shared < 2; ++shared) for (int ring = 4; ring <= rings; ++ring) for (int k = 0; k < 4 * ring; ++k) {
             const float angle = 6.2831853f * float(k) / float(4 * ring);
             const AIFloat3 at(pad.x + cos(angle) * float(ring) * step, 0.0f, pad.z + sin(angle) * float(ring) * step);
-            if (!Inside(at, 96.0f) || !AirHome::EconomySite(at) || aiTerrainMgr.IsZoneAlly(at)
-                || (shared == 0 && CrampedPad::AllyGround(at, allies))
+            if (!Inside(at, 96.0f) || !AirHome::EconomySite(at)
+                || (shared == 0 && (aiTerrainMgr.IsZoneAlly(at) || CrampedPad::AllyGround(at, allies)))
                 || AirEcoLayout::NearReactor(at, Global::CrampedPad::AirPlantSeparation)) { ++outside; continue; }
             for (int turned = 0; turned < 4; ++turned) {
                 const int f = (facing + turned) % 4;
