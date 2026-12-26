@@ -192,9 +192,10 @@ namespace AirLayout {
         }
         aiTerrainMgr.ReleaseZone(aiTerrainMgr.GetLayoutInt(key + ".envelope", 0));
     }
-    Bay@ Reserve(CCircuitDef@ plant, const AIFloat3 &in anchor, bool force = false, Bay@ reuse = null, float within = 0.0f, int turned = 0)
+    Bay@ Reserve(CCircuitDef@ plant, const AIFloat3 &in anchor, bool force = false, Bay@ reuse = null, float within = 0.0f, int turned = 0, const array<AIFloat3>@ allies = null)
     {
-        // within > 0: one plant and its turrets, the plant at most that far from the anchor (ReservePadPlant)
+        // within > 0: one plant and its turrets, the plant at most that far from the anchor (ReservePadPlant) and,
+        // with allies, nearer to our start than to any of theirs
         const bool single = within > 0.0f;
         if (!enabled || plant is null || (!force && ai.frame < searchAfter)) return null;
         const string side = Global::AISettings::Side;
@@ -241,7 +242,8 @@ namespace AirLayout {
                     const AIFloat3 p = aiTerrainMgr.GetReservationPos(aiTerrainMgr.GetLayoutInt(key + ".bay." + b + ".slot", -1));
                     if (!AirHome::EconomySite(p) || AirEcoLayout::NearReactor(p,
                         single ? Global::CrampedPad::AirPlantSeparation : Global::RoleSettings::Air::EcoFactorySeparation)
-                        || (single && MapHelpers::SqDist(p, anchor) > within * within)) allowed = false;
+                        || (single && MapHelpers::SqDist(p, anchor) > within * within)
+                        || (allies !is null && CrampedPad::AllyGround(p, allies))) allowed = false;
                 }
                 if (!allowed) { DiscardClusterPlan(key, count); continue; }
                 const int envelope = aiTerrainMgr.GetLayoutInt(key + ".envelope", 0);
@@ -280,8 +282,16 @@ namespace AirLayout {
         // nearest first, every facing: a shelf takes the plant and its twenty turrets one way round at most
         Bay@ b = null;
         const float reach = Global::CrampedPad::AirPlantDistance;
-        for (int part = 3; part <= 5 && b is null; ++part)
-            for (int turned = 0; turned < 4 && b is null; ++turned) @b = Reserve(plant, pad, true, null, reach * float(part) / 5.0f, turned);
+        // Our own ground first: an ally builds on ground nearer its start before we get there (played: the bay was given
+        // up at 11.3 min and the plant came four minutes later).
+        array<AIFloat3> starts = CrampedPad::AllyStarts();
+        const array<AIFloat3>@ allies = starts;
+        for (int shared = 0; shared < 2 && b is null; ++shared) {
+            if (shared == 1) @allies = null;
+            for (int part = 3; part <= 5 && b is null; ++part)
+                for (int turned = 0; turned < 4 && b is null; ++turned)
+                    @b = Reserve(plant, pad, true, null, reach * float(part) / 5.0f, turned, allies);
+        }
         searchAfter = ai.frame;   // the campus search's own pause is not ours to set
         GenericHelpers::LogUtil("[CrampedPad] air plant " + (b is null ? "has no room by the pad"
             : "bay at " + int(b.centre.x) + "," + int(b.centre.z) + " " + int(sqrt(MapHelpers::SqDist(b.centre, pad))) + " from the pad"), 1);

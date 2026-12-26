@@ -56,6 +56,12 @@ namespace CrampedPad {
         }
         return result;
     }
+    bool AllyGround(const AIFloat3 &in p, const array<AIFloat3>@ allies)
+    {
+        const float own = MapHelpers::SqDist(p, Global::Map::StartPos);
+        for (uint i = 0; i < allies.length(); ++i) if (MapHelpers::SqDist(p, allies[i]) < own) return true;
+        return false;
+    }
     AIFloat3 Toward(int f)
     {
         return f == 0 ? AIFloat3(0.0f, 0.0f, 1.0f) : f == 1 ? AIFloat3(1.0f, 0.0f, 0.0f)
@@ -83,8 +89,7 @@ namespace CrampedPad {
             const float ground = aiTerrainMgr.BuildableFraction(afus, c, half, half, facing);
             if (ground < Global::CrampedPad::MinScore) { ++low; continue; }
             const float forward = AiMax(0.0f, (c.x - start.x) * enemy.x + (c.z - start.z) * enemy.z);
-            float share = 1.0f;
-            for (uint i = 0; i < allies.length(); ++i) if (MapHelpers::SqDist(c, allies[i]) < d * d) { share = Global::CrampedPad::AllyGroundShare; break; }
+            const float share = AllyGround(c, allies) ? Global::CrampedPad::AllyGroundShare : 1.0f;
             sites.insertLast(c);
             scores.insertLast(share * ground * AiMax(0.05f, 1.0f - Global::CrampedPad::DistanceWeight * d / radius
                 - Global::CrampedPad::ForwardWeight * forward / radius));
