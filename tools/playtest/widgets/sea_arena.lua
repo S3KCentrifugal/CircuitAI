@@ -373,6 +373,10 @@ function widget:GameFrame(f)
                     local commands=Spring.GetUnitCommands(id,12) or {}
                     for _,cmd in ipairs(commands) do if cmd.id==CMD.PATROL then patrol=true end end
                     local health,maximum=Spring.GetUnitHealth(id)
+                    if cfg.retreat_observer and health and u.lastSampleHealth and health<u.lastSampleHealth then
+                        log("health_loss victim="..id.." amount="..(u.lastSampleHealth-health))
+                    end
+                    u.lastSampleHealth=health
                     if cfg.protection_observer then
                         local stockpile,queued=Spring.GetUnitStockpile(id)
                         if stockpile then log("protection id="..id.." unit="..UnitDefs[u.def].name.." stockpile="..stockpile.." queued="..tostring(queued)) end
@@ -402,6 +406,13 @@ function widget:GameFrame(f)
             nearest=math.min(nearest,math.sqrt((a.x-b.x)^2+(a.z-b.z)^2))
         end end
         log("separation n="..#positions.." min="..math.floor(nearest))
+        if cfg.advance_below_z then
+            local advanced=0
+            for _,p in ipairs(positions) do
+                if p.z<cfg.advance_below_z then advanced=advanced+1 end
+            end
+            log("advanced below_z="..cfg.advance_below_z.." count="..advanced)
+        end
         if cfg.formation_observer and f>= (cfg.formation_after_seconds or 0)*30
                 and #positions>=(cfg.formation_minimum_members or 3) then
             local cx,cz=0,0

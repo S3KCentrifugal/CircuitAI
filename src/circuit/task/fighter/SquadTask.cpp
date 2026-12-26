@@ -203,6 +203,7 @@ void ISquadTask::CopyNavalCombatPolicyFrom(const ISquadTask& other)
 	SetNavalCombat(other.navalCombat);
 	supportAsCombat = other.supportAsCombat;
 	combatRetreat = other.combatRetreat;
+	navalTransit = other.navalTransit;
 }
 
 void ISquadTask::SetStaticDefencePolicy(int minimumShips, float rangeMargin)
@@ -289,9 +290,25 @@ bool ISquadTask::ForgetUnit(CCircuitUnit* unit)
 	return removed;
 }
 
+bool ISquadTask::WithdrawSurface(const AIFloat3& centre, const AIFloat3& danger)
+{
+	if (!combatRetreat || navalTransit || navalCombat.localRadius <= 0.f) return false;
+	auto* circuit = manager->GetCircuit();
+	const auto& policy = circuit->GetMilitaryManager()->GetSurfacePolicy();
+	const int frame = circuit->GetLastFrame();
+	bool moved = false;
+	for (auto* hull : units) {
+		if (hull->GetTask() != this || hull->IsDead() || hull->Blocker() != nullptr
+				|| hull->GetPos(frame).SqDistance2D(centre) > SQUARE(policy.radius)) continue;
+		moved |= hull->WithdrawSurface(danger, navalCombat.home);
+	}
+	return moved;
+}
+
 void ISquadTask::OnUnitDamaged(CCircuitUnit* unit, CEnemyInfo* attacker)
 {
 	if (!combatRetreat) return;
+	if (unit->SurfaceEscaping() && unit->GetHealthPercent() > unit->GetCircuitDef()->GetRetreat()) return;
 	IFighterTask::OnUnitDamaged(unit, attacker);
 }
 
@@ -562,11 +579,12 @@ void ISquadTask::ReleaseStragglers(const std::vector<CCircuitUnit*>& stragglers,
 
 bool ISquadTask::IsMustRegroup()
 {
-	// SEA packet policy admits a compact fleet before ATTACK and joins
-	// reinforcements to the live task. Combat-time cohesion is decided there
-	// against local enemy metal; the generic naval formation must not park a
-	// winning fleet just because its members are pursuing different contacts.
-	if (navalFormationColumns > 0) {
+	// SEA packet policy already owns the rally, cohesion and incoming-fire
+	// retreat through SNavalCombat. Generic regroup would replace that rally
+	// with a member's old position and later drop live hulls at its timeout.
+	// Formations and script-owned naval tasks retain their normal move path.
+	if (naval_formation::ScriptOwnsCohesion(navalFormationColumns,
+			geom::is_valid(navalCombat.home), navalCombat.localRadius)) {
 		state = State::ROAM;
 		return false;
 	}
@@ -954,6 +972,32 @@ void ISquadTask::Attack(const int frame, const bool isGround)
 	CCircuitDef* leaderDef = leader->GetCircuitDef();
 	if (leaderDef->GetStandoff() > 0.f
 			&& (leaderDef->IsFloater() || leaderDef->IsSurfer())) {
+		if (navalTransit) {
+			// Opening light assault keeps its enemy-base MOVE active while
+			// fire-at-will handles ships crossed on the route. Persistent
+			// target intent would replace that MOVE with a standoff orbit.
+			for (CCircuitUnit* unit : units) {
+				if (unit == nullptr || unit->IsDead() || unit->Blocker() != nullptr)
+					continue;
+				unit->CmdSetFireState(CCircuitDef::FireType::OPEN);
+				unit->CmdSetTarget(nullptr);
+			}
+			if (ContinueNavalTransit()) return;
+		}
+		// Defensive standoff is firing permission, not permission to replace
+		// the rally queue with a 90%-range orbit. Existing rally movement
+		// keeps running while SET_TARGET lets every hull fire from it.
+		if (!leader->SurfaceMicro() && HoldsNavalDefence() && navalCombat.defend
+				&& geom::is_valid(navalCombat.home)) {
+			CEnemyInfo* target = GetTarget();
+			for (CCircuitUnit* unit : units) {
+				if (unit == nullptr || unit->IsDead() || unit->Blocker() != nullptr)
+					continue;
+				unit->CmdSetFireState(CCircuitDef::FireType::OPEN);
+				unit->CmdSetTarget(target);
+			}
+			return;
+		}
 		const bool capture = CapturesSeaDecision();
 		if (capture) {
 			seaDecision.microCandidates.clear();

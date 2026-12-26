@@ -2,6 +2,7 @@
 #include "../../helpers/units/unit_helpers.as"
 #include "../../helpers/math/front_factory_math.as"
 #include "../sea/sea_layout.as"
+#include "../team/sea_assist.as"
 #include "../world/lanes.as"
 
 // Placement policy only. Existing TACTICAL economy, production, assistance and
@@ -17,12 +18,13 @@ namespace TacticalLayout {
     void Init(const string& in side) {
         if (Enabled()) aiTerrainMgr.SetLayoutEnabled(true);
         SeaLayout::Init(side);
+        Team::SeaAssist::RestoreNaval();
     }
 
     bool Supported(const string& in name) {
         return UnitHelpers::IsT1HoverPlant(name) || UnitHelpers::IsT1BotLab(name)
             || UnitHelpers::IsT2BotLab(name) || UnitHelpers::IsT1VehicleLab(name)
-            || UnitHelpers::IsT2VehicleLab(name);
+            || UnitHelpers::IsT2VehicleLab(name) || UnitHelpers::IsLandGantry(name);
     }
 
     void Arm(const string& in key) {
@@ -49,7 +51,8 @@ namespace TacticalLayout {
         // anchor, not the combat direction.
         const AIFloat3 goal = Lanes::NearestEnemyStart(anchor), centre = LayoutHelpers::TerrainCentre();
         const int primary = LayoutHelpers::FacingToward(anchor, goal);
-        const bool t2=UnitHelpers::IsT2BotLab(name) || UnitHelpers::IsT2VehicleLab(name);
+        const bool t2=UnitHelpers::IsT2BotLab(name) || UnitHelpers::IsT2VehicleLab(name)
+            || UnitHelpers::IsLandGantry(name);
         array<AIFloat3> sites;
         if(t2) {
             const array<float> ahead={256.f,512.f,768.f,1024.f};
@@ -116,6 +119,7 @@ namespace TacticalLayout {
     void Prepare(IUnitTask@ task) {
         IBuilderTask@ build = cast<IBuilderTask>(task);
         if (build is null || build.buildDef is null || build.GetBuildType() != int(Task::BuildType::FACTORY)) return;
+        if (SeaLayout::PolicyActive() && SeaEconomy::SupportedFactory(build.buildDef)) return;
         // Remote objectives keep their own anchor and ordinary shared claims.
         // A home plan must never redirect a remote expansion request.
         const AIFloat3 anchor = build.GetBuildPos();

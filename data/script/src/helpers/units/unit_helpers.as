@@ -875,6 +875,12 @@ namespace UnitHelpers {
         const array<string> names=GetTacticalAmphibiousUnits("");
         return names.find(name)>=0;
     }
+    bool IsTacticalHoverUnit(const string &in name) {
+        if (IsTacticalAmphibiousUnit(name)) return true;
+        const array<string> hovers=GetAllT1HoverCombatUnits();
+        if (hovers.find(name)>=0) return true;
+        return name=="armlun" || name=="corsok" || name=="legehovertank";
+    }
 
     array<string> GetAllT1BotLabs() {
         array<string> ids;
@@ -1692,6 +1698,13 @@ namespace UnitHelpers {
         if (side == "cortex") return "corarad";
         if (side == "legion") return "legarad";
         return "armarad";
+    }
+    string GetAdvancedNavalSonarNameForSide(const string &in side)
+    {
+        if (side == "armada") return "armason";
+        if (side == "cortex") return "corason";
+        if (side == "legion") return "leganavalsonarstation";
+        return "armason";
     }
 
     string GetLRPCNameForSide(const string &in side)

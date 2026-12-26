@@ -155,10 +155,9 @@ public:
 	// in to 40% of it, the stand nearest `from` within maxMove that the hull can stand on and get to
 	// (CanStandAt + CanMoveToPos of `area`) with a clear shot. False: none, or this frame's budget
 	// (4 fresh searches) is spent. Cached per def, 32-elmo target cell and 128-elmo shooter cell for 10 s.
-	// `undecided`: set when it was only the budget. O(rings x bearings) candidates, at most maxTests shot tests of distance/8 heightmap reads each.
+	// O(rings x bearings) candidates, at most 40 shot tests of distance/8 heightmap reads each.
 	bool FindShotStand(CCircuitDef* cdef, terrain::SArea* area, const springai::AIFloat3& from,
-		const springai::AIFloat3& target, float targetAim, float fraction, float maxMove, springai::AIFloat3& out,
-		bool* undecided = nullptr, int maxTests = 40);
+		const springai::AIFloat3& target, float targetAim, float fraction, float maxMove, springai::AIFloat3& out);
 
 	// --- routes and chokes
 	void ClearSources() { sources.clear(); }
@@ -292,12 +291,15 @@ public:
     int GetAllyAssetCount();
     springai::AIFloat3 GetAllyAssetPos(int index) const;
     float GetAllyAssetCost(int index) const;
+    std::vector<springai::AIFloat3> GetPreviewRoute(const springai::AIFloat3& from,
+        const springai::AIFloat3& to, int cls, int radius, int snap) const;
     std::vector<springai::AIFloat3> GetTerrainRoute(const springai::AIFloat3& from,
         const springai::AIFloat3& to, int cls, float landCost, float waterCost,
         float threatWeight, float maxWaterThreat);
     std::vector<springai::AIFloat3> GetDistributedRoute(const springai::AIFloat3& from,
         const springai::AIFloat3& to,const springai::AIFloat3& axisFrom,const springai::AIFloat3& axisTo,
-        int cls,float share,int seats,float tolerance,float spacingWeight,float resourceWeight);
+        int cls,float share,int seats,float tolerance,float spacingWeight,float resourceWeight,
+        float depthWeight);
     // D-358: the field's corridor table for the front corridors (coverage_lanes.as).
     // CorridorRevision is 0 until the table exists and changes when it arrives;
     // CorridorsForClass lists a lane class's corridors at least minWidth wide in

@@ -99,7 +99,7 @@ namespace SeaNativeWaves {
             unit is null ? best : unit.GetPos(ai.frame),candidate,rally,true))
             return rally;
         return aiBattle.WaterBody(candidate,false)==body
-            && SeaSquads::CheckpointSafe(candidate) ? candidate : best;
+            && SeaSquads::CheckpointSafe(body,candidate) ? candidate : best;
     }
     float RouteLength(const array<AIFloat3>& in route) {
         float length=0;
@@ -131,7 +131,8 @@ namespace SeaNativeWaves {
             float nearestOther=1e30f;
             for (uint i=0;i<dedicated.length();++i) if (int(i)!=selected)
                 nearestOther=AiMin(nearestOther,sqrt(MapHelpers::SqDist(focus,dedicated[i])));
-            radius=nearestOther<1e29f ? nearestOther*.5f : 0;
+            radius=nearestOther<1e29f
+                ? AiMin(nearestOther*.5f,Global::RoleSettings::Sea::FleetLaneCorridor) : 0;
             bodyFocus.set(key,focus); bodyRadius.set(key,radius); bodyFocusReady.set(key,true);
             GenericHelpers::LogUtil("[SEA][NativeWaveFocus] team="+ai.teamId+" body="+body
                 +" focus="+int(focus.x)+","+int(focus.z)+" radius="+int(radius)+" dedicated=1",1);
@@ -217,7 +218,8 @@ namespace SeaNativeWaves {
         float nearestOther=1e30f;
         for (uint i=0;i<endpoints.length();++i) if (int(i)!=assignedSelection)
             nearestOther=AiMin(nearestOther,sqrt(MapHelpers::SqDist(focus,endpoints[i])));
-        radius=nearestOther<1e29f ? nearestOther*.5f : 0;
+        radius=nearestOther<1e29f
+            ? AiMin(nearestOther*.5f,Global::RoleSettings::Sea::FleetLaneCorridor) : 0;
         bodyFocus.set(key,focus); bodyRadius.set(key,radius); bodyFocusReady.set(key,true);
         GenericHelpers::LogUtil("[SEA][NativeWaveFocus] team="+ai.teamId+" body="+body
             +" focus="+int(focus.x)+","+int(focus.z)+" radius="+int(radius),1);
@@ -299,7 +301,7 @@ namespace SeaNativeWaves {
     bool ConfigureGather(Wave@ wave,bool urgent) {
         if (!Global::RoleSettings::Sea::NativeSurfaceLocalThreats) return true;
         if (aiMilitaryMgr.SetNavalCombat(wave.gather,wave.harbor,
-            Global::RoleSettings::Sea::TaskForceRadius,
+            Global::RoleSettings::Sea::FleetLaneCorridor,
             Global::RoleSettings::Sea::AlliedHarborDefenseRadius,urgent)) return true;
         GenericHelpers::LogUtil("[SEA][NativeWave] naval combat context failed body="+wave.body,1);
         return false;
@@ -843,7 +845,7 @@ namespace SeaNativeWaves {
                     if (duplicate) continue;
                     tasks.insertLast(unit.task);
                     if (!aiMilitaryMgr.SetNavalCombat(unit.task,battle.home,
-                        Global::RoleSettings::Sea::TaskForceRadius,
+                        Global::RoleSettings::Sea::FleetLaneCorridor,
                         Global::RoleSettings::Sea::AlliedHarborDefenseRadius,defending)) {
                         configured=false;
                         GenericHelpers::LogUtil("[SEA][NativeWave] active combat context failed unit="+unit.id,1);
@@ -916,7 +918,7 @@ namespace SeaNativeWaves {
         }
     }
     void Destroyed(CCircuitUnit@ unit) {
-        if (unit is null || Global::AISettings::Role!=AiRole::SEA || !StrengthRetry()) return;
+        if (unit is null || !SeaLayout::PolicyActive() || !StrengthRetry()) return;
         array<string>@ keys=battles.getKeys();
         for (uint i=0;i<keys.length();++i) {
             Battle@ battle;

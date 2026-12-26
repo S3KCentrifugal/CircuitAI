@@ -5,6 +5,7 @@
 #include "../../helpers/common/generic_helpers.as"
 #include "../../helpers/spatial/map_helpers.as"
 #include "../presentation/widget_link.as"
+#include "../sea/sea_layout.as"
 #include "mex_claim.as"
 
 /******************************************************************************
@@ -45,6 +46,7 @@ namespace Roster {
         int teamId = -1;
         int skirmishAIId = -1;
         AiRole role = AiRole::FRONT;
+        bool naval = false;
         string side;
         string startFactory;
         AIFloat3 startPos;
@@ -164,7 +166,8 @@ namespace Roster {
             + "|" + ((ai.teamId == ai.GetLeadTeamId()) ? 1 : 0)
             + "|" + int(firstMex.x) + "|" + int(firstMex.z)
             + "|" + AdvancedConstructors() + "|" + CommanderId()
-            + "|" + MexClaim::Encode();
+            + "|" + MexClaim::Encode()
+            + "|" + (SeaLayout::PolicyActive() ? 1 : 0);
     }
 
     // Returns null when the message is not a roster line of a supported version.
@@ -177,6 +180,9 @@ namespace Roster {
         e.teamId = int(parseInt(parts[2]));
         e.skirmishAIId = int(parseInt(parts[3]));
         e.role = RoleFromName(parts[4]);
+        // Optional trailing capability: older peers advertised hybrids as SEA.
+        e.naval = e.role==AiRole::SEA || (e.role==AiRole::TACTICAL
+            && parts.length()>25 && parts[25]=="1");
         e.side = parts[5];
         e.startFactory = parts[6];
         e.startPos = AIFloat3(float(parseInt(parts[7])), 0.0f, float(parseInt(parts[8])));
@@ -355,7 +361,8 @@ namespace Roster {
         array<Entry@> result;
         array<Entry@>@ all = All();
         for (uint i = 0; i < all.length(); ++i) {
-            if (all[i].role == role) result.insertLast(all[i]);
+            if (all[i].role == role || (role==AiRole::SEA && all[i].naval))
+                result.insertLast(all[i]);
         }
         return result;
     }

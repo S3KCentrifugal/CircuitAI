@@ -22,7 +22,6 @@
 #include "../systems/production/rocket_arty_escort.as"
 #include "../systems/production/fatboy_group.as"
 #include "../systems/combat/lane_reserve.as"
-#include "../systems/combat/lane_siege.as"   // owner 2026-12-24: forward turret + artillery against a commander's porc push
 #include "../systems/combat/heavy_lane_group.as"   // owner 2026-12-18: TECH heavy rush gifts walk down the nearest lane
 #include "../systems/production/t3_shift.as"   // owner 2026-12-06: T2 -> T3 once Brush Guard / lane reserve is stocked
 
@@ -98,8 +97,13 @@ namespace Military {
         }
         const bool tactical=Global::AISettings::Role==AiRole::TACTICAL;
         const AIFloat3 tacticalTarget=tactical
-            ? Lanes::EnemyStartForRole(AiRole::TACTICAL)
+            ? Lanes::TacticalEnemyStart()
             : AIFloat3(-1.0f,0.0f,-1.0f);
+        if (tactical && UnitHelpers::IsTacticalHoverUnit(u.circuitDef.GetName())) {
+            AIFloat3 waterGoal(-1,0,-1);
+            if (CoverageLanes::TacticalWaterGoal(pos,Lanes::HOVER,waterGoal))
+                return waterGoal;
+        }
         const int lane=tactical
             ? Lanes::BestLaneTo(
                 UnitHelpers::IsTacticalAmphibiousUnit(u.circuitDef.GetName())
@@ -130,9 +134,10 @@ namespace Military {
 
 	IUnitTask@ AiMakeTask(CCircuitUnit@ u)
 	{
-        // owner 2026-12-18: a TECH heavy rush gift in the lane group has no other owner
-        IUnitTask@ heavyLane = HeavyLaneGroup::MilitaryTask(u);
-        if (heavyLane !is null) return heavyLane;
+        if(Global::AISettings::Role==AiRole::TACTICAL) {
+            IUnitTask@ tacticalMuster=TacticalMuster::MilitaryTask(u);
+            if(tacticalMuster !is null) return tacticalMuster;
+        }
         IUnitTask@ reservedDefense=DefensiveGroups::RecruitTask(u);
         if (reservedDefense !is null) return reservedDefense;
         if(u !is null && CommanderGroup::Owns(u.id)) return CommanderGroup::Work(u);
@@ -237,7 +242,6 @@ namespace Military {
 
 	void AiUnitAdded(CCircuitUnit@ unit, Unit::UseAs usage)
 	{
-        LaneSiege::UnitAdded(unit);   // owner 2026-12-24: index only (the army hold), before any group takes the unit
         CommanderKeepOut::UnitAdded(unit);   // 2026-12-20: index only, before any group takes the unit
         if (HeavyLaneGroup::UnitAdded(unit)) return;   // owner 2026-12-18: announced TECH heavy gift, before any other owner
         if (DefensiveGroups::RecruitTask(unit) !is null) return;

@@ -251,6 +251,15 @@ namespace Main {
             Global::RoleSettings::Sea::NavalPackJoinEngaged,
             Global::RoleSettings::Sea::NavalPackAttackSeconds))
             GenericHelpers::LogUtil("[SEA][StaticRule] pack wave rejected",1);
+        if (Global::RoleSettings::Sea::SurfaceSkirmish
+            && !aiMilitaryMgr.SetSurfacePolicy(Global::RoleSettings::Sea::SurfaceRange,
+                Global::RoleSettings::Sea::SurfaceMoveArrival,
+                Global::RoleSettings::Sea::UnseenDamageShare,
+                Global::RoleSettings::Sea::TaskForceRadius,
+                Global::RoleSettings::Sea::UnseenDamageSeconds,
+                Global::RoleSettings::Sea::SquadRegroupSeconds,
+                Global::RoleSettings::Sea::FleetUnseenDamageShare))
+            GenericHelpers::LogUtil("[SEA][Surface] invalid policy",1);
         SeaDebug::supported=true;
 	}
 
@@ -297,7 +306,6 @@ namespace Main {
         BattleSquads::Update();     // owner 2026-11-24: lane goals of the launched battle squads
         DefensiveGroups::Tick();
         HeavyLaneGroup::Tick();     // owner 2026-12-18: delivered TECH heavies attack-move down the nearest lane
-        LaneSiege::Tick();          // owner 2026-12-24: enemy forts on our side: turret + gun, army hold, guard (systems/combat/lane_siege.as)
         LaneReserve::Tick();        // owner 2026-12-06: lane reserve behind the furthest front porc (systems/combat/lane_reserve.as)
         T3Shift::Tick();            // owner 2026-12-06: stocked Brush Guard / lane reserve -> cheap T2 + gantry at +100 (systems/production/t3_shift.as)
         SquadUtility::Update();     // owner 2026-11-29: T3 squad radar / jammer / flak orders and ally gifts
@@ -345,6 +353,20 @@ namespace Main {
 	{
         // Advanced/T2 metal storage is not the normal T1 metal-store quota.
         UnitHelpers::BatchApplyUnitCaps(UnitHelpers::GetAllAdvancedMetalStorages(),3);
+        CoverageLanes::previewEnabled = true;
+        Global::RoleSettings::Tactical::T3HoversPerSignature = 20;
+        Global::RoleSettings::Tactical::T3HoverBatchMinimum = 5;
+        Global::RoleSettings::Tactical::T3HoverBatchMaximum = 10;
+        Global::RoleSettings::Tech::HarbourSeaEconomy = false;
+        Global::RoleSettings::Tech::HarbourT1SeaConstructors = 1;
+        Global::RoleSettings::Tech::HarbourT2SeaConstructors = 1;
+        Global::RoleSettings::Tech::HarbourSupportNanos = 24;
+        Global::RoleSettings::Tech::HarbourMaxFlagships = 10;
+        Global::RoleSettings::Tech::HarbourFlagshipJammers = 1;
+        Global::RoleSettings::Tech::HarbourFlagshipAntiNukes = 1;
+        Global::RoleSettings::Tech::HarbourFlagshipAA = 4;
+        Global::RoleSettings::Tech::HarbourFlagshipBattleSubs = 5;
+        Global::SeaAssist::DonateToTactical = false;
         // Native RR04 owns surface combat; scripted operations retain the
         // submarine cohorts that native surface tasks cannot represent.
         Global::RoleSettings::Sea::NativeSurfaceCombat = true;
@@ -353,7 +375,7 @@ namespace Main {
         Global::RoleSettings::Sea::ScoutStaticDefenceMargin = 256.0f;
         Global::RoleSettings::Sea::StaticDefenceMinimumShips = 5;
         Global::RoleSettings::Sea::MinimumAttackShips = 3;
-        Global::RoleSettings::Sea::DefendAttackRatio = 1.15f;
+        Global::RoleSettings::Sea::DefendAttackRatio = 1.08f;
         Global::RoleSettings::Sea::DefendVictorySeconds = 5;
         Global::RoleSettings::Sea::StaticDefenceRangeMargin = 128.0f;
         Global::RoleSettings::Sea::FleetFormationColumns = 5;
@@ -373,6 +395,7 @@ namespace Main {
         Global::RoleSettings::Sea::NativeSurfaceRallyFraction = 0.25f;
         Global::RoleSettings::Sea::NativeSurfaceWaveMinShips = 5;
         Global::RoleSettings::Sea::NativeSurfaceWaveMaximumShips = 30;
+        Global::RoleSettings::Sea::PacketGatherReadyShare = 0.90f;
         Global::RoleSettings::Sea::NativeSurfaceWaveStagingMinimumSeconds = 30;
         Global::RoleSettings::Sea::NativeSurfaceWaveStagingMaximumSeconds = 45;
         Global::RoleSettings::Sea::NativeSurfaceWaveMinPower = 150.0f;
@@ -446,6 +469,8 @@ namespace Main {
         Global::RoleSettings::Sea::SquadFightWorthShare = 1.05f;
         Global::RoleSettings::Sea::FleetStrafeStep = 384.0f;
         Global::RoleSettings::Sea::SeaLaneShoreClearance = 300.0f;
+        Global::RoleSettings::Sea::SeaLaneSpacingWeight = 32.0f;
+        Global::RoleSettings::Sea::SeaLaneResourceWeight = 1.5f;
         Global::RoleSettings::Sea::SquadRallyMinimum = 0.05f;
         Global::RoleSettings::Sea::SquadRallyThreatStep = 0.05f;
         Global::RoleSettings::Sea::SquadGatherFallbackStep = 0.10f;
@@ -471,13 +496,24 @@ namespace Main {
         Global::RoleSettings::Sea::CruisersPerBattleship = 3;
         Global::RoleSettings::Sea::CapitalAfterCruisers = 3;
         Global::RoleSettings::Sea::MaxBattleships = 5;
-        Global::RoleSettings::Sea::FlagshipRequiredCruisers = 0;
-        Global::RoleSettings::Sea::FlagshipRequiredBattleships = 5;
+        // After the opening 3 cruisers + 1 missile ship, repeat
+        // C C C B M: one battleship per three cruisers, with artillery cover.
+        Global::RoleSettings::Sea::FleetBattleshipPhaseShips = 4;
+        Global::RoleSettings::Sea::FleetPhaseTwoCruisers = 3;
+        Global::RoleSettings::Sea::FleetPhaseTwoBattleships = 1;
+        Global::RoleSettings::Sea::FleetPhaseTwoMissileShips = 1;
+        // A flagship supports the push after either the 10-cruiser/2-battleship
+        // screen or three completed naval fusions, retaining AA/sub/home-water gates.
+        Global::RoleSettings::Sea::FlagshipRequiredCruisers = 10;
+        Global::RoleSettings::Sea::FlagshipRequiredBattleships = 2;
+        Global::RoleSettings::Sea::FlagshipRequiredFusions = 3;
+        Global::RoleSettings::Sea::FlagshipFleetMetal = 8000.0f;
         Global::RoleSettings::Sea::T2PacketInitialFrontline = 2;
         Global::RoleSettings::Sea::T2PacketFrontlineGrowth = 0;   // owner 2026-12-14: fixed 2, no ratchet
         Global::RoleSettings::Sea::MissileShipMinimumFrontlineT2 = 0;  // owner 12-13 fleet plan: 3 cruisers per missile ship from the first packet (PR #93 had 10)
         Global::RoleSettings::Sea::FrigateDestroyerScreen = true;
         Global::RoleSettings::Sea::LegionFrigateHoverScoutsPerShip = 2;
+        Global::RoleSettings::Sea::HoverHoldAdvantage = 1.25f; // gun hulls stand at local parity plus a modest margin
         Global::RoleSettings::Sea::PreferStrongestInRange = true;
         Global::RoleSettings::Sea::T1SubmarinesAfterT2Fusions = 2;
         Global::RoleSettings::Sea::AssaultSubResponse = true;
@@ -485,6 +521,11 @@ namespace Main {
         Global::RoleSettings::Sea::AssaultSubResponseRatio = 2.0f;
         Global::RoleSettings::Sea::AssaultSubFrontlinePerShip = 2;
         Global::RoleSettings::Sea::SubmarineBattleGroups = true;
+        Global::RoleSettings::Sea::SubmarineAdvanceWithoutTarget = true;
+        Global::RoleSettings::Sea::SubmarineTargetCommitSeconds = 8;
+        Global::RoleSettings::Sea::SubmarineTargetSignalGraceSeconds = 2;
+        Global::RoleSettings::Sea::T1SubmarineHomeDefenseMaximum = 15;
+        Global::RoleSettings::Sea::T1AttackSubMaximum = 50;
         Global::RoleSettings::Sea::SubmarineBattleFastShips = 4;
         Global::RoleSettings::Sea::SubmarineBattleJoinRadius = 2400.0f;
         Global::RoleSettings::Sea::SubmarineBattleRearGap = 480.0f;
@@ -492,24 +533,25 @@ namespace Main {
         Global::RoleSettings::Sea::FirelineSubmarineDefinitions = {
             "armsub","corsub","legnavysub","armserp","corssub","leganavyheavysub"
         };
-        Global::RoleSettings::Sea::RR04MinimumAA = 2;
-        Global::RoleSettings::Sea::RR04MaximumAA = 5;
-        Global::RoleSettings::Sea::FrigatesPerAntiAirShip = 3;
+        Global::RoleSettings::Sea::RR04MinimumAA = 1;
+        Global::RoleSettings::Sea::RR04MaximumAA = 8;
+        Global::RoleSettings::Sea::FrigatesPerAntiAirShip = 2;
         Global::RoleSettings::Sea::T2ConstructionShips = 3;
+        Global::RoleSettings::Sea::T1ConstructionShips = 3;
         Global::RoleSettings::Sea::SeaplaneBranchChance = .45f;
         Global::RoleSettings::Sea::T2EconomyTemplate = true;
-        Global::RoleSettings::Sea::EcoPad = true;   // owner 2026-12-13: FRONT-style fallback pad
-        Global::RoleSettings::Sea::FlagshipLane = true;     // owner 2026-12-15: flagship-sized yard exits
-        Global::RoleSettings::Sea::CompactTemplate = true;  // owner 2026-12-15: 4 fusion / 8 converter blueprints
-        // Keep the 2x2 grid for compact fallback sites.
+        Global::RoleSettings::Sea::EcoPad = true;   // FRONT-style final fallback after the main and compact SEA pads fail
+        // Keep the compact 2x2 / one fusion / converter pad between the main template and the final fallback.
         Global::RoleSettings::Sea::EconomyTurretSide = 2;
         Global::RoleSettings::Sea::T2EconomyCaretakerTarget = 9;
         Global::RoleSettings::Sea::T2EconomyArmadaFusionTarget = 4;
         Global::RoleSettings::Sea::T2EconomyOtherFusionTarget = 6;
+        Global::RoleSettings::Sea::T2HomeSearchQueries = 16;
+        Global::RoleSettings::Sea::T2MaxSupportPerBerth = 24; // cap T2 shipyard-local naval nanos
         Global::RoleSettings::Sea::T1CaretakerTarget = 10;
         Global::RoleSettings::Sea::MaxFlagships = 10;
         Global::RoleSettings::Sea::FlagshipJammerEscort = 1;
-        Global::RoleSettings::Sea::FlagshipAAEscort = 5;
+        Global::RoleSettings::Sea::FlagshipAAEscort = 4;
         Global::RoleSettings::Sea::ReclaimTidalsForT2 = true;
         Global::RoleSettings::Sea::ReclaimT1ConvertersForT2 = true;
         Global::RoleSettings::Sea::ContinuousEconomy = true;
@@ -538,6 +580,8 @@ namespace Main {
         Global::RoleSettings::Sea::T1MetalStarvedEnergyGate = true;
         Global::RoleSettings::Sea::FleetRallyForwardMex = true;      // D
         Global::RoleSettings::Sea::JointSeaPacket = true;            // E
+        Global::RoleSettings::Sea::SurfaceSkirmish = true;
+        Global::RoleSettings::Sea::SurfaceProbeRatio = 1.25f;
         // Ally clear message protocol (owner, 2026-10-17; src/systems/team/ally_clear.as), used here by T3 unstick
         Global::Team::AllyClearEnabled = true;
         // T3 unstick (owner, 2026-10-20): a T3 that stops moving while ordered out is freed by reclaiming the T1 porc,

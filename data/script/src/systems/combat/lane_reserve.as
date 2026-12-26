@@ -193,11 +193,6 @@ namespace LaneReserve {
                 p.z = jPos[jk].z + (p.z - jPos[jk].z) * keep / dist;
             }
         }
-        // Owner 2026-12-24: while our lane siege gun stands (or is being built) the reserve guards it from there.
-        if (LaneSiege::Guards()) {
-            front.insertAt(0, LaneSiege::turretAt); front.insertAt(0, LaneSiege::gunAt);
-            p = LaneSiege::gunAt; lane.resize(0);
-        }
         p.x = AiMax(64.0f, AiMin(float(AiTerrainWidth()) - 64.0f, p.x));
         p.z = AiMax(64.0f, AiMin(float(AiTerrainHeight()) - 64.0f, p.z));
         p.y = aiBattle.Height(p);
@@ -303,7 +298,7 @@ namespace LaneReserve {
             rezShare -= 1.0f;
         } else {
             ++eligible;
-            share += LaneSiege::TakeShare(Global::LaneReserve::TakeShare);   // owner 2026-12-24: all of them while it guards a siege gun
+            share += Global::LaneReserve::TakeShare;
             if (share < 1.0f) return;
             share -= 1.0f;
         }
@@ -315,11 +310,10 @@ namespace LaneReserve {
     {
         if (post.x < 0.0f) { ++noPorc; Log("skip id=" + u.id + " unit=" + name + ": no lane porc"); return false; }
         const float cost = u.circuitDef.costM;
-        const float cap = LaneSiege::CapShare(Global::LaneReserve::CapShare);
-        if (reserveValue + cost > cap * army) {
+        if (reserveValue + cost > Global::LaneReserve::CapShare * army) {
             ++capped;
             Log("skip id=" + u.id + " unit=" + name + ": cap reserve=" + int(reserveValue) + "+" + int(cost)
-                + " > " + int(cap * 100.0f) + "% of army=" + int(army));
+                + " > " + int(Global::LaneReserve::CapShare * 100.0f) + "% of army=" + int(army));
             return false;
         }
         if (!aiTerrainMgr.CanReachAt(u, post, 250.0f) || !Ensure()) return false;

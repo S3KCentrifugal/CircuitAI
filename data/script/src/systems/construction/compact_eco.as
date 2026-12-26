@@ -12,135 +12,7 @@ namespace CompactEco {
     int searchCursor = 0;
     AIFloat3 searchOrigin(-1.0f, 0.0f, -1.0f);
 
-    // Owner 2026-12-25 (Coastlines Dry): TECH's normal pad (Layout::PlanSpine) is tried first on compact maps too; while
-    // it stands this module is off. Else the cramped pad (cramped_pad.as) is the first bank: PAD holds its bays.
-    const string PAD = "tech.pad";
-    bool normalPad = false;
-    int padRetryFrame = 0;
-    bool Configured() { return Global::AISettings::Role == AiRole::TECH && Global::Map::Config.TechCompactEconomy; }
-    bool Active() { return !normalPad && Configured() && aiTerrainMgr.IsLayoutEnabled(); }
-    bool HasPad() { return aiTerrainMgr.GetLayoutInt(PAD + ".zone", 0) > 0; }
-
-    // Called from Layout::Plan (frame ~150, before the first lab is placed) and, until a pad stands, from GrowModule.
-    bool PlanPad(CCircuitUnit@ walker)
-    {
-        if (!CrampedPad::Enabled() || HasPad() || Layout::nano is null || ai.frame < padRetryFrame
-            || ai.frame > Global::CrampedPad::GiveUpSeconds * SECOND) return false;
-        padRetryFrame = ai.frame + Global::CrampedPad::RetrySeconds * SECOND;
-        const string side = Global::AISettings::Side;
-        const int direction = Layout::LabFacing();
-        if (!CrampedPad::Plan(PAD, Layout::nano, ai.GetCircuitDef(UnitHelpers::GetAdvFusionNameForSide(side)),
-            ai.GetCircuitDef(UnitHelpers::GetAdvEnergyConverterNameForSide(side)), direction, Global::CrampedPad::TechFusions, walker)) return false;
-        const int group = CrampedPad::Group(PAD, "support"), zone = aiTerrainMgr.GetLayoutInt(PAD + ".zone", 0);
-        const AIFloat3 centre = CrampedPad::Centre(PAD);
-        const int seed = aiTerrainMgr.NextSlotAny(group, centre);
-        const int index = int(groups.length());
-        aiTerrainMgr.SetLayoutInt(ROOT + ".group" + index, group);
-        aiTerrainMgr.SetLayoutInt(ROOT + ".seed" + index, seed);
-        aiTerrainMgr.SetLayoutInt(ROOT + ".project" + index, -1);
-        groups.insertLast(group); zones.insertLast(zone); seeds.insertLast(seed); projects.insertLast(-1); expansionRetry.insertLast(0);
-        aiTerrainMgr.SetLayoutInt(ROOT + ".count", int(groups.length()));
-        aiTerrainMgr.SetLayoutInt(ROOT + ".module_banks", ++moduleBanks);
-        // one reactor bay past MinAfus becomes the ordinary fusion's ground
-        CCircuitDef@ fusion = ai.GetCircuitDef(UnitHelpers::GetFusionNameForSide(side));
-        int fusionSlot = -1;
-        if (fusion !is null && CrampedPad::Count(PAD, "reactor") > Global::CrampedPad::MinAfus) {
-            const int bay = aiTerrainMgr.NextSlotAny(CrampedPad::Group(PAD, "reactor"), centre);
-            if (bay >= 0) {
-                const AIFloat3 at = aiTerrainMgr.GetReservationPos(bay);
-                aiTerrainMgr.ReleaseReservation(bay);
-                fusionSlot = aiTerrainMgr.PackNearGroup(zone, fusion, group, direction, at, 0.0f, 0.0f, 0);
-            }
-        }
-        aiTerrainMgr.SetLayoutInt(PAD + ".fusion_slot", fusionSlot);
-        PlanPadLab(centre, group, walker);
-        RegisterFactories();
-        return true;
-    }
-
-    // The T2 bot lab beside the pad, where LabMinTurrets of its turrets reach it; else beside the first lab as before
-    // (Layout::ReserveCrampedLabSlot).
-    void PlanPadLab(const AIFloat3 &in centre, int group, CCircuitUnit@ walker, bool support = true)
-    {
-        CCircuitDef@ lab = ai.GetCircuitDef(UnitHelpers::GetT2BotLabForSide(Global::AISettings::Side));
-        if (lab is null || Layout::labSlot >= 0) return;
-        const int id = Layout::CrampedLabSite(lab, centre, Global::CrampedPad::LabRadius, walker, 32.0f, support);
-        const AIFloat3 at = id >= 0 ? aiTerrainMgr.GetReservationPos(id) : AIFloat3(-1.0f, 0.0f, -1.0f);
-        const int reached = id >= 0 ? aiTerrainMgr.CountGroupSlotsWithin(group, at, Layout::nano.GetBuildDistance() + 72.0f) : 0;
-        GenericHelpers::LogUtil("[CrampedPad] T2 lab " + (id < 0 ? "has no room by the pad" : "at " + int(at.x) + "," + int(at.z) + " "
-            + int(sqrt(MapHelpers::SqDist(at, centre))) + " from the pad, " + reached + " pad turrets in reach"), 1);
-        if (id < 0) return;
-        if (reached < Global::CrampedPad::LabMinTurrets) {
-            aiTerrainMgr.ReleaseReservation(id);
-            aiTerrainMgr.SetLayoutInt(Layout::BOX + ".lab_slot", -1);
-            return;
-        }
-        Layout::labSlot = id;
-        aiTerrainMgr.SetLayoutInt(Layout::BOX + ".lab_slot", id);
-    }
-
-    // Nuke rush: TECH refunds its first advanced lab for the silo and builds one again when the silo stands. Played
-    // (Coastlines Dry, 4 of 4 such games): the freed bay went to the T1 air plant and the new lab stood off the pad with 2
-    // turret slots; one frame decayed and TECH had no advanced lab, and one T2 converter, until minute 34. The pad keeps
-    // a bay for it. The pad's turrets serve it, so no turret ground of its own is asked for.
-    int padLabRetry = 0;
-    void HoldPadLab()
-    {
-        if (!HasPad() || Layout::labSlot >= 0 || ai.frame < padLabRetry) return;
-        padLabRetry = ai.frame + Global::CrampedPad::RetrySeconds * SECOND;
-        PlanPadLab(CrampedPad::Centre(PAD), CrampedPad::Group(PAD, "support"), null, false);
-    }
-    // The held bay moves when this builder cannot get within reach of it (the silo can stand right beside it).
-    void MovePadLab(CCircuitUnit@ builder)
-    {
-        if (!HasPad() || Layout::labSlot < 0 || builder is null || ai.frame < padLabRetry
-            || aiTerrainMgr.CanReachAtSafe(builder, aiTerrainMgr.GetReservationPos(Layout::labSlot), builder.circuitDef.GetBuildDistance())) return;
-        padLabRetry = ai.frame + Global::CrampedPad::RetrySeconds * SECOND;
-        aiTerrainMgr.ReleaseReservation(Layout::labSlot);
-        Layout::labSlot = -1;
-        aiTerrainMgr.SetLayoutInt(Layout::BOX + ".lab_slot", -1);
-        PlanPadLab(CrampedPad::Centre(PAD), CrampedPad::Group(PAD, "support"), builder, false);
-    }
-    // The rebuilt lab comes before the advanced fusion's helpers. Played: the chain gave every constructor to the fusion
-    // until +80 metal, which one T2 converter never reached, so no lab was ordered for 8 to 20 minutes. Once only: when
-    // that lab has stood, the ordinary rules refund it (D-078) and order the next one.
-    bool padLabRebuilt = false;
-    IUnitTask@ RebuildPadLab(CCircuitUnit@ u)
-    {
-        if (padLabRebuilt || !HasPad() || u is null || u.circuitDef is null || UnitHelpers::IsCommander(u.circuitDef)) return null;
-        CCircuitDef@ lab = ai.GetCircuitDef(UnitHelpers::GetT2BotLabForSide(Global::AISettings::Side));
-        if (lab is null || !lab.IsAvailable(ai.frame) || !u.circuitDef.CanBuild(lab)) return null;
-        if (aiBuilderMgr.GetUnfinishedCount(lab) > 0) {
-            CCircuitUnit@ frame = aiBuilderMgr.FindUnfinishedNear(CrampedPad::Centre(PAD), Global::RoleSettings::Tech::ChainAssistRadius, lab);
-            return frame is null ? null : aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::HIGH, frame, 60 * SECOND));
-        }
-        if (TechFlank::NormalLabCount() > 0) { padLabRebuilt = true; return null; }
-        if (aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::FACTORY), lab) > 0) return null;
-        return Layout::T2LabTask(300 * SECOND, u);
-    }
-
-    // The pad's own bay for definition nearest its turrets that the worker reaches; -1 when it holds none.
-    int PadBay(CCircuitDef@ definition, CCircuitUnit@ worker)
-    {
-        if (!HasPad()) return -1;
-        const string side = Global::AISettings::Side, name = definition.GetName();
-        int slot = -1;
-        if (name == UnitHelpers::GetFusionNameForSide(side)) {
-            slot = aiTerrainMgr.GetLayoutInt(PAD + ".fusion_slot", -1);
-            if (slot < 0 || aiTerrainMgr.GetReservationState(slot) != 0 || !aiTerrainMgr.IsReservationBuildable(slot)
-                || !aiTerrainMgr.CanReachAt(worker, aiTerrainMgr.GetReservationPos(slot), worker.circuitDef.GetBuildDistance())) return -1;
-        } else if (name == UnitHelpers::GetAdvFusionNameForSide(side)) {
-            slot = aiTerrainMgr.NextReachableSlot(worker, definition, 0, CrampedPad::Group(PAD, "reactor"), 8);
-        } else if (name == UnitHelpers::GetAdvEnergyConverterNameForSide(side)) {
-            slot = aiTerrainMgr.NextReachableSlot(worker, definition, 0, CrampedPad::Group(PAD, "converter"), 8);
-        }
-        const int index = slot >= 0 ? groups.find(CrampedPad::Group(PAD, "support")) : -1;
-        if (index >= 0) {
-            projects[index] = slot;
-            aiTerrainMgr.SetLayoutInt(ROOT + ".project" + index, slot);
-        }
-        return slot;
-    }
+    bool Active() { return Global::AISettings::Role == AiRole::TECH && Global::Map::Config.TechCompactEconomy && aiTerrainMgr.IsLayoutEnabled(); }
 
     void Clear()
     {
@@ -152,7 +24,6 @@ namespace CompactEco {
         failedSearchFrame = -100000;
         moduleBanks = 0; moduleRetryFrame = -100000;
         searchCursor = 0; searchOrigin = AIFloat3(-1.0f, 0.0f, -1.0f);
-        normalPad = false; padRetryFrame = 0; padLabRetry = 0; padLabRebuilt = false;
     }
 
     void Adopt()
@@ -266,11 +137,6 @@ namespace CompactEco {
     int GrowModule(CCircuitUnit@ worker, CCircuitDef@ requested, int &out buildingSlot)
     {
         buildingSlot = -1;
-        if (!HasPad() && PlanPad(worker)) {
-            buildingSlot = requested is null ? aiTerrainMgr.NextReachableSlot(worker, Layout::nano, zones[groups.length() - 1], groups[groups.length() - 1], 8)
-                : PadBay(requested, worker);
-            if (buildingSlot >= 0) return groups[groups.length() - 1];
-        }
         if (!ModulesOn() || moduleBanks >= Global::RoleSettings::Tech::CompactEcoModuleBanks || ai.frame < moduleRetryFrame) return 0;
         array<AIFloat3> origins;
         for (int index = int(groups.length()) - 1; index >= 0 && origins.length() < 3; --index) {   // the three newest modules
@@ -465,8 +331,6 @@ namespace CompactEco {
     IUnitTask@ Place(Task::BuildType type, Task::Priority priority, CCircuitDef@ definition, int timeout, CCircuitUnit@ worker)
     {
         if (worker is null || worker.circuitDef is null || !worker.circuitDef.CanBuild(definition)) return null;
-        const int bay = PadBay(definition, worker);
-        if (bay >= 0) return Order(bay, type, priority, definition, timeout, false);
         int slot = -1;
         // owner 2026-11-01: the turret modules' ground first (16+ in reach)
         for (uint index = 0; slot < 0 && index < groups.length(); ++index) if (IsModule(groups[index])) slot = Pack(groups[index], definition, worker);

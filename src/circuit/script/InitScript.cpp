@@ -168,6 +168,16 @@ static bool CFerryTask_SetCargoRoute(CFerryTask* task, int id, const CScriptArra
     return task->SetCargoRoute(id,points,surfaceThreat,airThreat,padding,blockedSeconds);
 }
 
+static CScriptArray* CBattleAnalysis_GetPreviewRoute(CBattleAnalysis* battle, const AIFloat3& from,
+        const AIFloat3& to, int cls, int radius, int snap)
+{
+    auto* cache = static_cast<CScriptManager::STypeInfoCache*>(asGetActiveContext()->GetEngine()->GetUserData());
+    const auto points = battle->GetPreviewRoute(from, to, cls, radius, snap);
+    CScriptArray* array = CScriptArray::Create(cache->vec3Array, static_cast<asUINT>(points.size()));
+    for (asUINT i = 0; i < array->GetSize(); ++i) *static_cast<AIFloat3*>(array->At(i)) = points[i];
+    return array;
+}
+
 static CScriptArray* CBattleAnalysis_GetTerrainRoute(CBattleAnalysis* battle, const AIFloat3& from,
         const AIFloat3& to, int cls, float landCost, float waterCost, float threatWeight, float maxWaterThreat)
 {
@@ -191,9 +201,10 @@ static CScriptArray* CBattleAnalysis_GetUnitTerrainRoute(CBattleAnalysis* battle
 
 static CScriptArray* CBattleAnalysis_GetDistributedRoute(CBattleAnalysis* battle,const AIFloat3& from,
         const AIFloat3& to,const AIFloat3& axisFrom,const AIFloat3& axisTo,int cls,float share,int seats,
-        float tolerance,float spacingWeight,float resourceWeight) {
+        float tolerance,float spacingWeight,float resourceWeight,float depthWeight) {
     auto* cache=static_cast<CScriptManager::STypeInfoCache*>(asGetActiveContext()->GetEngine()->GetUserData());
-    const auto points=battle->GetDistributedRoute(from,to,axisFrom,axisTo,cls,share,seats,tolerance,spacingWeight,resourceWeight);
+    const auto points=battle->GetDistributedRoute(from,to,axisFrom,axisTo,cls,share,seats,
+        tolerance,spacingWeight,resourceWeight,depthWeight);
     auto* array=CScriptArray::Create(cache->vec3Array,static_cast<asUINT>(points.size()));
     for(asUINT i=0;i<array->GetSize();++i)*static_cast<AIFloat3*>(array->At(i))=points[i];
     return array;
@@ -811,6 +822,12 @@ static bool CCircuitDef_CanTransport(const CCircuitDef* carrier, const CCircuitD
 static int CCircuitDef_GetFootprintZ(const CCircuitDef* cdef)
 {
 	return (cdef->GetDef() == nullptr) ? 0 : cdef->GetDef()->GetZSize() / 2;
+}
+
+static asQWORD CTerrainManager_HeightRevision(CTerrainManager* terrainMgr)
+{
+    const auto* area = terrainMgr->GetAreaData();
+    return area ? area->heightRevision : 0;
 }
 
 static int CTerrainManager_GetTerrainWidth(CTerrainManager* terrainMgr)
@@ -1583,6 +1600,7 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void TglAttribute(Type)", asMETHOD(CCircuitUnit, TglAttribute), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "bool IsAttrAny(Mask) const", asMETHOD(CCircuitUnit, IsAttrAny), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetFireState(int)", asMETHOD(CCircuitUnit, TrySetFireState), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitUnit", "bool SurfaceEscaping() const", asMETHOD(CCircuitUnit, SurfaceEscaping), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetIdleMode(int)", asMETHOD(CCircuitUnit, TrySetIdleMode), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetMoveState(int)", asMETHOD(CCircuitUnit, TrySetMoveState), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SelfDestruct(bool)", asMETHOD(CCircuitUnit, CmdSelfD), asCALL_THISCALL); ASSERT(r >= 0);
@@ -1617,6 +1635,7 @@ void CInitScript::RegisterMgr()
 	r = engine->RegisterObjectMethod("CTerrainManager", "float GetLandPercent() const", asMETHOD(CTerrainManager, GetLandPercent), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CTerrainManager", "float SetAllyZoneRange(float)", asMETHOD(CTerrainManager, SetAllyZoneRange), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CTerrainManager", "int GetTerrainWidth() const", asFUNCTION(CTerrainManager_GetTerrainWidth), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CTerrainManager", "uint64 HeightRevision() const", asFUNCTION(CTerrainManager_HeightRevision), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CTerrainManager", "bool CanMoveTo(CCircuitUnit@, const AIFloat3& in) const", asFUNCTION(CTerrainManager_CanMoveTo), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CTerrainManager", "float GetOriginalElevation(const AIFloat3& in) const", asFUNCTION(CTerrainManager_GetOriginalElevation), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // terrain restore
 	r = engine->RegisterObjectMethod("CTerrainManager", "float GetTerrainDamage(const AIFloat3& in, float) const", asFUNCTION(CTerrainManager_GetTerrainDamage), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // terrain restore
@@ -1852,8 +1871,9 @@ void CInitScript::RegisterMgr()
     r = engine->RegisterObjectMethod("CBattleAnalysis", "AIFloat3 GetAllyAssetPos(int) const", asMETHOD(CBattleAnalysis, GetAllyAssetPos), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "float GetAllyAssetCost(int) const", asMETHOD(CBattleAnalysis, GetAllyAssetCost), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "float AmphThreat(const AIFloat3& in) const", asMETHOD(CBattleAnalysis, AmphThreat), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CBattleAnalysis", "array<AIFloat3>@ GetPreviewRoute(const AIFloat3& in, const AIFloat3& in, int, int, int) const", asFUNCTION(CBattleAnalysis_GetPreviewRoute), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "array<AIFloat3>@ GetTerrainRoute(const AIFloat3& in, const AIFloat3& in, int, float, float, float, float)", asFUNCTION(CBattleAnalysis_GetTerrainRoute), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
-    r=engine->RegisterObjectMethod("CBattleAnalysis","array<AIFloat3>@ GetDistributedRoute(const AIFloat3& in, const AIFloat3& in, const AIFloat3& in, const AIFloat3& in, int, float, int, float, float, float)",asFUNCTION(CBattleAnalysis_GetDistributedRoute),asCALL_CDECL_OBJFIRST);ASSERT(r>=0);
+    r=engine->RegisterObjectMethod("CBattleAnalysis","array<AIFloat3>@ GetDistributedRoute(const AIFloat3& in, const AIFloat3& in, const AIFloat3& in, const AIFloat3& in, int, float, int, float, float, float, float)",asFUNCTION(CBattleAnalysis_GetDistributedRoute),asCALL_CDECL_OBJFIRST);ASSERT(r>=0);
     r=engine->RegisterObjectMethod("CBattleAnalysis","bool SetFrontLane(const array<AIFloat3>@, float)",asFUNCTION(CBattleAnalysis_SetFrontLane),asCALL_CDECL_OBJFIRST);ASSERT(r>=0);
     // D-358 corridor table (read-only; the field job publishes it a few seconds into the game)
     r=engine->RegisterObjectMethod("CBattleAnalysis","int CorridorRevision() const",asMETHOD(CBattleAnalysis,CorridorRevision),asCALL_THISCALL);ASSERT(r>=0);
@@ -2271,7 +2291,7 @@ void CInitScript::RegisterCAirWaveTask(asIScriptEngine* engine)
     r = engine->RegisterObjectMethod("CAirWaveTask", "void SetWindGridPolicy(int minimum, int depth, float link, float priority)", asMETHOD(CAirWaveTask, SetWindGridPolicy), asCALL_THISCALL); ASSERT(r >= 0);
     // Owner 2026-12-02: wind grid shape (3 long x 2 deep) with tidal generators, and chained attacks.
     r = engine->RegisterObjectMethod("CAirWaveTask", "void SetWindGridLength(int)", asMETHOD(CAirWaveTask, SetWindGridLength), asCALL_THISCALL); ASSERT(r >= 0);
-    r = engine->RegisterObjectMethod("CAirWaveTask", "void AddWindGridDef(CCircuitDef@, int group = 0)", asMETHOD(CAirWaveTask, AddWindGridDef), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CAirWaveTask", "void AddWindGridDef(CCircuitDef@)", asMETHOD(CAirWaveTask, AddWindGridDef), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CAirWaveTask", "void SetChainPolicy(float radius, int passLimit, float linkScale)", asMETHOD(CAirWaveTask, SetChainPolicy), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CAirWaveTask", "void AddChainDef(CCircuitDef@, float priority, int group)", asMETHOD(CAirWaveTask, AddChainDef), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CAirWaveTask", "void AddChainCluster(int group, float priority, int minCount, int minLong, int minShort)", asMETHOD(CAirWaveTask, AddChainCluster), asCALL_THISCALL); ASSERT(r >= 0);

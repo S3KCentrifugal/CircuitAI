@@ -50,7 +50,6 @@ namespace CoastlinesDry {
 	MapConfig MakeConfig() {
 		MapConfig result("Coastlines_Dry", mapUnitLimits, spots, getFactoryWeights());
 		result.TechCompactEconomy = true;
-		result.CrampedEcoPad = true;   // owner 2026-12-25: cramped shelves, see systems/construction/cramped_pad.as
 		return result;
 	}
 

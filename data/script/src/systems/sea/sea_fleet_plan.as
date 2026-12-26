@@ -42,6 +42,36 @@ namespace SeaFleetPlan {
     int Allowed(CCircuitUnit@ yard,CCircuitDef@ d,int hull) {
         return d !is null && d.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(d) ? 1<<hull : 0;
     }
+    int FlagshipCount(const string &in side) {
+        array<string> names={side=="armada" ? "armepoch"
+            : side=="cortex" ? "corblackhy" : "leganavyflagship"};
+        if (side=="legion") names.insertLast("leganavyartyship");
+        int count=0;
+        for (uint i=0;i<names.length();++i)
+            count+=Have(ai.GetCircuitDef(names[i]));
+        return count;
+    }
+    IUnitTask@ FlagshipSupport(CCircuitUnit@ yard,const string &in side,bool &out needed) {
+        needed=false;
+        const int flagships=FlagshipCount(side);
+        if (flagships<=0) return null;
+        CCircuitDef@ jammer=ai.GetCircuitDef(
+            UnitHelpers::GetNavalJammerShipNameForSide(side));
+        CCircuitDef@ antiNuke=ai.GetCircuitDef(
+            UnitHelpers::GetNavalAntiNukeShipNameForSide(side));
+        CCircuitDef@ aa=ai.GetCircuitDef(
+            UnitHelpers::GetNavalAAShipNameForSide(side));
+        const int step=SeaMath::FlagshipSupportStep(flagships,Have(jammer),Have(antiNuke),Have(aa),
+            Global::RoleSettings::Sea::FlagshipAAEscort,
+            Global::RoleSettings::Sea::RR04MaximumAA);
+        if (step<0) return null;
+        needed=true;
+        CCircuitDef@ support=step==0 ? jammer : (step==1 ? antiNuke : aa);
+        IUnitTask@ task=SeaFactories::Recruit(yard,support,Task::RecruitType::FIREPOWER);
+        if (task !is null) GenericHelpers::LogUtil("[SEA][Capital] flagship support="
+            +support.GetName()+" step="+step+" flagships="+flagships,1);
+        return task;
+    }
     string LongRangeSubName(const string &in side) {
         // armserp Serpent, corssub Kraken, leganavyheavysub Sphyrna
         // (Long-Range Battle Submarine, units.json).
@@ -87,6 +117,7 @@ namespace SeaFleetPlan {
             : AiMax(0,cruiser.count-aiBuilderMgr.GetUnfinishedCount(cruiser));
         const int completedBattleships=battleship is null ? 0
             : AiMax(0,battleship.count-aiBuilderMgr.GetUnfinishedCount(battleship));
+        const int completedFusions=SeaEconomy::CompletedNavalFusions(side);
         const int maximum=Global::RoleSettings::Sea::MaxFlagships*int(names.length());
         const int cycleUnits=AiMax(1,Global::RoleSettings::Sea::FleetPhaseTwoCruisers
             +Global::RoleSettings::Sea::FleetPhaseTwoMissileShips
@@ -110,9 +141,10 @@ namespace SeaFleetPlan {
             && yard.circuitDef.CanBuild(flagship)
             && cycleReady
             && SeaMath::FlagshipReady(SeaCombat::fleet,completedCruisers,
-                completedBattleships,flagships,maximum,
+                completedBattleships,completedFusions,flagships,maximum,
                 Global::RoleSettings::Sea::FlagshipRequiredCruisers,
                 Global::RoleSettings::Sea::FlagshipRequiredBattleships,
+                Global::RoleSettings::Sea::FlagshipRequiredFusions,
                 Global::RoleSettings::Sea::FlagshipFleetMetal,holding,subSafe);
         if (!ready) {
             if (ai.frame-flagshipLogFrame>=30*SECOND) {
@@ -121,6 +153,7 @@ namespace SeaFleetPlan {
                     +" fleet="+int(SeaCombat::fleet)
                     +" cruisers="+completedCruisers
                     +" battleships="+completedBattleships
+                    +" fusions="+completedFusions
                     +" existing="+flagships
                     +" cycles="+(phaseQueued-phaseAtLast)+"/"+cycleUnits
                         *AiMax(1,AiMin(2,Global::RoleSettings::Sea::FlagshipFleetCycles))
@@ -135,12 +168,16 @@ namespace SeaFleetPlan {
             GenericHelpers::LogUtil("[SEA][Capital] flagship recruit="
                 +flagship.GetName()+" fleet="+int(SeaCombat::fleet)
                 +" cruisers="+completedCruisers+" battleships="+completedBattleships
+                +" fusions="+completedFusions
                 +" antiSub="+int(antiSub)+" enemySub="+int(enemySub),1);
         }
         return task;
     }
     IUnitTask@ Produce(CCircuitUnit@ yard,const string &in side,bool opening=false) {
         if (yard is null || !UnitHelpers::IsT2Shipyard(yard.circuitDef.GetName())) return null;
+        bool supportNeeded=false;
+        IUnitTask@ support=FlagshipSupport(yard,side,supportNeeded);
+        if (support !is null || supportNeeded) return support;
         IUnitTask@ flagship=Flagship(yard,side);
         if (flagship !is null) return flagship;
         CCircuitDef@ cruiser=ai.GetCircuitDef(CruiserName(side));

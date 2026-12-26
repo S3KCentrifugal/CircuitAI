@@ -1,54 +1,235 @@
 # CircuitAI documentation
 
+SEA and Tactical apply the surface wave minimum to new launches only. After
+a partial transfer, even a single remaining ship keeps following the fleet
+under the normal proximity and withdrawal rules.
+
+In experimental_balanced, spotting a distant fleet does not trigger an odds
+withdrawal. A threat must reach a non-escaping hull (800 elmos for unidentified
+sub contacts). Count enemy support within each weapon's reach plus one cohesion
+radius of that hull, and friendly support within gathering range of the exposed
+hull, capped at the task force radius. Ships can skirmish against up to 125% of their local metal.
+Damage escapes and repair rules remain independent.
+
+An escaping surface ship cannot initiate another local odds check. When only
+the leading edge is outmatched, nearby ships withdraw while the rear keeps
+its enemy-coast objective. Safe forward rallies persist until the route changes
+or they become unsafe; fallback rallies at the yard can move forward again.
+Overdue reinforcements use the lane corridor for both selecting and joining
+the nearest ready edge of the formation.
+
 See the [canonical document](../../../rjm.bar.docs/projects/circuitai/scripting/README.md) in `rjm.bar.docs/projects/circuitai/`.
 
-## TACTICAL land-to-sea progression (experimental_balanced)
+## TACTICAL 50/50 boat and land paths (experimental_balanced)
 
-TACTICAL keeps its T2 vehicle plant: the plant supplies amphibious T2 combat
-and produces a three-constructor economy crew. Once stable income and the first
-completed advanced fusion are available, a T2 vehicle constructor can order one
-land gantry. The transition runs before generic construction, mex, remote
-objective and eco early returns, so an income-qualified idle hover constructor
-cannot starve the T2 plant indefinitely. Factory placement searches around the
-preferred local hover/T2 factory and falls back to a wider native search for
-constrained islands.
+TACTICAL chooses one persisted path at game start. Both paths share the normal
+hover opener and may build at most three land/floating hover plants.
 
-The retained plant recruits only the role's amphibious combat roster: Triton
+The **boat path** opens the T1/T2 shipyard branch and follows SEA's production,
+allied tech coordination and gantry/seaplane choice. Its T2
+vehicle plant is transitional: once three T2 vehicle constructors stand it
+retires, is reclaimed, and is permanently blocked from rebuilding. Those three
+constructors remain on land economy work while sea constructors and shipyards
+own the naval production branch. When a hover constructor can build the first
+yard, it takes the trip to the coast instead of the land commander.
+
+The **land path** does not initiate a shipyard, but can adopt a working yard
+or seed one with a donated naval constructor. Its T2 vehicle plant
+stays, and recruits only the role's amphibious combat roster: Triton
 (`legfloat`) for Legion, Turtle (`armcroc`) for Armada, and a balanced
-Salamander/Poison Arrow (`corsala`/`corparrow`) mix for Cortex. Production is
-queued in complete 5-10 unit waves rather than as individual replacements.
+Salamander/Poison Arrow (`corsala`/`corparrow`) mix for Cortex. Those products
+are registered as one 5-10 unit wave at the factory, held at its rally, and
+released together. Released members resume attack rather than gathering again.
+Each wave keeps its own forward-only waypoint index and finishes at the enemy
+start. The wave retries a waypoint only after ten seconds without closing
+the distance while still outside the arrival radius.
 
-TACTICAL also owns a movement-class lane to the enemy's mapped TACTICAL start
-(or the mirrored enemy start when the map has no matching role spot). Hover
-units follow a lane whose mask admits hover movement; the T2 amphibious wave
-uses a lane whose mask admits amphibious movement. The lane destination is
-therefore stable instead of following whichever enemy start happens to be
-nearest.
+Naval missions inherit SEA's attack power, wait and scale through
+`quota.navalAttack`, `navalAttackWait` and `navalAttackScale`. A negative naval
+threshold leaves the default manager quotas in effect. In balanced Tactical,
+naval squads use 150 power; hover and amphibious land squads keep 20 even in
+water. Explicit muster counts still govern scripted waves. The hover opening
+replaces SEA's light-assault roll; the commander stays on Tactical duties.
 
-TACTICAL's gantry keeps both T3 branches in one four-wave cadence: three
-factory groups of the faction hover experimental (`armlun`, `corsok`, or
-`legehovertank`, three per group), then one group of the normal faction
-signature T3 unit. Pending factory tasks are returned before a new group is
-selected.
+The Lanes tab previews a separate direction for TACTICAL in `experimental_balanced`.
+It reflects the Tactical seat across the perpendicular bisector of the two team
+centres and picks the closest enemy start regardless of role. The land layer
+shows one water-capable Hover / T2 / T3 route; the sea layer shows Naval.
+The shared route starts at the finished land gantry, otherwise the T2 vehicle
+plant, otherwise a hover plant. The naval route uses a shipyard. Equal-tier
+choices use the lowest unit ID. Until a factory exists each uses the start.
+Once a T1 or T2 shipyard frame exists, the next refresh hides the Naval
+partial line. Complete naval routes and the shared route remain visible.
+Losing the last yard restores the start preview.
+These are terrain guides, not orders or predictions of individual units'
+movement. The shared lane uses hover slope limits and permits water crossings.
+They do not replace factory reservations, combat targets or live SEA routes.
+
+`aiBattle.GetPreviewRoute` checks slope and depth at 16-elmo resolution on
+32-elmo steps. The nominal half-width is 48 elmos for the shared lane and 32
+for naval. Both sides of
+a diagonal must be clear. A dim line marked partial ends at the closest
+reachable staging point if the route cannot get within 128 elmos of the
+opponent (768 for naval approaches). Unavailable means no usable start or
+forward progress. The AI retains results by exit, target and terrain revision.
+FRONT first tries its assigned corridor. If that fails, it tries nearby unclaimed
+physical lanes before shared ones, treating vehicle and bot variants as one lane.
+If the ranked enemy start is disconnected, it retries against the enemy-facing
+corridor ends. These searches run only when the assignment key changes.
+
+The widget receives `frontlanes` kinds 4 and 7 with status -1, -2 or -3 respectively
+for complete, partial or unavailable. Deploy the matching DLL, scripts and
+BARb plans widget together.
+
+The land path keeps the land gantry after the three-constructor economy crew
+and scales to a persisted 20:1 production ratio. Every twenty faction hover
+experimentals (`armlun`, `corsok`, or `legehovertank`) are followed by one
+signature T3 unit. Hover production is split into random 5-10 unit batches;
+every batch must assemble before any member leaves the gantry rally.
 
 Like FRONT, TACTICAL now protects a live eco-pad task while its constructor is
 walking to the reservation or building it. Pad decisions run before native
 default-task creation, and extra constructors join the bounded open pad jobs
 instead of replacing them or opening the rest of the bay row.
 
+TACTICAL factory corridors use their own lane. They connect to a FRONT
+factory corridor only when a land-class route proves both starts share the
+same connected land body. If TACTICAL starts on a detached island, its
+factory lane stops at the nearest reachable hover-water approach instead of
+reserving a straight line across open sea to a remote FRONT lane.
+On the land path, TACTICAL reserves both the T2 vehicle plant and land T3
+gantry at startup, including their native factory exit zones, and later pins
+each construction order to its reserved slot and facing. A failed land
+reservation is held for retry rather than falling through to ordinary
+placement beside an allied AIR blueprint. Floating hover plants do not create
+strategic factory corridors: native still reserves their physical footprint,
+but hover-only units leave by water or shore without a ground-lane claim.
+On a Tactical hover path, the live controller still uses its own home-water
+to opposing SEA seat's water HOVER corridor. P1 therefore follows P16 on
+Supreme Isthmus and P9 follows P8. When Tactical
+chooses the boat path, the units use
+the SEA seat's rank and joined SEA route instead. It does not attach to the
+FRONT factory lane merely because the two land bodies are connected; FRONT is
+only a fallback when the land-path Tactical hover route cannot be found.
+The live route checks offshore segments separately from the approach, so
+it can differ from the preview at cliffs. Up to sixteen separated shoreline approaches are considered,
+and the preferred route passes through a deep open-water waypoint before its
+final shore approach instead of hugging the surrounding cliffs. A direct
+two-leg offshore polyline is validated first; the native pathfinder is used
+only if no direct open-water construction clears every sampled segment.
+
+TECH's landlocked harbour does not run a second sea economy. SEA transfers a
+T2 construction sub with one spare T1 construction ship: the T1 ship fills
+naval construction-turret reservations, while the T2 sub clears the yard and
+assists it. After each flagship, the advanced shipyard completes one new
+jammer, one additional anti-nuke ship and four T2 AA ships. It then builds one
+weighted phase-two capital round (cruisers, battleships and a missile ship)
+before another flagship is eligible. Each post-flagship support unit is bound
+to that just-started flagship and keeps its persistent guard assignment after
+construction. Long-range battle submarines continue on
+their separate cruiser ratio rather than delaying that package.
+
+Armada Skater and Cortex Herring are dual-role hulls, but only the first
+completed hull owns the opening scout round. Every later hull is fleet AA and
+is admitted to the same rally, 90% release and attack/defend packet as the
+main fleet instead of entering a separate three-boat scout muster. Production
+keeps one AA escort for each two assault frigates plus one destroyer; the
+single opening scout counts toward that quota.
+The normal surface screen enforces four assault frigates before every
+destroyer, including pending recruits. The destroyer is never selected after a
+single frigate merely because both weighted composition scores are close.
+
+Damaged SEA packet members are not counted as combat value or connected
+muster ships. They leave the active packet on a repair lease, retreat to a
+safe packet rally for mobile repair, and re-enter that packet after casualty
+recovery and health return. The fleet therefore cannot claim a ship still
+moving to repair as present strength, and a repaired straggler receives the
+same gather again instead of being stranded on an old retreat hold.
+Independent native ATTACK tasks are reunited with the canonical main fleet on
+the same water body every ten frames. Open reinforcement packets still own
+their recruits, and DEFEND/repair/defense tasks remain admission-controlled,
+but an already-attacking two- or three-ship fragment cannot continue feeding
+outside the main fleet while a replacement packet is mustering.
+
 ### SEA fleet recovery and opening attacks
 
-The light assault launches at the configured opening count and uses the assigned
-enemy coast as its destination between contacts. Scout patrol and fleet
+In `experimental_balanced`, SEA selects the light assault in 50% of openings.
+The first yard finishes one construction ship, then five fast assault ships
+with commander assistance. The commander resumes radar and normal work.
+The yard holds additional constructors until
+launch (at most 20 seconds after all five finish if gathering stalls). A released
+opening is not rebuilt after losses. With `LightAssaultNoRetreat` enabled,
+harbor raids cannot release a partial group or recall its survivors.
+
+The light assault musters separately from the main fleet on the same sea. It
+does not contribute to main-fleet strength or join reinforcement waves.
+It launches at the configured opening count and uses the assigned
+enemy coast as its full transit destination, not the main fleet's first waypoint.
+The ships fire on contacts en route without diverting to defend home or waiting
+for replacements after losses. Scout patrol and fleet
 consolidation leave the released boats on that mission. Casualty recovery counts
 ships assigned to the recovering fleet, not every friendly hull of the same
 type. Once rebuilt, the fleet can resume when compact, after quiet, or after
 holding the rebuild target for `SquadCasualtyQuietSeconds` despite incoming fire.
+An advanced-yard frame is immediately re-staffed if its original construction
+task loses its builder. Completion releases the connected-sea T2 transition
+lease so the next qualified SEA can start rather than remaining on T1 for the
+rest of the match.
 
 SEA fleet packets keep a valid strategic focus when a Supreme-style map has no
 usable dedicated SEA-seat endpoint: a same-water enemy contact comes first,
 then the nearest connected enemy water or beach projection. Quiet fleets can
 release on that fallback focus instead of remaining DEFEND at their harbor.
+DEFEND is a muster state, not a stand-still state. A fleet keeps its rally at
+least 1,000 elmos from a known enemy, re-selects the rearward safe checkpoint
+when a contact appears, fires with eligible in-range hulls while gathering,
+and releases/skirmishes or retreats as the local force comparison changes.
+Normal muster is capped at 20 seconds: a connected core with the five-hull
+floor, required screen composition and 80% of expected healthy metal launches
+without waiting for an extreme straggler. Pending allied metal blocks local
+release for at most 10 seconds. The rear rally remains stable for eight
+seconds after contact is lost; late reinforcements rally to the moving main
+task and append to it instead of recalling that task.
+Observed forward enemy shipyards replace the endpoint only for the laterally
+closest SEA lane: its slot in the complete endpoint table changes, while every
+other SEA seat retains its stable main-base sector. The complete table remains
+the authority for lane assignment so a shipyard-only one-entry list cannot
+collapse every seat onto the new yard.
+Normal SEA attacks stay within 500 elmos of their assigned route centre.
+Adjacent lanes are not treated as shared hunting ground: they become eligible
+only while the explicit joint-defense lease points at that lane's active
+contact. Native surface tasks receive the next stable 500-elmo waypoint on that
+assigned route, rather than a final endpoint that can create a shortcut across
+a teammate's lane. A main fleet that already entered ATTACK stays on that route;
+neighbor joint help may redirect DEFEND/staging, but cannot continuously replace
+an active attacker's own-lane objective. Urgent home defense and direct
+interception remain exceptions.
+
+For a split surface fleet, the healthy members' centre measures progress
+along the shared shipyard lane. It is not the route origin: at a bend that
+centre can fall on land. Without a finished yard the fleet still routes from
+its centre. A failed lane lookup preserves the caller's assigned water goal
+instead of passing an invalid focus and leaving the previous MOVE in force.
+The `tundra-fleet-advance` arena checks the crossing using ship positions.
+SEA keeps its opening floating radar and expansion radar coverage. Once an
+advanced sea constructor is available, it also places one home advanced sonar
+(`armason`, `corason`, or `leganavalsonarstation`) and uses that advanced sonar
+definition for later expansion coverage.
+An active surface squad checks cohesion every `SquadRegroupSeconds`: it enters
+regroup only when the lead's area is safe and the healthy joined units are not
+one connected group. The fleet's safe stage rally is the regroup point, not a
+random member position. Regroup ends when compact, when the point becomes
+unsafe, or at `SquadRegroupMaxSeconds`; a stalled regroup/pressure route is
+reissued instead of silently remaining a live hold. Incoming fire switches the
+fleet to a bounded rear pressure point, or to the safe stage rally when that
+step is unavailable.
+In `experimental_balanced`, the ten-T2 retirement permanently stops the normal
+T1 submarine stream. T1 submarines remain only as a fifteen-hull home-defense
+reserve while an urgent harbor contact is present; surviving T1 hulls return to
+their birth-water anchor when no target exists. Submarine cohorts keep a target
+for eight seconds and bridge a two-second sonar dropout unless a new urgent
+threat supersedes it, which prevents dozens of small target flips from
+rebuilding every fleet route each second.
 
 After `TechLateMinute` (15 by default), an SEA with the basic sustained T2
 income and controlled water may frame its first T2 shipyard even when the full
@@ -66,6 +247,10 @@ Recovery submarines treat low metal as a local salvage emergency: reclaim and
 resurrection on their connected water body precede repair work, scans refresh
 every two seconds, and nearby wrecks are no longer rejected by fleet-sector
 ownership. Threat-path safety still prevents unsafe recovery routes.
+Constructor guards never take ships from the opening light-assault packet:
+those hulls remain wave-owned by stable unit ID. Once the wave releases, SEA
+counts active expanding constructors and builds separate fast-assault escorts
+for any remaining guard slots.
 
 Ground FRONT groups admit a contact or Commander Intercept target only when at
 least one member's movement area can reach that position. Reserve, brush,
@@ -169,6 +354,25 @@ that handoff does not clear these integration or performance limits.
 Retired external documentation registers are not recreated.
 
 ## Shared T1 SEA economy construction
+
+### T2 economy pad ownership
+
+In `experimental_balanced`, SEA tries T2 economy geometry in a fixed order:
+the main 3x3-nano / multi-fusion template, the compact 2x2-nano / one-fusion
+pad with two advanced converters, then the FRONT-style 4x4 or 2x8 final
+fallback. A later geometry cannot reserve or receive work while an earlier
+economy block is active. The final fallback waits for a complete failed compact
+search; the sweep threshold is `EcoPadAfterCompactSweeps`.
+The compact reservation is footprint-derived rather than a fixed square: the
+2x2 nano band and rear fusion envelope include only the configured gap and
+clearance. Once all four nanos, the fusion and two advanced converters stand,
+the closed module releases the planner to reserve another adjacent tile, up to
+`CompactPadMaxBlocks`.
+
+Caretaker turrets for the first T2 shipyard are best-effort build power, not a
+yard admission requirement. SEA queues a reachable, affordable turret while a
+paid support slot still remains; after the bank is constrained or the desired
+work is pending, normal yard funding and safety checks own the T2 decision.
 
 ### Live Glacial review and combat repairs
 
@@ -563,12 +767,21 @@ TACTICAL's donated sea constructors use the SEA placement layer rather than
 generic builder placement. `SeaLayout` may run as a placement-only consumer for
 TACTICAL: shipyards receive persistent naval berths and exit reservations,
 while naval converters, fusions, tidals and shipyard nanos use SEA economy
-patches. This does not activate SEA combat, factory production or economy
-policy for TACTICAL. A default/native naval task is also replaced with a SEA
-reserved task; if no legal blueprint can be claimed, the unreserved task is
-rejected so a naval footprint cannot consume a land factory's reserved space.
+patches. Once TACTICAL owns a sea constructor and commits the seeded shipyard,
+the naval branch becomes a full SEA policy consumer: SEA controls its naval
+builders, shipyard production, economy, recovery, expansion, invasion, squads
+and combat while TACTICAL retains its land/hover policy. The committed
+hybrid is persisted. The roster keeps the TACTICAL role and appends a naval
+capability flag after the mex claim for fleet coordination and lane assignment.
+A default/native naval task is also replaced
+with a SEA reserved task; if no legal blueprint can be claimed, the unreserved
+task is rejected so a naval footprint cannot consume a land factory's reserved
+space.
 
 The balanced profile remains on local SEA squads (`JointFleet` is false). The
+naval distributed lanes use lateral seat spacing and multi-spot mex clusters,
+so wide maps spread fleets across channels instead of collapsing every SEA
+player onto the same short route around an isolated mex. The
 post-T2 T1 submarine stream waits until the faction has two completed naval
 fusions, not merely two queued/frame orders. Before that gate, T1 shipyards
 continue the ordinary queue-aware surface composition after scouts, emergency
@@ -640,8 +853,45 @@ Strategic SEA lane interiors and fleet transit legs are projected 300 elmos
 offshore from dry land. Harbor mouths and live-contact/landing endpoints remain
 fixed for actual access and combat, while rally, stage, published lane and
 between-target waypoints use the connected water body with the clearance.
+After that point-by-point shore correction, the lane is line-of-sight thinned:
+a span is removed only when every 64-elmo sample remains passable naval water
+in the same body. SEA lanes use no lateral percentile force or mex attraction: their assigned
+enemy endpoint remains owned, while strategic routing is the shortest legal
+connected-water path with a deep-water tie-break. The SEA
+normalizer looks up to 48 samples ahead (land lanes are unchanged), while every
+collapsed span still has to pass the full 64-elmo water line check. Both the
+published lane and SEA fleet route legs use this bounded simplification.
+Open-water SEA lanes keep a small 128-elmo shore clearance. A rock-free
+section therefore remains straight; detours begin at
+the obstruction instead of being displaced hundreds of elmos across open sea.
+After the bounded simplification, NAVAL routes pass through every retained
+waypoint with a six-sample Catmull-style curve. Every curved segment is
+revalidated as naval water; any unsafe curve falls back to the original
+straight segment instead of crossing land or a different sea.
+NAVAL distributed search also applies a bounded shallow-water penalty: deep
+middle-sea crossings win over long shelf detours, while a shallow-only connected
+route remains legal rather than becoming unreachable.
 The balanced launch metal gate is 105% of the largest recently remembered
 enemy naval force on that water body.
+SEA lanes are ownership lanes, not free roaming bands. Normal target scoring
+prefers the own endpoint, then permits the immediately adjacent lane
+(`FleetHelpAdjacentLanes = 1`) for a live ally request or local defense.
+Home-defense candidates are ranked by lane distance before metal, so a
+neighbor's larger contact cannot replace an own-lane threat; an edge lane has
+only one possible neighbor. Urgent home defense remains the explicit override
+to normal target ownership. Surface hovers receive a target-priority lift, and
+balanced gun hulls stand at local parity plus a modest margin while torpedo-only
+and hover-blind hulls retain their existing cannot-engage/evade rules.
+The current native packet path publishes the assigned lane, visible opponent
+team, and lane-local enemy metal in the v6 `sea-wave` summary. A packet may leave
+for one adjacent lane only when its own lane is clear and the recipient plus
+the donor's available share meets the combined-attack gate. The donor keeps a
+bounded 60-second joint lease, while the recipient stays at rally for a pending
+reinforcement and counts its metal only after the donor reaches the recipient
+fleet. Radar-only contacts keep team `-1`; they contribute threat but never
+invent an opponent identity.
+Fast-assault packets are not eligible for that diversion until their current
+fleet has reached the normal task-force radius of its own enemy endpoint.
 Squad power, ship count and metal exclude any hull already in native retreat
 and any hull below `ForwardRepairHealth`. Those ships retain normal repair
 task ownership; the launch waits for healthy replacements instead of treating
@@ -684,6 +934,12 @@ The `sealanes` widget publication uses that same native assignment and
 shortest legal naval route. Its contact marker is also restricted to the
 assigned sector, so the GUI cannot display a cross-map lane while the fleet
 is focused on the short opposing coast.
+The strategic NAVAL route uses the distributed-water solver's metal-cluster
+resource weighting. It therefore bends through the economy's actual contested
+metal chain where that remains passable in the assigned body, instead of only
+following a geometric corridor centre. Enemy mobile ships still win immediate
+engagement, but between contacts the fleet advances and stages around mex
+control; the lane is an economic contest path, not a straight kill line.
 While it waits for enough ships/metal, the native finite wave gathers on the
 assigned legal naval route at 25% of harbor-to-enemy-coast distance: halfway
 between the shipyard and the strategic midline. If that point is threatened,
@@ -701,6 +957,12 @@ instead of immediately reinforcing an existing ATTACK task. The gather sums
 live ready metal and releases only when it reaches 105% of the currently
 remembered enemy naval metal for that body and contains at least 5 ready
 ships and 150 aggregate combat power. The normal combat release selects at
+least one adjacent-lane reinforcement path before a severe local disadvantage
+returns the fleet to its rear rally. After the three-second confirmation, an
+outmatched wave stops attacking, requests nearby help and rebuilds at the
+gather gate; it does not hold a forward kite point while understrength. The
+remembered body total remains authoritative during short fog/LOS gaps, so an
+enemy that moves out of local sight cannot trigger a tiny replacement wave.
 most 30 ordinary surface hulls, preserving a mixed definition spread and a
 live flagship; additional ready hulls remain a forward reserve while that
 wave is active. A completed selection holds for 30 seconds with a strong
@@ -879,6 +1141,11 @@ remaining energy income must cover pull by 1.15x, and pending refunds must fit
 metal storage. The closest reachable completed tidal is reclaimed first. Its
 persistent layout slot is released, and the named `sea.tidal.retired` phase
 blocks every later SEA tidal-placement path from replacing it.
+The release also matches a reservation to the completed tidal's exact position,
+so a consumed slot is freed even if the native reservation no longer retains
+its unit handle. As soon as the first naval fusion finishes, every remaining
+empty tidal reservation is released in one pass because SEA will not enqueue
+more tidals after that point.
 The T2 template planner also uses this retirement path for space. When an
 exact candidate rectangle is blocked by completed tidals, only overlapping
 tidals are reclaimed, the candidate is remembered, and the same site is
@@ -994,6 +1261,25 @@ this build lost less by minute 15 but RR04 fielded 3-5x the naval metal.
 - Arena damage events do not reach the observer widget, so damage-based
   acceptance (`destroyed_units`) cannot pass; the squad checks use deaths.
 
+## Main surface fleets (experimental_balanced)
+
+SEA and Tactical naval packets compare local combat metal within `TaskForceRadius`.
+Equal value permits combat; inferior groups withdraw, including during DEFEND.
+Unseen damage totaling 15% of one ship's maximum HP or 10% of the local
+fleet's maximum HP over three seconds triggers a local
+escape with a regroup lock. The independent opening rush and submarines are
+outside this policy. Standoff hulls aim with SET_TARGET at 90% usable range.
+A valid current-task MOVE stays until within 20 elmos, except for escape,
+invalid destinations, first contact, emergency kiting or a stationary stall.
+Promotion invalidates old rally legs. Connected reinforcements can transfer
+together without waiting for stragglers.
+
+On the same water body, fleets with goals within `JointObjectiveRadius` (2200)
+exchange `sea-stage` readiness at a shared rally. After `JointMeetSeconds`
+(60) they revert to solo odds. Only recently reported `sea-crew` IDs physically
+at the fight contribute allied metal. The Glacial Gap cases `surface-odds`
+and `surface-pair` exercise withdrawal, reinforcement and paired release.
+
 ## SEA casualty recovery (experimental_balanced)
 
 **Decision.** The active RR04-style native surface owner now opts native
@@ -1098,8 +1384,12 @@ point.
 T2 submarine combat can form stable 4+1 battle groups. Four faction fast
 assault subs (`armsubk`, `corshark`, or `leganavybattlesub`) screen one
 long-range sub (`armserp`, `corssub`, or `leganavyheavysub`). Both cohorts
-wait for the complete 4+1 pair, the rear sub inherits the screen's target, and
-its route stays behind the fast line at its own firing range. Production adds
+prefer the complete 4+1 pair, the rear sub inherits the screen's target, and
+its route stays behind the fast line at its own firing range. Incomplete T2
+cohorts continue toward the assigned offensive lane instead of reverting to a
+defensive shore hold. Balanced also opts T1 and other untargeted submarines
+into that offensive lane search; home threats and in-range contacts still take
+precedence. Other profiles retain the legacy perimeter hold. Production adds
 one rear sub for each completed set of four fast subs.
 Cheap Legion drone definitions (`legdrone`, `legheavydrone`, and
 `legheavydronesmall`) do not add to SEA's T2 air-response cost. They can still
@@ -1233,9 +1523,13 @@ This supersedes the balanced SEA ownership decision above, not the historical
 verification. Balanced disables scripted fleet operations and native metal
 waves, and sends surface ships and submarines to native tasks. The RR04-style
 policy holds scouts by water body until three are available or 120 seconds
-elapse, assigns AA ships to reachable fleet units and anti-nuke ships to
-reachable completed T2 yards, and uses queue-aware T1 and T2 production
-priorities. The native attack power threshold is 150, scale 1, with no timed
+elapse and assigns AA ships to reachable fleet units. One anti-nuke ship guards
+a completed T2 yard across the team; additional interceptors guard distinct
+reachable flagships. At ten completed T2 combat ships, T1 yards stop surface
+combat production including scouts, but retain constructors, recovery and
+T1 attack subs for both fleet coverage and home defense. Surface production can resume below ten. The team limit of
+50 T1 attack subs includes frames and pending orders, not resurrection subs.
+The native attack power threshold is 150, scale 1, with no timed
 promotion; 150 is power, not a minimum ship count. Other profiles retain their
 existing defaults. The underlying native reachable-enemy gate is not proven
 identical to the installed RR04 binary.
@@ -1432,6 +1726,34 @@ This tests decisions in supplied conditions, not natural production. The
 cohort-only shore snapshot remains incomplete for other consumers when native
 submarines are active.
 
+SEA fleet diagnostics use one immutable post-sample naval-contact snapshot per
+combat frame. `SeaCombat` refreshes it after the native naval sample, then
+combat, squad, cohort and shore-control policy read the same ordered values; a
+helper called before that refresh reads the live pre-sample snapshot exactly
+as before.
+Squad-ready power/metal/ship values are census scratch keyed by cohort serial
+and reused only inside the same frame. Shore control preclassifies each allied
+asset's land component once per five-second publication and keeps station and
+asset buckets separate, so a sector cannot infer coastline occupancy from a
+different connected body. The full-match runner's `--detail-sea
+--native-phases` mode exposes these populations and phases only in staged
+attribution runs; it is not production policy and does not establish end-to-end
+performance clearance by itself.
+
+Naval gather tasks keep rally ownership separate from combat standoff. Native
+defence starts packet hulls within a compact 64-elmo ring, retargets an
+updated gather position for all current assignees, and keeps `SET_TARGET`
+permission without replacing the rally MOVE with a 90%-range orbit. Phase-zero
+packet admission closes at the committed wave target once its T2/frontline
+and capital requirements are satisfied; later production waits for the next
+packet. A phase-one reinforcement packet takes one interception point from
+the main task and transfers the complete packet only after rally connectivity
+succeeds, so a moving target cannot leave late members repeatedly changing
+their endpoint. Released light-assault packets carry an independent naval
+transit policy: each evaluation selects a contact, issues its persistent
+`SET_TARGET`, then reissues the strategic MOVE as the final command. This keeps
+fire intent while preventing target range from replacing the enemy-base route.
+
 **Open verification:** scout and guard handover under casualties, player
 control, role changes and disconnected seas; submarine combat; Cortex combat;
 the remaining RR04 heavy-threat, late-game and extra-unit production choices;
@@ -1530,6 +1852,25 @@ the corresponding SEA roster claim is removed because that team is dead. The
 roster performs this transition at its existing one-second cadence, so no new
 per-unit scan or recurring message is added.
 
+An expanding T1 sea constructor admits a contested mex only when two eligible
+fast assault hulls are available on its water body. Those two units receive
+persistent native guard tasks on the constructor while its MEX task is live
+and return to ordinary SEA military policy when the expansion task ends.
+Armada uses `armdecade`, Cortex `coresupp`, and Legion `legnavyscout`; the count
+is configurable with `Sea::ExpansionEscortUnits`.
+
+Once 10 completed T2 combat hulls exist, T1 shipyards stop ordinary combat
+production. They remain available for constructors, resurrection submarines,
+scout replacement and T1 submarines only when the home water still needs
+submarine support. The combat cutoff is the script lever
+`Sea::T1CombatStopAtT2Ships`.
+
+SEA assistance is bounded by stable roster-seat order rather than raw map
+distance. On Deeploria-style 8v8 SEA maps, a surface fleet or submarine may
+help its own lane and the neighboring `Sea::FleetHelpAdjacentLanes` seats on
+either side (default 1). Requests and targets two or more lanes away are
+ignored even when the last known enemy shipyard endpoint is shared.
+
 SEA fleet rallies stay on the furthest completed owned sea-mex checkpoint the
 fleet has passed. A structurally valid mex is probed by rallying there; it is
 not declared tactically unsafe from a remote prediction. Once live fleet
@@ -1537,7 +1878,10 @@ pressure or health proves that hold unsafe within 600 elmos, the fallback scans
 rearward through earlier safe checkpoints. The fixed 20% rally is used only
 when none remains. Existing packet gathers receive a native position update
 whenever the selected mex checkpoint advances, so they do not remain at an old
-rally.
+rally. Checkpoints are admitted within the shared 1,200-elmo SEA lane band,
+then projected onto that AI seat's assigned CoverageLanes route; the rally
+marker and the movement target therefore use the same line drawn by the SEA
+lane widget.
 
 Balanced enables `Sea::OpeningTidals=3` (default zero leaves other profiles
 unchanged). Before normal commander economy/yard assistance, finish the free,
@@ -1671,3 +2015,15 @@ Two unrelated harness failures were left unchanged:
   widget draw output fails its `vertex count` assertion. Capture the expected
   and produced clipped dash vertices in that isolated fixture before changing
   the renderer or mock; preserve the clipping/shorter-refresh checks.
+### Balanced SEA response
+
+The seventh surface-policy argument sets the local unseen damage threshold:
+10% of combined maximum HP over three seconds, alongside the individual 15%
+trigger. Escaping ships prefer a safe reachable submarine screen; critical
+health can still transfer a ship to its repair retreat task.
+
+Allied strikes share a rally and report crews in numbered parts. Only complete
+reports qualify for local support. One available home T1 worker tries recovery,
+energy and shipyard work before discretionary assistance. The selected SEA
+opening builds one constructor before five assault ships; four minutes without
+progress unlock normal production.

@@ -86,6 +86,7 @@ namespace SeaCombat {
     int statsFrame=-100000;
     int nativeStatsFrame=-100000;
     int packetTick=-100000;
+    int fleetReunionFrame=-100000;
     dictionary fleetPackets;
     class PacketDiagnostic {
         int body=-1, ships=0;
@@ -96,12 +97,46 @@ namespace SeaCombat {
     dictionary packetDiagnostics;
     dictionary packetMaintenanceAfter;
     string statsPublished;
-    bool Active() { return Global::AISettings::Role==AiRole::SEA && Global::RoleSettings::Sea::AdaptiveFleet; }
+    bool Active() { return SeaLayout::PolicyActive() && Global::RoleSettings::Sea::AdaptiveFleet; }
     string AssaultSubName(const string &in side) {
         return side=="armada" ? "armsubk" : side=="cortex" ? "corshark" : "leganavybattlesub";
     }
     // D-300 small-boat budget. O(1) per call: one def count and pending count.
     int scoutRecruited=-100000;
+    dictionary scoutBoats;
+    dictionary releasedScouts;
+    dictionary mainFleetUnits;
+    bool T1ScoutHull(const CCircuitDef@ definition) {
+        if (definition is null) return false;
+        const string name=definition.GetName();
+        return name=="armpt" || name=="corpt";
+    }
+    bool ScoutBoat(CCircuitUnit@ unit) {
+        return unit !is null && scoutBoats.exists(""+unit.id);
+    }
+    bool ReleasedScout(CCircuitUnit@ unit) {
+        return unit !is null && releasedScouts.exists(""+unit.id);
+    }
+    bool FleetT1AAUnit(CCircuitUnit@ unit) {
+        return unit !is null && T1ScoutHull(unit.circuitDef) && !ScoutBoat(unit);
+    }
+    void AssignSmallBoatRole(CCircuitUnit@ unit) {
+        if (unit is null || !T1ScoutHull(unit.circuitDef)
+            || aiTerrainMgr.GetLayoutInt("sea.scout.released",0)!=0) return;
+        const int primary=aiTerrainMgr.GetLayoutInt("sea.scout.primary",-1);
+        if (primary>=0 && primary!=unit.id) return;
+        aiTerrainMgr.SetLayoutInt("sea.scout.primary",unit.id);
+        scoutBoats.set(""+unit.id,true);
+        GenericHelpers::LogUtil("[SEA][Scout] opening scout assigned unit="+unit.id
+            +" def="+unit.circuitDef.GetName(),1);
+    }
+    void ReleaseScoutBoat(CCircuitUnit@ unit) {
+        if (unit is null || !ScoutBoat(unit)) return;
+        scoutBoats.delete(""+unit.id);
+        releasedScouts.set(""+unit.id,true);
+        aiTerrainMgr.SetLayoutInt("sea.scout.released",1);
+        GenericHelpers::LogUtil("[SEA][Scout] opening round complete unit="+unit.id,1);
+    }
     bool SmallBoat(const CCircuitDef@ d) {
         if (d is null) return false;
         const string name=d.GetName();
@@ -136,10 +171,15 @@ namespace SeaCombat {
         scoutRecruited=ai.frame; return d;
     }
     void MilitaryAdded(CCircuitUnit@ u, Unit::UseAs usage) {
+        AssignSmallBoatRole(u);
         TrackAAUnit(u);
+        SeaProtection::UnitAdded(u);
     }
     void MilitaryRemoved(CCircuitUnit@ u, Unit::UseAs usage) {
         if (u !is null) {
+            scoutBoats.delete(""+u.id);
+            releasedScouts.delete(""+u.id);
+            mainFleetUnits.delete(""+u.id);
             lightAssaultUnits.delete(""+u.id);
             lightAssaultDefense.delete(""+u.id);
             lightAssaultDefenseActive.delete(""+u.id);
@@ -149,13 +189,26 @@ namespace SeaCombat {
         }
         SeaNativeWaves::Removed(u);
         SeaRR04Combat::Removed(u);
+        SeaProtection::Removed(u);
+        SeaExpansion::Removed(u);
     }
     class FleetPacket {
+        int meetStart=-1, partner=-1, readyFrame=-1, signalFrame=-100000;
+        array<int> partners;
+        AIFloat3 soloPoint;
+        bool solo=false;
+        AIFloat3 meet(-1,0,-1);
         int body=-1, started=0, phase=0, claimShips=-1, defendState=-1, defendContactFrame=-1;
+        int jointWaitFrame=-1;
+        int joinStart=-1;
         int tierTwoLogFrame=-100000, tierTwoLoggedCount=-1, tierTwoLoggedRequired=-1;
         int waveLogFrame=-100000, waveLoggedShips=-1, waveLoggedRequired=-1;
         bool lightAssault=false, defendContact=false, focusValid=false;
         AIFloat3 point(-1,0,-1), focus(-1,0,-1);
+        AIFloat3 rallyHome(-1,0,-1), rallyGoal(-1,0,-1);
+        int rallyFactory=-1;
+        array<AIFloat3> rallyRoute;
+        array<int> repairingIds;
         IUnitTask@ gather;
         IUnitTask@ target;
         array<int> ids;
@@ -168,11 +221,6 @@ namespace SeaCombat {
     dictionary fleetHealthFallback;
     dictionary waveRearmUnits;
     dictionary legionHoverHold;
-    // Owner 2026-12-14 fleet-strength rule: per water body, the metal of the last enemy fleet
-    // (mobile armed ships/subs + unidentified sonar contacts) seen engaging one of our groups.
-    dictionary lastEnemyFleetMetal;
-    dictionary lastEnemyFleetFrame;
-    dictionary strengthHoldLog;
     bool LightAssaultUnit(int id) { return lightAssaultUnits.exists(""+id); }
     bool T2AAUnit(const CCircuitDef@ d) {
         return d !is null
@@ -210,6 +258,56 @@ namespace SeaCombat {
         }
         return completed;
     }
+    int CompletedTierTwoCombat(const string &in side) {
+        array<string> names;
+        if (side=="armada")
+            names={"armcrus","armlship","armbats","armmship","armepoch",
+                "armserp","armsubk","armaas"};
+        else if (side=="cortex")
+            names={"corcrus","corfship","corbats","cormship","corblackhy",
+                "corssub","corshark","corarch"};
+        else
+            names={"leganavycruiser","leganavyantiswarm","leganavybattleship",
+                "leganavymissileship","leganavyflagship","leganavyheavysub",
+                "leganavybattlesub","leganavyaaship","leganavyartyship"};
+        int completed=0;
+        for (uint i=0;i<names.length();++i) {
+            CCircuitDef@ definition=ai.GetCircuitDef(names[i]);
+            if (definition is null) continue;
+            completed+=AiMax(0,definition.count
+                -aiBuilderMgr.GetUnfinishedCount(definition));
+        }
+        return completed;
+    }
+    bool T1CombatRetired(const string &in side) {
+        return SeaMath::RetireT1Combat(CompletedTierTwoCombat(side),
+            Global::RoleSettings::Sea::T1CombatStopAtT2Ships);
+    }
+    bool T1HomeDefenseSubmarineNeeded(int body, CCircuitDef@ submarine) {
+        const int maximum=Global::RoleSettings::Sea::T1SubmarineHomeDefenseMaximum;
+        if (maximum<0) return SeaControl::NeedSubs(body);
+        bool urgentThreat=false;
+        array<string>@ contactIds=enemyContacts.getKeys();
+        for (uint i=0;contactIds !is null && i<contactIds.length();++i) {
+            EnemyContact@ contact;
+            if (!enemyContacts.get(contactIds[i],@contact) || contact is null) continue;
+            if (contact.body==body && contact.urgent
+                && ai.frame-contact.seen<=2*SECOND) {
+                urgentThreat=true; break;
+            }
+        }
+        int local=0;
+        const float radius=Global::RoleSettings::Sea::AlliedHarborDefenseRadius;
+        for (uint i=0;i<owned.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
+            if (unit is null || submarine is null || unit.circuitDef !is submarine
+                || aiBattle.WaterBody(unit.GetPos(ai.frame),false)!=body
+                || MapHelpers::SqDist(unit.GetPos(ai.frame),Global::Map::StartPos)>radius*radius) continue;
+            ++local;
+        }
+        const int pending=submarine is null ? 0 : aiFactoryMgr.GetPendingRecruitCount(submarine);
+        return SeaMath::T1SubmarineHomeDefenseNeed(urgentThreat,local,pending,maximum);
+    }
     bool MissileShip(const CCircuitDef@ definition) {
         return definition !is null
             && definition.GetName()==UnitHelpers::GetNavalMissileShipNameForSide(
@@ -238,15 +336,28 @@ namespace SeaCombat {
     }
     bool MainFleetUnit(CCircuitUnit@ u) {
         return u !is null && !LightAssaultUnit(u.id)
-            && (SeaOperations::NativeSurfaceUnit(u) || SeaRR04Combat::IsAA(u.circuitDef));
+            && (SeaOperations::NativeSurfaceUnit(u) || SeaRR04Combat::IsAA(u.circuitDef)
+                || FleetT1AAUnit(u));
     }
     bool PacketHull(CCircuitUnit@ u) {
         if (u !is null && SeaFactories::LightAssaultHull(u.circuitDef)) return !LightAssaultUnit(u.id);
         return MainFleetUnit(u)
             && !SeaRR04Combat::IsAntiNuke(u.circuitDef)
-            && !SeaOperations::PatrolScout(u.circuitDef);
+            && !SeaOperations::PatrolScout(u);
     }
-    bool PacketAttackFocus(int body,const AIFloat3 &in origin,AIFloat3 &out focus) {
+    bool PacketRepairing(CCircuitUnit@ unit) {
+        if (unit is null) return true;
+        if (unit.GetHealthPercent()<Global::RoleSettings::Sea::ForwardRepairHealth
+            && !(Global::RoleSettings::Sea::LightAssaultNoRetreat
+                && SeaFactories::LightAssaultHull(unit.circuitDef))) return true;
+        return unit.task !is null
+            && (unit.task.GetType()==int(Task::Type::RETREAT)
+                || aiMilitaryMgr.IsSquadCasualtyRecoveryActive(unit.task));
+    }
+    bool PacketCombatReady(CCircuitUnit@ unit) {
+        return PacketHull(unit) && !PacketRepairing(unit) && !unit.SurfaceEscaping();
+    }
+    bool PacketAttackFocus(int body,const AIFloat3 &in origin,AIFloat3 &out focus,bool coastOnly=false) {
         focus=AIFloat3(-1,0,-1);
         AIFloat3 candidate(-1,0,-1);
         if (SeaSquads::AssignedGoalForBody(body,candidate)
@@ -258,11 +369,12 @@ namespace SeaCombat {
             GenericHelpers::LogUtil("[SEA][Packet] rejected assigned focus body="+body
                 +" goal="+int(candidate.x)+","+int(candidate.z),1);
         float best=1e30f;
-        const int contacts=aiBattle.GetSeaForceCount();
+        // A passing raider is a firing target, not the opening fleet's destination.
+        const int contacts=coastOnly ? 0 : SeaOperations::CaptureContacts();
         for (int i=0;i<contacts;++i) {
-            if ((aiBattle.GetSeaForceFlags(i)&1)!=0
-                || aiBattle.GetSeaForceBody(i)!=body) continue;
-            const AIFloat3 point=aiBattle.GetSeaForcePos(i);
+            if ((SeaOperations::contactSnapshot[i].flags&1)!=0
+                || SeaOperations::contactSnapshot[i].body!=body) continue;
+            const AIFloat3 point=SeaOperations::contactSnapshot[i].position;
             if (!SeaSquads::ValidEndpoint(body,point)) continue;
             const float distance=MapHelpers::SqDist(origin,point);
             if (distance<best) { best=distance; focus=point; }
@@ -294,12 +406,24 @@ namespace SeaCombat {
             Global::RoleSettings::Sea::SquadWaveGrowth,
             int(packet.ids.length()));
     }
+    int PacketAdmissionTarget(FleetPacket@ packet) {
+        if (packet is null || packet.phase==3)
+            return AiMax(1,Global::RoleSettings::Sea::SquadMinShips);
+        const int previous=AiMax(0,aiTerrainMgr.GetLayoutInt(
+            "sea.packet.waveShips."+packet.body,0));
+        return AiMax(AiMax(1,Global::RoleSettings::Sea::SquadMinShips),
+            SeaMath::FleetWaveMinimum(previous,
+                Global::RoleSettings::Sea::SquadMinShips,
+                Global::RoleSettings::Sea::SquadWaveGrowth));
+    }
     int PacketTierTwoCount(FleetPacket@ packet) {
-        if (packet is null) return 0;
+        return packet is null ? 0 : PacketTierTwoCount(packet.ids);
+    }
+    int PacketTierTwoCount(const array<int>& in ids) {
         int frontline=0;
-        for (uint i=0;i<packet.ids.length();++i) {
-            CCircuitUnit@ unit=ai.GetTeamUnit(packet.ids[i]);
-            if (PacketHull(unit) && TierTwoFrontlineHull(unit.circuitDef)) ++frontline;
+        for (uint i=0;i<ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
+            if (PacketCombatReady(unit) && TierTwoFrontlineHull(unit.circuitDef)) ++frontline;
         }
         return frontline;
     }
@@ -328,6 +452,10 @@ namespace SeaCombat {
     bool PacketTierTwoReady(FleetPacket@ packet) {
         const int required=PacketTierTwoRequired(packet);
         return required<=0 || PacketTierTwoCount(packet)>=required;
+    }
+    bool PacketTierTwoReady(FleetPacket@ packet,const array<int>& in ids) {
+        const int required=PacketTierTwoRequired(packet);
+        return required<=0 || PacketTierTwoCount(ids)>=required;
     }
     void LogPacketTierTwoHold(FleetPacket@ packet) {
         if (packet is null) return;
@@ -394,12 +522,15 @@ namespace SeaCombat {
             || name=="leganavyflagship" || name=="leganavyantiswarm";
     }
     bool PacketCapitalCoreReady(FleetPacket@ packet) {
+        return packet is null ? true : PacketCapitalCoreReady(packet,packet.ids);
+    }
+    bool PacketCapitalCoreReady(FleetPacket@ packet,const array<int>& in ids) {
         if (packet is null || packet.phase==3) return true;
         int cruisers=0, battleships=0, missiles=0;
         bool tierTwo=false;
-        for (uint i=0;i<packet.ids.length();++i) {
-            CCircuitUnit@ unit=ai.GetTeamUnit(packet.ids[i]);
-            if (!PacketHull(unit)) continue;
+        for (uint i=0;i<ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
+            if (!PacketCombatReady(unit)) continue;
             const string name=unit.circuitDef.GetName();
             tierTwo=tierTwo || TierTwoPacketHull(unit.circuitDef);
             if (name=="armcrus" || name=="corcrus" || name=="leganavycruiser") ++cruisers;
@@ -422,6 +553,15 @@ namespace SeaCombat {
                 && packet.gather is task) return true;
         }
         return false;
+    }
+    bool PacketRepairPoint(int body,AIFloat3 &out point) {
+        point=AIFloat3(-1,0,-1);
+        FleetPacket@ packet;
+        if(!fleetPackets.get(""+body,@packet) || packet is null
+            || packet.point.x<0 || aiBattle.WaterBody(packet.point,false)!=body)
+            return false;
+        point=packet.point;
+        return true;
     }
     bool PacketAdmissionOpen(int body) {
         FleetPacket@ packet;
@@ -526,8 +666,203 @@ namespace SeaCombat {
         }
         return body;
     }
+    class Stage {
+        int team=-1, body=-1, peer=-1, ready=-1, frame=-1;
+        AIFloat3 goal, point;
+    }
+    class Crew {
+        int stamp=-1, next=0;
+        bool complete=false;
+        dictionary ids;
+    }
+    class Strike {
+        int until=-1, next=0, leader=-1;
+        array<int> teams;
+        dictionary crews;
+        dictionary confirmed;
+    }
+    dictionary stages, jointPartners;
+    Strike@ Partner(int body) {
+        Strike@ strike;
+        const string key=""+body;
+        if(!jointPartners.get(key,@strike)) return null;
+        if(ai.frame<strike.until) return strike;
+        jointPartners.delete(key);
+        return null;
+    }
+    void ReportStrike(int body) {
+        Strike@ strike=Partner(body);
+        if(strike is null || ai.frame<strike.next) return;
+        strike.next=ai.frame+2*SECOND;
+        // One broadcast per chunk, independent of ally count. Only a contiguous
+        // sequence ending in the final chunk can contribute combat metal.
+        const string header="sea-crew|"+body+"|"+strike.leader+"|"+ai.frame+"|";
+        int part=0;
+        string message=header+part;
+        // One report per basin, not just the first native squad to update.
+        for(uint i=0;i<owned.length();++i) {
+            CCircuitUnit@ hull=ai.GetTeamUnit(owned[i]);
+            if(!PacketCombatReady(hull) || hull.task is null
+                || harborDefenseUnits.exists(""+hull.id)
+                || aiBattle.WaterBody(hull.GetPos(ai.frame),false)!=body) continue;
+            IFighterTask@ fighter=cast<IFighterTask>(hull.task);
+            if(fighter is null || fighter.GetFightType()!=int(Task::FightType::ATTACK)) continue;
+            const string id="|"+hull.id;
+            if(message.length()+id.length()+2>160) {
+                AiSendMessage(message+"|0");
+                ++part;
+                message=header+part;
+            }
+            message+=id;
+        }
+        AiSendMessage(message+"|1");
+    }
+    void ReceiveCrew(const string &in msg,int team) {
+        array<string>@ f=msg.split("|");
+        if(f.length()<6) return;
+        const int body=int(parseInt(f[1]));
+        Strike@ strike=Partner(body);
+        if(strike is null || strike.leader!=int(parseInt(f[2])) || strike.teams.find(team)<0) return;
+        const int stamp=int(parseInt(f[3])), part=int(parseInt(f[4]));
+        if(stamp<0 || stamp>ai.frame || ai.frame-stamp>4*SECOND) return;
+        Crew@ crew;
+        const string key=""+team;
+        if(!strike.crews.get(key,@crew) || stamp>crew.stamp) {
+            if(part!=0) return;
+            @crew=Crew();
+            crew.stamp=stamp;
+            strike.crews.set(key,@crew);
+        }
+        if(crew.complete || stamp!=crew.stamp || part!=crew.next) return;
+        for(uint i=5;i+1<f.length();++i) crew.ids.set(f[i],true);
+        ++crew.next;
+        crew.complete=f[f.length()-1]=="1";
+        if(crew.complete && crew.ids.getSize()>0 && !strike.confirmed.exists(key)) {
+            strike.confirmed.set(key,true);
+            GenericHelpers::LogUtil("[SEA][Surface] crew team="+ai.teamId+" from="+team
+                +" ships="+crew.ids.getSize()+" parts="+crew.next,1);
+        }
+    }
+    void ReceiveStage(const string &in msg,int team) {
+        array<string>@ fields=msg.split("|");
+        if(fields.length()==3 && fields[2]=="cancel") {
+            stages.delete(""+team+":"+fields[1]);
+            return;
+        }
+        if(fields.length()!=8) return;
+        Stage s;
+        s.team=team; s.body=int(parseInt(fields[1])); s.peer=int(parseInt(fields[2]));
+        s.ready=int(parseInt(fields[3])); s.frame=ai.frame;
+        s.goal=AIFloat3(float(parseInt(fields[4])),0,float(parseInt(fields[5])));
+        s.point=AIFloat3(float(parseInt(fields[6])),0,float(parseInt(fields[7])));
+        if(s.body<0 || s.ready>ai.frame || !SeaSquads::ValidEndpoint(s.body,s.point)
+            || !SeaSquads::ValidEndpoint(s.body,s.goal)) return;
+        stages.set(""+team+":"+s.body,@s);
+    }
+    void CancelStage(FleetPacket@ packet) {
+        if(packet.partner>=0 && SeaSquads::RallySafe(packet.body,packet.soloPoint)
+            && aiMilitaryMgr.SetGatherPosition(packet.gather,packet.soloPoint))
+            packet.point=packet.soloPoint;
+        if(packet.signalFrame>=0) AiSendMessage("sea-stage|"+packet.body+"|cancel");
+        packet.solo=true; packet.partner=-1; packet.readyFrame=-1;
+        packet.partners.resize(0);
+    }
+    // One lease per operational basin; stale readiness cannot admit later reinforcements.
+    bool StageWait(FleetPacket@ packet,PacketGroup@ group,int minimum,bool contact) {
+        if(!Global::RoleSettings::Sea::JointSeaPacket || packet.solo || packet.phase!=0) return false;
+        if(!packet.focusValid || !SeaSquads::ValidEndpoint(packet.body,packet.focus)) {
+            if(packet.signalFrame>=0) CancelStage(packet);
+            return false;
+        }
+        if(contact || (packet.meetStart>=0 && ai.frame-packet.meetStart>=Global::RoleSettings::Sea::JointMeetSeconds*SECOND)) {
+            CancelStage(packet);
+            return false;
+        }
+        const float radius=Global::RoleSettings::Sea::JointObjectiveRadius;
+        // Sort the small roster, not ship IDs. Greedy pairwise admission avoids
+        // bridging two incompatible objectives through a third seat.
+        array<Stage@> peers;
+        array<string>@ keys=stages.getKeys();
+        for(uint i=0;i<keys.length();++i) {
+            Stage@ s;
+            if(!stages.get(keys[i],@s)) continue;
+            if(ai.frame-s.frame>4*SECOND) { stages.delete(keys[i]); continue; }
+            if(s.body!=packet.body
+                || MapHelpers::SqDist(packet.focus,s.goal)>radius*radius) continue;
+            uint pos=0;
+            while(pos<peers.length() && peers[pos].team<s.team) ++pos;
+            peers.insertAt(pos,s);
+        }
+        for(uint i=0;i<peers.length();++i) {
+            for(uint j=i+1;j<peers.length();) {
+                if(MapHelpers::SqDist(peers[i].goal,peers[j].goal)>radius*radius) peers.removeAt(j);
+                else ++j;
+            }
+        }
+        for(uint i=0;i<packet.partners.length();++i) {
+            bool found=false;
+            for(uint j=0;j<peers.length();++j)
+                if(packet.partners[i]==peers[j].team) { found=true; break; }
+            if(!found) { CancelStage(packet); return false; }
+        }
+        int leader=ai.teamId;
+        if(peers.length()>0) {
+            if(packet.meetStart<0) {
+                packet.meetStart=ai.frame;
+                packet.soloPoint=packet.point;
+            }
+            if(packet.partners.length()!=peers.length()) {
+                packet.readyFrame=-1;
+                packet.partners.resize(0);
+                for(uint i=0;i<peers.length();++i) packet.partners.insertLast(peers[i].team);
+            }
+            packet.partner=peers[0].team;
+            leader=AiMin(ai.teamId,packet.partner);
+            packet.meet=leader==ai.teamId ? packet.soloPoint : peers[0].point;
+            if(!SeaSquads::ValidEndpoint(packet.body,packet.meet)
+                || !SeaSquads::RallySafe(packet.body,packet.meet)) {
+                CancelStage(packet);
+                return false;
+            }
+            if(MapHelpers::SqDist(packet.meet,packet.point)>1.f) {
+                packet.readyFrame=-1;
+                if(!aiMilitaryMgr.SetGatherPosition(packet.gather,packet.meet)) {
+                    CancelStage(packet);
+                    return false;
+                }
+                packet.point=packet.meet;
+            }
+            int arrived=0;
+            const float near=Global::RoleSettings::Sea::SquadGatherRadius;
+            for(uint i=0;i<group.ids.length();++i) {
+                CCircuitUnit@ u=ai.GetTeamUnit(group.ids[i]);
+                if(PacketCombatReady(u) && MapHelpers::SqDist(u.GetPos(ai.frame),packet.meet)<=near*near) ++arrived;
+            }
+            array<int> none;
+            if(int(group.ids.length())<minimum || !PacketTierTwoReady(packet)
+                || !RallyConnectedFleet(packet.ids,none,packet.meet)
+                || !PacketCapitalCoreReady(packet,group.ids)
+                || !SeaMath::FleetPacketGatherReady(arrived,int(group.ids.length()),
+                    Global::RoleSettings::Sea::PacketGatherReadyShare)) packet.readyFrame=-1;
+            else if(packet.readyFrame<0) packet.readyFrame=ai.frame;
+        }
+        if(ai.frame-packet.signalFrame>=SECOND) {
+            packet.signalFrame=ai.frame;
+            AiSendMessage("sea-stage|"+packet.body+"|"+leader+"|"+packet.readyFrame
+                +"|"+int(packet.focus.x)+"|"+int(packet.focus.z)+"|"+int(packet.point.x)+"|"+int(packet.point.z));
+        }
+        if(peers.length()==0) return ai.frame-packet.started<2*SECOND;
+        if(packet.readyFrame<0 || ai.frame<packet.readyFrame+2*SECOND) return true;
+        for(uint i=0;i<peers.length();++i) {
+            Stage@ peer=peers[i];
+            if(peer.peer!=leader || peer.ready<0 || ai.frame<peer.ready+2*SECOND
+                || MapHelpers::SqDist(peer.point,packet.meet)>4.f) return true;
+        }
+        return false;
+    }
     bool JointSeaActive() {
-        if (!Global::RoleSettings::Sea::JointSeaPacket || Global::AISettings::Role!=AiRole::SEA) return false;
+        if (!Global::RoleSettings::Sea::JointSeaPacket || !SeaLayout::PolicyActive()) return false;
+        if(Global::RoleSettings::Sea::SurfaceSkirmish) return Partner(HomeBody(Global::Map::StartPos)) !is null;
         if (jointState==1) return true;
         if (ai.frame-jointFrame<30*SECOND) return false;
         jointFrame=ai.frame;
@@ -537,7 +872,7 @@ namespace SeaCombat {
         string partners="";
         for (uint i=0;all !is null && i<all.length();++i) {
             Team::Roster::Entry@ e=all[i];
-            if (e is null || e.teamId==ai.teamId || e.role!=AiRole::SEA) continue;
+            if (e is null || e.teamId==ai.teamId || !e.naval) continue;
             if (HomeBody(e.startPos)==own) partners+=(partners.isEmpty() ? "" : ",")+e.teamId;
         }
         if (!partners.isEmpty()) {
@@ -560,6 +895,7 @@ namespace SeaCombat {
     }
     // Allied armed ships (not ours) at this packet's rally; they count toward its minimum.
     int AlliedHullsAtRally(FleetPacket@ packet) {
+        if(Global::RoleSettings::Sea::SurfaceSkirmish) return 0;
         if (packet is null || packet.lightAssault || packet.phase==3 || !JointSeaActive()) return 0;
         const float radius=Global::RoleSettings::Sea::JointSeaPacketRadius;
         int hulls=0;
@@ -573,12 +909,16 @@ namespace SeaCombat {
         return hulls;
     }
     void RefreshPacketRally(FleetPacket@ packet) {
-        if (packet is null || packet.lightAssault || packet.gather is null
+        if(packet !is null && packet.partner>=0) return;
+        if (packet is null || packet.phase!=0 || packet.lightAssault || packet.gather is null
             || packet.gather.IsDead() || packet.ids.length()==0) return;
+        if (packet.defendContactFrame>=0
+            && ai.frame-packet.defendContactFrame
+                <Global::RoleSettings::Sea::FleetRallyHysteresisSeconds*SECOND) return;
         CCircuitUnit@ anchor=ai.GetTeamUnit(packet.ids[0]);
         if (anchor is null) return;
         const AIFloat3 point=PacketRallyPoint(packet,anchor,packet.body);
-        if (point.x<0 || MapHelpers::SqDist(point,packet.point)<=128.0f*128.0f) return;
+        if (point.x<0 || MapHelpers::SqDist(point,packet.point)<=32.0f*32.0f) return;
         if (!aiMilitaryMgr.SetGatherPosition(packet.gather,point)) return;
         packet.point=point;
         aiTerrainMgr.SetLayoutInt("sea.packet.rally."+packet.body+".x",int(point.x));
@@ -588,7 +928,7 @@ namespace SeaCombat {
             +" rally="+int(point.x)+","+int(point.z),1);
     }
     void RememberPacket(FleetPacket@ packet,const array<int>& in ids) {
-        if (packet is null || packet.point.x<0 || !packet.focusValid) return;
+        if (packet is null || packet.lightAssault || packet.point.x<0 || !packet.focusValid) return;
         const string key=""+packet.body;
         PacketDiagnostic@ diagnostic;
         if (!packetDiagnostics.get(key,@diagnostic) || diagnostic is null) {
@@ -607,7 +947,7 @@ namespace SeaCombat {
                 array<AIFloat3>@ route=aiBattle.GetTerrainRoute(
                     SeaRR04Combat::RecoveryHome(unit),packet.focus,5,10,1,3,1000000);
                 if (route is null || route.length()<2) continue;
-                CoverageLanes::NavalOffshoreRoute(route,packet.body);
+                CoverageLanes::NavalOffshoreRoute(route,packet.body,true);
                 diagnostic.route=route;
                 break;
             }
@@ -654,37 +994,80 @@ namespace SeaCombat {
         }
         return text;
     }
+    CCircuitUnit@ PacketRallyFactory(FleetPacket@ packet,int body) {
+        if(packet is null) return null;
+        if(packet.rallyFactory>=0) {
+            CCircuitUnit@ held=ai.GetTeamUnit(packet.rallyFactory);
+            if(held !is null && held.GetBuildProgress()>=1
+                && SeaEconomy::Yard(held.circuitDef)
+                && aiBattle.WaterBody(held.GetPos(ai.frame),false)==body)
+                return held;
+            packet.rallyFactory=-1;
+        }
+        CCircuitUnit@ home=Factory::primaryT1Shipyard;
+        const AIFloat3 from=home is null ? Global::Map::StartPos : home.GetPos(ai.frame);
+        const float axisX=packet.focus.x-from.x,axisZ=packet.focus.z-from.z;
+        const float axisLength=sqrt(axisX*axisX+axisZ*axisZ);
+        if(axisLength<1.0f) return null;
+        CCircuitUnit@ forward=null;
+        float forwardProgress=Global::RoleSettings::Sea::ForwardMinimumGain;
+        for(uint i=0;i<SeaEconomy::productionFactories.length();++i) {
+            CCircuitUnit@ factory=ai.GetTeamUnit(SeaEconomy::productionFactories[i]);
+            if(factory is null || factory is home || factory.GetBuildProgress()<1
+                || !SeaEconomy::Yard(factory.circuitDef)
+                || aiBattle.WaterBody(factory.GetPos(ai.frame),false)!=body) continue;
+            const AIFloat3 at=factory.GetPos(ai.frame);
+            const float progress=((at.x-from.x)*axisX+(at.z-from.z)*axisZ)/axisLength;
+            if(progress<=forwardProgress) continue;
+            forwardProgress=progress;
+            @forward=factory;
+        }
+        if(forward !is null) packet.rallyFactory=forward.id;
+        return forward;
+    }
     AIFloat3 PacketRallyPoint(FleetPacket@ packet,CCircuitUnit@ unit,int body) {
         const AIFloat3 fallback=unit is null ? Global::Map::StartPos : unit.GetPos(ai.frame);
         if (packet is null || packet.lightAssault || unit is null) return fallback;
-        AIFloat3 forward;
-        if (ForwardMexRally(body,forward)) {
-            GenericHelpers::LogUtil("[SEA][Packet] forward-rally body="+body+" mode=mex"
-                +" rally="+int(forward.x)+","+int(forward.z)
-                +" goal="+int(packet.focus.x)+","+int(packet.focus.z),1);
-            return forward;
-        }
-        const AIFloat3 home=SeaRR04Combat::RecoveryHome(unit);
         const AIFloat3 goal=packet.focus;
+        CCircuitUnit@ forward=PacketRallyFactory(packet,body);
+        const AIFloat3 home=forward !is null ? SeaLanes::Mouth(forward)
+            : Factory::primaryT1Shipyard !is null
+                ? SeaLanes::Mouth(Factory::primaryT1Shipyard)
+                : SeaRR04Combat::RecoveryHome(unit);
         if (home.x<0 || !SeaSquads::ValidEndpoint(body,goal)) return fallback;
-        array<AIFloat3>@ route=aiBattle.GetTerrainRoute(home,goal,5,10,1,3,1000000);
-        if (route is null || route.length()<2) return fallback;
-        CoverageLanes::NavalOffshoreRoute(route,body);
+        const bool rebuild=packet.rallyHome.x<0
+            || MapHelpers::SqDist(home,packet.rallyHome)>128.0f*128.0f
+            || MapHelpers::SqDist(goal,packet.rallyGoal)>1.0f;
+        if (rebuild) {
+            packet.rallyRoute=aiBattle.GetTerrainRoute(home,goal,5,10,1,3,1000000);
+            packet.rallyHome=home;
+            packet.rallyGoal=goal;
+            if (packet.rallyRoute.length()<2) return fallback;
+            CoverageLanes::NavalOffshoreRoute(packet.rallyRoute,body,true);
+            GenericHelpers::LogUtil("[SEA][Packet] route-anchor body="+body
+                +" factory="+packet.rallyFactory
+                +" home="+int(home.x)+","+int(home.z)
+                +" goal="+int(goal.x)+","+int(goal.z)
+                +" points="+packet.rallyRoute.length(),1);
+        }
+        if (packet.rallyRoute.length()<2) return fallback;
+        // A safe forward muster survives checkpoint churn. Re-evaluate home
+        // fallbacks and route changes so a cleared lane can advance again.
+        const float mouth=Global::RoleSettings::Sea::FleetLaneCorridor;
+        if (Global::RoleSettings::Sea::SurfaceSkirmish && !rebuild && packet.point.x>=0
+            && MapHelpers::SqDist(home,packet.point)>mouth*mouth
+            && SeaSquads::RallySafe(body,packet.point)) return packet.point;
         const float fraction=AiMax(.05f,AiMin(.80f,
             Global::RoleSettings::Sea::FleetRallyLaneFraction));
-        AIFloat3 point=SeaSquads::RoutePoint(route,fraction);
+        AIFloat3 point=SeaSquads::RoutePoint(packet.rallyRoute,fraction);
         AIFloat3 checkpointPoint=point;
-        SeaSquads::RallyForBody(body,route,unit.GetPos(ai.frame),point,checkpointPoint,
-            true);
+        const bool safeRally=SeaSquads::RallyForBody(
+            body,packet.rallyRoute,unit.GetPos(ai.frame),point,checkpointPoint,true);
+        if (!safeRally && SeaSquads::RallySafe(body,home)) checkpointPoint=home;
         point=checkpointPoint;
         if (point.x<0 || point.x>=AiTerrainWidth() || point.z<0 || point.z>=AiTerrainHeight()
             || aiBattle.WaterBody(point,false)!=body || aiBattle.Height(point)>=-8.0f)
             return fallback;
-        GenericHelpers::LogUtil("[SEA][Packet] forward-rally body="+body
-            +" fraction="+int(fraction*100)
-            +" home="+int(home.x)+","+int(home.z)
-            +" rally="+int(point.x)+","+int(point.z)
-            +" goal="+int(goal.x)+","+int(goal.z),1);
         return point;
     }
     IUnitTask@ PacketGather(FleetPacket@ packet,CCircuitUnit@ unit,const AIFloat3 &in point) {
@@ -719,27 +1102,34 @@ namespace SeaCombat {
             gather.Abort();
             return null;
         }
+        // Only main fleets refresh short legs. Native transit routes the opener
+        // to the coast and keeps firing while it advances.
+        const AIFloat3 laneFocus=packet.lightAssault ? laneGoal
+            : SeaSquads::LaneAdvanceFocus(packet.body,point,laneGoal);
         if (!aiMilitaryMgr.SetGatherFocus(
-                gather,laneGoal,Global::RoleSettings::Sea::TaskForceRadius)) {
+                gather,laneFocus,Global::RoleSettings::Sea::FleetLaneCorridor)) {
             gather.Abort();
             return null;
         }
         const bool recovery=SeaRR04Combat::ConfigureCasualtyRecovery(unit,gather,
             !packet.lightAssault || !Global::RoleSettings::Sea::LightAssaultNoRetreat) !is null;
         if (packet.lightAssault && Global::RoleSettings::Sea::LightAssaultNoRetreat
-            && !aiMilitaryMgr.SetSquadCombatRetreat(gather,false)) {
+            && (!aiMilitaryMgr.SetSquadCombatRetreat(gather,false)
+                || !aiMilitaryMgr.SetSquadStaticDefencePolicy(gather,1,0.0f))) {
             gather.Abort(); return null;
         }
         const bool naval=aiMilitaryMgr.SetNavalCombat(gather,point,
-            Global::RoleSettings::Sea::TaskForceRadius,
+            Global::RoleSettings::Sea::FleetLaneCorridor,
             Global::RoleSettings::Sea::AlliedHarborDefenseRadius,true);
+        const bool transit=!packet.lightAssault
+            || aiMilitaryMgr.SetSquadNavalTransit(gather,true);
         const bool minimum=aiMilitaryMgr.SetSquadMinimumAttackShips(
             gather,PacketMinimum(packet));
-        if (!recovery || !naval || !minimum) {
+        if (!recovery || !naval || !minimum || !transit) {
             gather.Abort();
             GenericHelpers::LogUtil("[SEA][Packet] gather configuration failed unit="+unit.id
                 +" recovery="+(recovery?1:0)+" naval="+(naval?1:0)
-                +" minimum="+(minimum?1:0),1);
+                +" transit="+(transit?1:0)+" minimum="+(minimum?1:0),1);
             return null;
         }
         return gather;
@@ -749,11 +1139,30 @@ namespace SeaCombat {
         const int body=aiBattle.WaterBody(u.GetPos(ai.frame),false);
         if (body<0) return null;
         FleetPacket@ packet;
-        const string key=""+body;
+        // The opener and the normal fleet can muster concurrently on the same sea.
+        const bool opening=SeaFactories::LightAssaultHull(u.circuitDef);
+        const string key=opening ? "opening."+body : ""+body;
+        if (fleetPackets.get(key,@packet) && packet !is null) {
+            if (PacketRepairing(u)) {
+                if (packet.repairingIds.find(u.id)<0)
+                    packet.repairingIds.insertLast(u.id);
+                const int member=packet.ids.find(u.id);
+                if(member>=0) packet.ids.removeAt(uint(member));
+                return null;
+            }
+            const int repaired=packet.repairingIds.find(u.id);
+            if(repaired>=0) {
+                packet.repairingIds.removeAt(uint(repaired));
+                if(packet.ids.find(u.id)<0) packet.ids.insertLast(u.id);
+                GenericHelpers::LogUtil("[SEA][Packet] repair re-admit body="+body
+                    +" unit="+u.id+" phase="+packet.phase
+                    +" ships="+packet.ids.length(),1);
+            }
+        }
         if (!fleetPackets.get(key,@packet) || packet is null) {
             @packet=FleetPacket(); packet.body=body; packet.started=ai.frame;
-            packet.lightAssault=SeaFactories::LightAssaultHull(u.circuitDef);
-            packet.focusValid=PacketAttackFocus(body,u.GetPos(ai.frame),packet.focus);
+            packet.lightAssault=opening;
+            packet.focusValid=PacketAttackFocus(body,u.GetPos(ai.frame),packet.focus,packet.lightAssault);
             if (!packet.focusValid) {
                 GenericHelpers::LogUtil("[SEA][Packet] no connected enemy-water focus body="
                     +body+" unit="+u.id,1);
@@ -780,7 +1189,10 @@ namespace SeaCombat {
         // apart. New production must not grow its membership forever and move
         // the connected-release condition beyond reach.
         if (packet.phase==3 && packet.ids.find(u.id)<0) return null;
-        if (packet.ids.find(u.id)<0) packet.ids.insertLast(u.id);
+        if (packet.ids.find(u.id)<0) {
+            if (!PacketAcceptsUnit(packet,u)) return null;
+            packet.ids.insertLast(u.id);
+        }
         return packet.gather;
     }
     IUnitTask@ MilitaryTask(CCircuitUnit@ u) {
@@ -793,13 +1205,22 @@ namespace SeaCombat {
         }
         if (u.task !is null
             && aiMilitaryMgr.IsSquadCasualtyRecoveryActive(u.task)) return u.task;
-        if (Active() && Global::RoleSettings::Sea::RR04Combat) {
+        IUnitTask@ expansionEscort=SeaExpansion::MilitaryTask(u);
+        if (expansionEscort !is null) return expansionEscort;
+        if (Active() && Global::RoleSettings::Sea::RR04Combat
+            && Global::RoleSettings::Sea::NativeSurfaceMetalWaves) {
+            IUnitTask@ wave=SeaNativeWaves::MilitaryTask(u);
+            if (wave !is null) return wave;
+        }
+        if (Active() && Global::RoleSettings::Sea::RR04Combat
+            && !Global::RoleSettings::Sea::NativeSurfaceMetalWaves) {
             IUnitTask@ packet=PacketMilitaryTask(u);
             if (packet !is null) return packet;
         }
         if (Active() && Global::RoleSettings::Sea::RR04Combat)
             return SeaRR04Combat::MakeTask(u);
-        if (Global::RoleSettings::Sea::NativeSurfaceMetalWaves) {
+        if (Global::RoleSettings::Sea::NativeSurfaceMetalWaves
+            && !Global::RoleSettings::Sea::RR04Combat) {
             IUnitTask@ wave=SeaNativeWaves::MilitaryTask(u);
             if (wave !is null) return wave;
         }
@@ -825,6 +1246,7 @@ namespace SeaCombat {
             +" def="+u.circuitDef.GetName(),1);
     }
     class PacketGroup {
+        uint escaping=0;
         IUnitTask@ task;
         array<int> ids;
         AIFloat3 centre(-1,0,-1);
@@ -834,6 +1256,14 @@ namespace SeaCombat {
         for (int i=int(packet.ids.length())-1;i>=0;--i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(packet.ids[i]);
             if (unit is null || !PacketHull(unit)) {
+                if(packet.repairingIds.find(packet.ids[i])>=0)
+                    packet.repairingIds.removeAt(uint(packet.repairingIds.find(packet.ids[i])));
+                packet.ids.removeAt(uint(i));
+                continue;
+            }
+            if (PacketRepairing(unit)) {
+                if(packet.repairingIds.find(unit.id)<0)
+                    packet.repairingIds.insertLast(unit.id);
                 packet.ids.removeAt(uint(i));
                 continue;
             }
@@ -880,13 +1310,109 @@ namespace SeaCombat {
         }
         TransferPacketUnits(packet,packet.gather);
     }
+    bool PacketNeedsGrowth(FleetPacket@ packet) {
+        if (packet is null || packet.phase!=0 || packet.lightAssault) return false;
+        return int(packet.ids.length())<PacketAdmissionTarget(packet)
+            || !PacketTierTwoReady(packet) || !PacketCapitalCoreReady(packet);
+    }
+    bool PacketAcceptsUnit(FleetPacket@ packet,CCircuitUnit@ unit) {
+        if (packet is null || unit is null || !PacketCombatReady(unit)) return false;
+        if (packet.lightAssault!=SeaFactories::LightAssaultHull(unit.circuitDef)) return false;
+        // Later Skaters/Herrings are fleet AA, not three-boat scout reinforcements.
+        // They are always admitted to the active main packet even after its
+        // numeric wave floor has been reached.
+        if (FleetT1AAUnit(unit)) return true;
+        if (int(packet.ids.length())<PacketAdmissionTarget(packet)) return true;
+        if (!PacketTierTwoReady(packet) && TierTwoFrontlineHull(unit.circuitDef)) return true;
+        if (PacketCapitalCoreReady(packet)) return false;
+        int cruisers=0,battleships=0,missiles=0;
+        for (uint i=0;i<packet.ids.length();++i) {
+            CCircuitUnit@ member=ai.GetTeamUnit(packet.ids[i]);
+            if (member is null || !PacketCombatReady(member)) continue;
+            const string name=member.circuitDef.GetName();
+            if (name=="armcrus" || name=="corcrus" || name=="leganavycruiser") ++cruisers;
+            if (name=="armbats" || name=="corbats" || name=="leganavybattleship") ++battleships;
+            if (name=="armmship" || name=="cormship" || name=="leganavymissileship") ++missiles;
+        }
+        const string incoming=unit.circuitDef.GetName();
+        if (incoming=="armcrus" || incoming=="corcrus" || incoming=="leganavycruiser")
+            return cruisers<Global::RoleSettings::Sea::T2PacketRequiredCruisers;
+        if (incoming=="armbats" || incoming=="corbats" || incoming=="leganavybattleship")
+            return battleships<Global::RoleSettings::Sea::T2PacketRequiredBattleships;
+        if (incoming=="armmship" || incoming=="cormship" || incoming=="leganavymissileship")
+            return missiles<Global::RoleSettings::Sea::T2PacketRequiredMissileShips;
+        return false;
+    }
+    bool PacketT1ScreenCoreReady(const array<int>& in ids) {
+        int frigates=0,destroyers=0,aa=0;
+        for (uint i=0;i<ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
+            if (!PacketCombatReady(unit)) continue;
+            const string name=unit.circuitDef.GetName();
+            if (name=="armpship" || name=="corpship" || name=="legnavyfrigate") ++frigates;
+            if (name=="armroy" || name=="corroy" || name=="legnavydestro") ++destroyers;
+            if (name=="armpt" || name=="corpt" || name=="legnavyaaship") ++aa;
+        }
+        if (frigates==0) return true;
+        const int requiredAA=AiMax(1,(frigates+1)/2);
+        if (aa<requiredAA) return false;
+        const int per=AiMax(1,Global::RoleSettings::Sea::RR04FrigatesPerDestroyer);
+        return frigates<per || destroyers>=frigates/per;
+    }
+    float PacketExpectedMetal(FleetPacket@ packet) {
+        float metal=0.0f;
+        if (packet is null) return metal;
+        for (uint i=0;i<packet.ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(packet.ids[i]);
+            if (PacketHull(unit)) metal+=unit.circuitDef.costM;
+        }
+        return metal;
+    }
+    bool PacketStagingExpired(FleetPacket@ packet) {
+        return packet !is null && !packet.lightAssault && packet.phase==0
+            && ai.frame-packet.started
+                >=AiMax(1,Global::RoleSettings::Sea::PacketStagingMaxSeconds)*SECOND;
+    }
+    bool PacketConnectedCore(FleetPacket@ packet,array<int>& out ids) {
+        ids.resize(0);
+        if (packet is null || packet.gather is null || packet.gather.IsDead()) return false;
+        const float gatherRadius=Global::RoleSettings::Sea::SquadGatherRadius;
+        array<CCircuitUnit@>@ units=packet.gather.GetUnits();
+        for (uint i=0;i<units.length();++i) {
+            CCircuitUnit@ unit=units[i];
+            if (!PacketCombatReady(unit)
+                || MapHelpers::SqDist(unit.GetPos(ai.frame),packet.point)
+                    >gatherRadius*gatherRadius) continue;
+            ids.insertLast(unit.id);
+        }
+        const int minimum=AiMax(5,Global::RoleSettings::Sea::SquadMinShips);
+        while (ids.length()>=uint(minimum)) {
+            array<int> none;
+            if (RallyConnectedFleet(ids,none,packet.point)) break;
+            int furthest=-1; float distance=-1.0f;
+            for (uint i=0;i<ids.length();++i) {
+                CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
+                if (unit is null) continue;
+                const float candidate=MapHelpers::SqDist(unit.GetPos(ai.frame),packet.point);
+                if (candidate>distance) { distance=candidate; furthest=int(i); }
+            }
+            if (furthest<0) return false;
+            ids.removeAt(uint(furthest));
+        }
+        if (ids.length()<uint(minimum) || !PacketT1ScreenCoreReady(ids)) return false;
+        const float expected=PacketExpectedMetal(packet);
+        const float ready=PacketFleetMetal(ids);
+        return SeaMath::FleetPacketMetalReady(
+            ready,expected,Global::RoleSettings::Sea::PacketStagingMetalShare);
+    }
     void ClaimNormalPacket(FleetPacket@ packet) {
         if (packet is null || packet.lightAssault || packet.phase!=0
-            || packet.gather is null || packet.gather.IsDead()) return;
+            || packet.gather is null || packet.gather.IsDead()
+            || !PacketNeedsGrowth(packet)) return;
         bool changed=false;
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
-            if (!PacketHull(unit) || packet.ids.find(unit.id)>=0
+            if (!PacketAcceptsUnit(packet,unit) || packet.ids.find(unit.id)>=0
                 || aiBattle.WaterBody(unit.GetPos(ai.frame),false)!=packet.body
                 || unit.task is null || unit.task is packet.gather
                 || unit.task.GetType()==int(Task::Type::PLAYER)
@@ -896,13 +1422,14 @@ namespace SeaCombat {
                 && fighter.GetFightType()==int(Task::FightType::DEFEND);
             const bool rearming=waveRearmUnits.exists(""+unit.id)
                 || harborDefenseUnits.exists(""+unit.id);
-            if (!defending && !rearming) continue;
+            if (!defending && !rearming && !FleetT1AAUnit(unit)) continue;
             packet.ids.insertLast(unit.id);
             changed=true;
         }
         if (changed) TransferPacketUnits(packet,packet.gather);
     }
     void CaptureNativeSurfacePackets() {
+        if (Global::RoleSettings::Sea::NativeSurfaceMetalWaves) return;
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
             if (!MainFleetUnit(unit) || unit is null || unit.task is null
@@ -974,15 +1501,83 @@ namespace SeaCombat {
         }
         return true;
     }
+    bool RallyConnectedFleet(const array<int>& in ids,const array<int>& in neighbours,
+        const AIFloat3 &in rally) {
+        if(rally.x<0) return false;
+        array<AIFloat3> required,anchors;
+        for(uint i=0;i<ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
+            if(!PacketCombatReady(unit)) continue;
+            required.insertLast(unit.GetPos(ai.frame));
+        }
+        for(uint i=0;i<neighbours.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(neighbours[i]);
+            if(PacketCombatReady(unit)) anchors.insertLast(unit.GetPos(ai.frame));
+        }
+        if(required.length()==0) return false;
+        const float radius=Global::RoleSettings::Sea::SquadReleaseCohesionRadius;
+        array<bool> connected(required.length(),false);
+        for(uint i=0;i<required.length();++i)
+            if(MapHelpers::SqDist(required[i],rally)<=radius*radius)
+                connected[i]=true;
+        bool seeded=false;
+        for(uint i=0;i<required.length();++i) if(connected[i]) seeded=true;
+        for(uint i=0;i<anchors.length() && !seeded;++i) {
+            if(MapHelpers::SqDist(anchors[i],rally)>radius*radius) continue;
+            for(uint j=0;j<required.length();++j)
+                if(MapHelpers::SqDist(required[j],anchors[i])<=radius*radius) {
+                    connected[j]=true; seeded=true;
+                }
+        }
+        if(!seeded) {
+            if (LOG_LEVEL>=2) {
+                float nearest=1.0e30f,furthest=0;
+                for (uint i=0;i<required.length();++i) {
+                    const float distance=sqrt(MapHelpers::SqDist(required[i],rally));
+                    nearest=AiMin(nearest,distance); furthest=AiMax(furthest,distance);
+                }
+                GenericHelpers::LogUtil("[SEA][PacketRally] no seed ships="
+                    +required.length()+" radius="+int(radius)
+                    +" nearest="+int(nearest)+" furthest="+int(furthest),2);
+            }
+            return false;
+        }
+        bool changed=true;
+        while(changed) {
+            changed=false;
+            for(uint i=0;i<required.length();++i) {
+                if(!connected[i]) continue;
+                for(uint j=0;j<required.length();++j) {
+                    if(connected[j] || MapHelpers::SqDist(
+                        required[i],required[j])>radius*radius) continue;
+                    connected[j]=true; changed=true;
+                }
+            }
+        }
+        for(uint i=0;i<connected.length();++i) if(!connected[i]) {
+            if (LOG_LEVEL>=2) {
+                int joined=0;
+                for (uint j=0;j<connected.length();++j) if (connected[j]) ++joined;
+                GenericHelpers::LogUtil("[SEA][PacketRally] split ships="
+                    +required.length()+" connected="+joined+" radius="+int(radius),2);
+            }
+            return false;
+        }
+        return true;
+    }
     void PacketGroupForTask(IUnitTask@ task,int body,PacketGroup@ group) {
         @group.task=task; group.ids.resize(0); group.centre=AIFloat3(0,0,0);
+        group.escaping=0;
         if (task is null || task.IsDead()) return;
         array<CCircuitUnit@>@ units=task.GetUnits();
         for (uint i=0;i<units.length();++i) {
             CCircuitUnit@ unit=units[i];
             if (unit is null || (!PacketHull(unit) && !LightAssaultUnit(unit.id))
-                || aiBattle.WaterBody(unit.GetPos(ai.frame),false)!=body) continue;
+                || aiBattle.WaterBody(unit.GetPos(ai.frame),false)!=body
+                || PacketRepairing(unit)) continue;
             group.ids.insertLast(unit.id);
+            if (Global::RoleSettings::Sea::SurfaceSkirmish && unit.SurfaceEscaping())
+                ++group.escaping;
             group.centre+=unit.GetPos(ai.frame);
         }
         if (group.ids.length()>0) group.centre=group.centre/float(group.ids.length());
@@ -992,7 +1587,8 @@ namespace SeaCombat {
         array<IUnitTask@> seen;
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
-            if (!PacketHull(unit) || unit.task is null || unit.task is packet.gather
+            if (!PacketHull(unit) || ScoutBoat(unit)
+                || unit.task is null || unit.task is packet.gather
                 || PacketTask(unit.task) || unit.task.GetType()==int(Task::Type::RETREAT)) continue;
             IFighterTask@ fighter=cast<IFighterTask>(unit.task);
             if (fighter is null || (fighter.GetFightType()!=int(Task::FightType::ATTACK)
@@ -1005,6 +1601,10 @@ namespace SeaCombat {
             seen.insertLast(unit.task);
             PacketGroup@ candidate=PacketGroup();
             PacketGroupForTask(unit.task,packet.body,candidate);
+            bool admitted=false;
+            for (uint member=0;member<candidate.ids.length();++member)
+                if (mainFleetUnits.exists(""+candidate.ids[member])) { admitted=true; break; }
+            if (!admitted && candidate.ids.length()<uint(PacketMinimum(packet))) continue;
             if (best is null || candidate.ids.length()>best.ids.length())
                 @best=candidate;
         }
@@ -1012,133 +1612,141 @@ namespace SeaCombat {
     }
     bool TransferPacketUnits(FleetPacket@ packet,IUnitTask@ target) {
         if (packet is null || target is null || target.IsDead()) return false;
+        return TransferPacketUnits(packet.ids,target);
+    }
+    bool TransferPacketUnits(const array<int>& in ids,IUnitTask@ target) {
+        if (target is null || target.IsDead()) return false;
         bool all=true;
-        for (uint i=0;i<packet.ids.length();++i) {
-            CCircuitUnit@ unit=ai.GetTeamUnit(packet.ids[i]);
+        for (uint i=0;i<ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
             if (unit is null || unit.task is target) continue;
             if (!aiMilitaryMgr.TransferUnit(unit,target)) all=false;
         }
         return all;
+    }
+    bool CanProbe(float own,float enemy) {
+        return own*Global::RoleSettings::Sea::SurfaceProbeRatio>=enemy;
+    }
+    float SurfaceDangerReach(const CCircuitDef@ d) {
+        if (d is null) return Global::RoleSettings::Sea::SurfaceUnknownReach;
+        return AiMax(d.GetMaxRange(1),d.GetMaxRange(2));
     }
     bool LocalBattleMetal(const PacketGroup@ group,int body,float &out own,float &out enemy,
         AIFloat3 &out centre) {
         own=0; enemy=0;
         centre=AIFloat3(-1,0,-1);
         if (group is null || group.ids.length()==0 || body<0) return false;
-        const int contacts=aiBattle.GetSeaForceCount();
+        const int contacts=SeaOperations::CaptureContacts();
+        const bool surface=Global::RoleSettings::Sea::SurfaceSkirmish;
+        array<AIFloat3> positions;
+        AIFloat3 exposed(-1,0,-1);
         int anchor=-1; float nearest=1.0e30f;
         for (int i=0;i<contacts;++i) {
-            const int flags=aiBattle.GetSeaForceFlags(i);
-            if ((flags&(1|8|128))!=0 || aiBattle.GetSeaForceBody(i)!=body) continue;
-            const int defId=aiBattle.GetSeaForceDefId(i);
+            const int flags=SeaOperations::contactSnapshot[i].flags;
+            if ((flags&(1|8|128))!=0 || SeaOperations::contactSnapshot[i].body!=body) continue;
+            const int defId=SeaOperations::contactSnapshot[i].definitionId;
             const CCircuitDef@ d=defId>=0 ? ai.GetCircuitDef(defId) : null;
             const bool armed=d !is null && d.GetBuildSpeed()<=0 && !d.IsAbleToFly()
                 && (d.HasSurfToLand() || d.HasSubToLand()
                     || d.HasSurfToWater() || d.HasSubToWater());
             if (!armed && (flags&16)==0) continue;
-            for (uint member=0;member<group.ids.length();++member) {
-                CCircuitUnit@ unit=ai.GetTeamUnit(group.ids[member]);
-                if (unit is null) continue;
+            // Snapshot once per decision, not once per enemy. A retreating
+            // hull cannot trigger another withdrawal while excluded from own metal.
+            if (positions.length()==0) {
+                for (uint member=0;member<group.ids.length();++member) {
+                    CCircuitUnit@ unit=ai.GetTeamUnit(group.ids[member]);
+                    if (unit is null || (surface && unit.SurfaceEscaping())) continue;
+                    positions.insertLast(unit.GetPos(ai.frame));
+                }
+                if (positions.length()==0) return false;
+            }
+            // Radar coverage is not firing range. Test each contact's reach
+            // before ranking so a short-range picket cannot mask artillery.
+            const float reach=surface ? SurfaceDangerReach(d) : 0;
+            for (uint member=0;member<positions.length();++member) {
                 const float distance=MapHelpers::SqDist(
-                    unit.GetPos(ai.frame),aiBattle.GetSeaForcePos(i));
-                if (distance<nearest) { nearest=distance; anchor=i; }
+                    positions[member],SeaOperations::contactSnapshot[i].position);
+                if (surface && distance>reach*reach) continue;
+                if (distance<nearest) { nearest=distance; anchor=i; exposed=positions[member]; }
             }
         }
-        const float radius=Global::RoleSettings::Sea::FleetScreenRadius;
+        const float radius=surface ? Global::RoleSettings::Sea::TaskForceRadius
+            : Global::RoleSettings::Sea::FleetScreenRadius;
         if (anchor<0 || nearest>radius*radius) return false;
-        centre=aiBattle.GetSeaForcePos(anchor);
+        centre=SeaOperations::contactSnapshot[anchor].position;
+        // Centre support on the threatened hull so its immediate screen
+        // behind it counts even at the outer edge of enemy range.
+        const float support=surface ? AiMin(radius,Global::RoleSettings::Sea::SquadGatherRadius) : radius;
+        const AIFloat3 supportPoint=surface ? exposed : centre;
         for (uint member=0;member<group.ids.length();++member) {
             CCircuitUnit@ unit=ai.GetTeamUnit(group.ids[member]);
-            if (unit !is null && MapHelpers::SqDist(unit.GetPos(ai.frame),centre)<=radius*radius)
-                own+=unit.circuitDef.costM*unit.GetHealthPercent();
+            if (PacketCombatReady(unit)
+                && MapHelpers::SqDist(unit.GetPos(ai.frame),supportPoint)<=support*support)
+                own+=unit.circuitDef.costM*(surface ? 1.0f : unit.GetHealthPercent());
         }
+        Strike@ strike=surface ? Partner(body) : null;
         for (int i=0;i<contacts;++i) {
-            const int flags=aiBattle.GetSeaForceFlags(i);
-            if ((flags&(1|8|128))!=0 || aiBattle.GetSeaForceBody(i)!=body
-                || MapHelpers::SqDist(centre,aiBattle.GetSeaForcePos(i))>radius*radius) continue;
-            const int defId=aiBattle.GetSeaForceDefId(i);
+            const int flags=SeaOperations::contactSnapshot[i].flags;
+            if(surface && (flags&1)!=0 && (flags&(2|8))==0
+                && SeaOperations::contactSnapshot[i].body==body
+                && MapHelpers::SqDist(supportPoint,SeaOperations::contactSnapshot[i].position)<=support*support) {
+                const int id=SeaOperations::contactSnapshot[i].id;
+                CCircuitUnit@ hull=ai.GetTeamUnit(id);
+                if(hull !is null) {
+                    if(group.ids.find(id)<0 && PacketCombatReady(hull))
+                        own+=hull.circuitDef.costM;
+                } else if(strike !is null) {
+                    Crew@ crew;
+                    if(strike.crews.get(""+ai.GetFriendlyUnitTeam(id),@crew) && crew.complete
+                        && ai.frame-crew.stamp<=4*SECOND && crew.ids.exists(""+id))
+                        own+=SeaOperations::contactSnapshot[i].cost;
+                }
+                continue;
+            }
+            if ((flags&(1|8|128))!=0 || SeaOperations::contactSnapshot[i].body!=body
+                || MapHelpers::SqDist(centre,SeaOperations::contactSnapshot[i].position)>radius*radius) continue;
+            const int defId=SeaOperations::contactSnapshot[i].definitionId;
             const CCircuitDef@ d=defId>=0 ? ai.GetCircuitDef(defId) : null;
             const bool armed=d !is null && d.GetBuildSpeed()<=0 && !d.IsAbleToFly()
                 && (d.HasSurfToLand() || d.HasSubToLand()
                     || d.HasSurfToWater() || d.HasSubToWater());
-            if (armed) enemy+=aiBattle.GetSeaForceCost(i);
+            if (surface) {
+                const float reach=SurfaceDangerReach(d)+Global::RoleSettings::Sea::SquadReleaseCohesionRadius;
+                if (MapHelpers::SqDist(exposed,SeaOperations::contactSnapshot[i].position)>reach*reach) continue;
+            }
+            if (armed) enemy+=SeaOperations::contactSnapshot[i].cost;
             else if ((flags&16)!=0) enemy+=Global::RoleSettings::Sea::UnknownSubContactMetal;
         }
-        if (enemy>0) RecordEnemyFleet(body,enemy);
         return true;
     }
-    void RecordEnemyFleet(int body,float metal) {
-        if (body<0 || metal<=0) return;
-        const string key=""+body;
-        // dictionary::get on a missing key writes garbage into the out-arg in BARb scripts:
-        // always check exists() first (headless 12-14: enemyFleet read as NaN, every wave held).
-        double previous=0; if (lastEnemyFleetMetal.exists(key)) lastEnemyFleetMetal.get(key,previous);
-        int64 seen=-100000; if (lastEnemyFleetFrame.exists(key)) lastEnemyFleetFrame.get(key,seen);
-        // One engagement is sampled by several groups on the same frame: keep the largest.
-        if (int(seen)==ai.frame && previous>=double(metal)) return;
-        lastEnemyFleetMetal.set(key,double(metal));
-        lastEnemyFleetFrame.set(key,int64(ai.frame));
-    }
-    float LastEnemyFleet(int body) {
-        const string key=""+body;
-        double metal=0;
-        if (lastEnemyFleetMetal.exists(key)) lastEnemyFleetMetal.get(key,metal);
-        return metal>0 && metal<1.0e9 ? float(metal) : 0.0f;
-    }
-    // Every living ship and submarine of ours (combat hulls, not construction ships) on the body.
-    float OwnFleetMetal(int body) {
+    float PacketFleetMetal(const array<int> &in ids) {
         float metal=0;
-        for (uint i=0;i<owned.length();++i) {
-            CCircuitUnit@ u=ai.GetTeamUnit(owned[i]);
-            if (u is null || u.GetBuildProgress()<1) continue;
-            const CCircuitDef@ d=u.circuitDef;
-            if (!d.IsMobile() || d.IsAbleToFly() || d.GetBuildSpeed()>0) continue;
-            if (!(d.HasSurfToWater() || d.HasSubToWater() || d.HasSurfToLand() || d.HasSubToLand()))
-                continue;
-            const AIFloat3 p=u.GetPos(ai.frame);
-            if (aiBattle.WaterBody(p,false)!=body) continue;
-            metal+=d.costM;
+        for (uint i=0;i<ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
+            if (PacketCombatReady(unit))
+                metal+=unit.circuitDef.costM*unit.GetHealthPercent();
         }
         return metal;
     }
-    bool FleetStrengthReady(FleetPacket@ packet) {
-        if (packet is null || packet.lightAssault || packet.phase==3) return true;
-        const float share=Global::RoleSettings::Sea::FleetStrengthAttackShare;
-        const float enemy=LastEnemyFleet(packet.body);
-        const bool joint=JointSeaActive();
-        const float own=joint ? AllianceFleetMetal(packet.body) : OwnFleetMetal(packet.body);
-        const bool ready=SeaMath::FleetStrengthAllowsAttack(enemy,own,share);
-        const string key=""+packet.body;
-        int64 logged64=-100000; if (strengthHoldLog.exists(key)) strengthHoldLog.get(key,logged64);
-        const int logged=int(logged64);
-        if (!ready && ai.frame-logged>=10*SECOND) {
-            strengthHoldLog.set(key,int64(ai.frame));
-            int64 seen64=-100000; if (lastEnemyFleetFrame.exists(key)) lastEnemyFleetFrame.get(key,seen64);
-            const int seen=int(seen64);
-            GenericHelpers::LogUtil("[SEA][Strength] holding body="+packet.body
-                +" ships="+packet.ids.length()+" enemyFleet="+int(enemy)
-                +" seenAgo="+((ai.frame-seen)/SECOND)+"s ownFleet="+int(own)
-                +" share="+share+" joint="+(joint ? 1 : 0),1);
-        } else if (ready && logged>=0 && enemy>0) {
-            strengthHoldLog.set(key,int64(-100000));
-            GenericHelpers::LogUtil("[SEA][Strength] attack body="+packet.body
-                +" ships="+packet.ids.length()+" enemyFleet="+int(enemy)
-                +" ownFleet="+int(own),1);
-        }
-        return ready;
+    bool NativeJointEligible(bool lightAssault,const AIFloat3 &in centre,
+        const AIFloat3 &in ownGoal) {
+        if (!lightAssault) return true;
+        const float commitRadius=Global::RoleSettings::Sea::TaskForceRadius;
+        return ownGoal.x>=0 && MapHelpers::SqDist(centre,ownGoal)
+            <=commitRadius*commitRadius;
     }
     bool LocalEnemyInRange(int body,const PacketGroup@ group) {
         if (group is null || group.ids.length()==0 || body<0) return false;
-        const int contacts=aiBattle.GetSeaForceCount();
+        const int contacts=SeaOperations::CaptureContacts();
         for (int i=0;i<contacts;++i) {
-            const int flags=aiBattle.GetSeaForceFlags(i);
-            if ((flags&(1|8|128))!=0 || aiBattle.GetSeaForceBody(i)!=body) continue;
-            const int targetDefId=aiBattle.GetSeaForceDefId(i);
+            const int flags=SeaOperations::contactSnapshot[i].flags;
+            if ((flags&(1|8|128))!=0 || SeaOperations::contactSnapshot[i].body!=body) continue;
+            const int targetDefId=SeaOperations::contactSnapshot[i].definitionId;
             const CCircuitDef@ targetDef=targetDefId>=0 ? ai.GetCircuitDef(targetDefId) : null;
             if (targetDef is null || targetDef.GetBuildSpeed()>0 || targetDef.IsAbleToFly())
                 continue;
             const bool submerged=(flags&2)!=0;
-            const AIFloat3 target=aiBattle.GetSeaForcePos(i);
+            const AIFloat3 target=SeaOperations::contactSnapshot[i].position;
             for (uint member=0;member<group.ids.length();++member) {
                 CCircuitUnit@ own=ai.GetTeamUnit(group.ids[member]);
                 if (own is null) continue;
@@ -1173,15 +1781,15 @@ namespace SeaCombat {
         }
         for (uint i=0;i<group.ids.length() && !defenseAssigned;++i)
             defenseAssigned=harborDefenseUnits.exists(""+group.ids[i]);
-        const int contacts=aiBattle.GetSeaForceCount();
+        const int contacts=SeaOperations::CaptureContacts();
         for (int i=0;i<contacts;++i) {
-            const int flags=aiBattle.GetSeaForceFlags(i);
-            if ((flags&(1|8|128))!=0 || aiBattle.GetSeaForceBody(i)!=body) continue;
-            const int targetDefId=aiBattle.GetSeaForceDefId(i);
+            const int flags=SeaOperations::contactSnapshot[i].flags;
+            if ((flags&(1|8|128))!=0 || SeaOperations::contactSnapshot[i].body!=body) continue;
+            const int targetDefId=SeaOperations::contactSnapshot[i].definitionId;
             const CCircuitDef@ targetDef=targetDefId>=0 ? ai.GetCircuitDef(targetDefId) : null;
             if (targetDef is null || targetDef.GetBuildSpeed()>0 || targetDef.IsAbleToFly())
                 continue;
-            const AIFloat3 target=aiBattle.GetSeaForcePos(i);
+            const AIFloat3 target=SeaOperations::contactSnapshot[i].position;
             if (SeaMath::HarborDefenseThreat(
                     nearHome,defenseAssigned,MapHelpers::SqDist(target,home),homeRadius)) {
                 homeThreat=true;
@@ -1272,7 +1880,7 @@ namespace SeaCombat {
         }
         array<AIFloat3>@ route=aiBattle.GetTerrainRoute(home,packet.focus,5,10,1,3,1000000);
         if (route is null || route.length()<2 || !packet.focusValid) return point;
-        CoverageLanes::NavalOffshoreRoute(route,body);
+        CoverageLanes::NavalOffshoreRoute(route,body,true);
         AIFloat3 checkpointPoint=point;
         SeaSquads::RallyForBody(body,route,fleetPoint,point,checkpointPoint);
         return checkpointPoint;
@@ -1289,17 +1897,17 @@ namespace SeaCombat {
         }
         if (frigates==0) return false;
         bool hover=false;
-        const int contacts=aiBattle.GetSeaForceCount();
+        const int contacts=SeaOperations::CaptureContacts();
         for (int contact=0;contact<contacts && !hover;++contact) {
-            const int flags=aiBattle.GetSeaForceFlags(contact);
-            if ((flags&(1|8|512))!=512 || aiBattle.GetSeaForceBody(contact)!=body) continue;
-            const int definitionId=aiBattle.GetSeaForceDefId(contact);
+            const int flags=SeaOperations::contactSnapshot[contact].flags;
+            if ((flags&(1|8|512))!=512 || SeaOperations::contactSnapshot[contact].body!=body) continue;
+            const int definitionId=SeaOperations::contactSnapshot[contact].definitionId;
             const CCircuitDef@ definition=definitionId>=0
                 ? ai.GetCircuitDef(definitionId) : null;
             if (definition is null || !definition.HasSurfToLand()) continue;
             const float reach=definition.GetMaxRange(1)
                 +Global::RoleSettings::Sea::HoverEvadeMargin;
-            const AIFloat3 enemy=aiBattle.GetSeaForcePos(contact);
+            const AIFloat3 enemy=SeaOperations::contactSnapshot[contact].position;
             for (uint f=0;f<frigateIds.length();++f) {
                 CCircuitUnit@ frigate=ai.GetTeamUnit(frigateIds[f]);
                 if (frigate !is null
@@ -1366,10 +1974,49 @@ namespace SeaCombat {
             const int body=aiBattle.WaterBody(unit.GetPos(ai.frame),false);
             PacketGroup@ group=PacketGroup();
             PacketGroupForTask(unit.task,body,group);
+            if(mainAttack && Global::RoleSettings::Sea::SurfaceSkirmish) ReportStrike(body);
             float own=0,enemy=0; AIFloat3 combatCentre(-1,0,-1);
-            const bool contact=LocalBattleMetal(group,body,own,enemy,combatCentre);
-            if (body<0 || group.ids.length()==0) continue;
+            bool contact=LocalBattleMetal(group,body,own,enemy,combatCentre);
+            if(Global::RoleSettings::Sea::SurfaceSkirmish && !LightAssaultUnit(unit.id)
+                && contact && !CanProbe(own,enemy)) {
+                if (!mainAttack) aiMilitaryMgr.SetSquadAttackPermission(unit.task,false);
+                const bool escaping=unit.SurfaceEscaping();
+                if(aiMilitaryMgr.WithdrawSurface(unit.task,combatCentre) && !escaping)
+                    GenericHelpers::LogUtil("[SEA][Surface] withdraw active own="+int(own)+" enemy="+int(enemy),1);
+                // Native withdrawal is radius-limited. Keep the rear on the
+                // original lane when only the leading edge made contact.
+                const float radius=Global::RoleSettings::Sea::TaskForceRadius;
+                if (!mainAttack || MapHelpers::SqDist(group.centre,combatCentre)<=radius*radius) continue;
+                contact=false;
+            }
+            // Losing sight of the attacker must not relaunch a withdrawing task.
+            // Use live hull locks, not a second timer or the representative's state.
+            if (group.escaping>0 && group.escaping==group.ids.length() && !LightAssaultUnit(unit.id)) {
+                aiMilitaryMgr.SetSquadAttackPermission(unit.task,false);
+                continue;
+            }
+            const float fleetMetal=PacketFleetMetal(group.ids);
             AIFloat3 goal(-1,0,-1);
+            const bool assigned=SeaSquads::AssignedGoalForBody(body,goal);
+            if (!assigned) goal=group.centre;
+            const bool coordinated=SeaSquads::ObserveNativeFleet(
+                body,group.centre,goal,
+                fleetMetal,fleetMetal,group.ids.length(),true,
+                NativeJointEligible(LightAssaultUnit(unit.id),group.centre,goal),group.ids);
+            if (body<0 || group.ids.length()==0) continue;
+            AIFloat3 jointGoal(-1,0,-1); int jointTeam=-1;
+            const bool joint=coordinated
+                && SeaSquads::NativeJointGoal(body,jointGoal,jointTeam);
+            const bool jointFocus=joint && !mainAttack;
+            if ((jointFocus || assigned) && !(Global::RoleSettings::Sea::SurfaceSkirmish && contact)) {
+                const AIFloat3 laneFocus=jointFocus ? jointGoal
+                    : Global::RoleSettings::Sea::SurfaceSkirmish && mainAttack
+                        && SeaSquads::ValidEndpoint(body,goal) ? goal
+                    : SeaSquads::LaneAdvanceFocus(body,group.centre,goal);
+                aiMilitaryMgr.SetGatherFocus(unit.task,laneFocus,
+                    jointFocus ? Global::RoleSettings::Sea::TaskForceRadius
+                        : Global::RoleSettings::Sea::FleetLaneCorridor);
+            }
             bool homeThreat=false;
             const bool harborThreat=HarborThreat(group,body,homeThreat);
             const bool emergencyRally=LightAssaultUnit(unit.id)
@@ -1408,17 +2055,25 @@ namespace SeaCombat {
             const bool unsupportedHover=mainAttack
                 && LegionFrigateHoverUnsafe(group,body,frigates,scouts,destroyers);
             LegionHoverState(body,unsupportedHover,frigates,scouts,destroyers);
+            if (emergencyAttack && !homeThreat && Global::RoleSettings::Sea::SurfaceSkirmish) {
+                for (uint member=0;member<group.ids.length();++member) {
+                    harborDefenseUnits.delete(""+group.ids[member]);
+                    harborDefenseActive.delete(""+group.ids[member]);
+                }
+            }
             const bool mainRearm=mainAttack
                 && (healthFallback || waveRearmUnits.exists(""+unit.id)
-                    || (emergencyAttack && !homeThreat));
-            const bool attack=!mainRearm && !unsupportedHover && (harborThreat || (!emergencyRally && (contact ? SeaMath::DefendAttackReady(
+                    || (!Global::RoleSettings::Sea::SurfaceSkirmish && emergencyAttack && !homeThreat));
+            const bool attack=Global::RoleSettings::Sea::SurfaceSkirmish && contact && !emergencyRally
+                ? !mainRearm && !unsupportedHover && CanProbe(own,enemy) : !mainRearm && !unsupportedHover && (jointFocus || harborThreat || (!emergencyRally && (contact ? SeaMath::DefendAttackReady(
                 own,enemy,Global::RoleSettings::Sea::DefendAttackRatio)
                 : SeaSquads::AssignedGoalForBody(body,goal))));
             AIFloat3 combatHome=SeaRR04Combat::RecoveryHome(unit);
             if ((mainRearm || unsupportedHover) && !homeThreat)
                 combatHome=FleetLaneRally(body,combatCentre,combatHome);
             aiMilitaryMgr.SetNavalCombat(unit.task,combatHome,
-                Global::RoleSettings::Sea::TaskForceRadius,
+                jointFocus ? Global::RoleSettings::Sea::TaskForceRadius
+                    : Global::RoleSettings::Sea::FleetLaneCorridor,
                 Global::RoleSettings::Sea::AlliedHarborDefenseRadius,
                 homeThreat || emergencyRally || mainRearm || unsupportedHover);
             aiMilitaryMgr.SetSquadAttackPermission(unit.task,attack);
@@ -1426,27 +2081,91 @@ namespace SeaCombat {
                 "[SEA][FleetHealth] attack resume body="+body+" ships="+group.ids.length(),1);
         }
     }
+    void ObserveActiveNativeFleets() {
+        if (!Global::RoleSettings::Sea::NativeSurfaceCombat
+            || !Global::RoleSettings::Sea::RR04Combat) return;
+        array<IUnitTask@> checked;
+        for (uint i=0;i<owned.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
+            if (!MainFleetUnit(unit) || unit.task is null
+                || PacketTask(unit.task)) continue;
+            IFighterTask@ fighter=cast<IFighterTask>(unit.task);
+            if (fighter is null || fighter.GetFightType()!=int(Task::FightType::ATTACK))
+                continue;
+            bool duplicate=false;
+            for (uint j=0;j<checked.length();++j)
+                if (checked[j] is unit.task) { duplicate=true; break; }
+            if (duplicate) continue;
+            checked.insertLast(unit.task);
+            const int body=aiBattle.WaterBody(unit.GetPos(ai.frame),false);
+            PacketGroup@ group=PacketGroup();
+            PacketGroupForTask(unit.task,body,group);
+            if (group.ids.length()==0) continue;
+            AIFloat3 goal(-1,0,-1);
+            if (!SeaSquads::AssignedGoalForBody(body,goal)) continue;
+            const float metal=PacketFleetMetal(group.ids);
+            SeaSquads::ObserveNativeFleet(
+                body,group.centre,goal,metal,metal,group.ids.length(),true,
+                NativeJointEligible(LightAssaultUnit(unit.id),group.centre,goal),group.ids);
+        }
+    }
     bool ReleasePacket(FleetPacket@ packet,IUnitTask@ gather,bool homeDefense=false) {
         if (packet is null || gather is null || gather.IsDead()) return false;
         array<int> ids;
-        if (packet.lightAssault) {
+        const bool stagedCore=!homeDefense && PacketStagingExpired(packet);
+        if (stagedCore) {
+            if (!PacketConnectedCore(packet,ids)) return false;
+        } else if (packet.lightAssault) {
             for (uint i=0;i<packet.ids.length();++i) {
                 CCircuitUnit@ unit=ai.GetTeamUnit(packet.ids[i]);
-                if (unit !is null && PacketHull(unit)) ids.insertLast(unit.id);
+                if (PacketCombatReady(unit)) ids.insertLast(unit.id);
             }
         } else {
             array<CCircuitUnit@>@ units=gather.GetUnits();
             for (uint i=0;i<units.length();++i)
-                if (units[i] !is null && PacketHull(units[i])) ids.insertLast(units[i].id);
+                if (PacketCombatReady(units[i])) ids.insertLast(units[i].id);
         }
-        if (!homeDefense && int(ids.length())+AlliedHullsAtRally(packet)<PacketMinimum(packet)) return false;
+        const int minimum=stagedCore
+            ? AiMax(5,Global::RoleSettings::Sea::SquadMinShips) : PacketMinimum(packet);
+        const int allied=stagedCore ? 0 : AlliedHullsAtRally(packet);
+        if (!homeDefense && int(ids.length())+allied<minimum) return false;
         if (homeDefense && ids.length()==0) return false;
-        if (!homeDefense && !PacketTierTwoReady(packet)) {
+        if (stagedCore && ids.length()<packet.ids.length()) {
+            CCircuitUnit@ anchor=ai.GetTeamUnit(ids[0]);
+            IUnitTask@ core=PacketGather(packet,anchor,packet.point);
+            if (core is null || !TransferPacketUnits(ids,core)) {
+                if (core !is null) core.Abort();
+                return false;
+            }
+            @gather=core;
+            @packet.gather=core;
+            packet.ids.resize(0);
+            for (uint i=0;i<ids.length();++i) packet.ids.insertLast(ids[i]);
+        }
+        if (!homeDefense) {
+            int arrived=0;
+            const float radius=Global::RoleSettings::Sea::SquadGatherRadius;
+            for (uint i=0;i<ids.length();++i) {
+                CCircuitUnit@ unit=ai.GetTeamUnit(ids[i]);
+                if (unit !is null && MapHelpers::SqDist(
+                    unit.GetPos(ai.frame),packet.point)<=radius*radius) ++arrived;
+            }
+            if (!SeaMath::FleetPacketGatherReady(
+                arrived,int(ids.length()),
+                Global::RoleSettings::Sea::PacketGatherReadyShare)) {
+                GenericHelpers::LogUtil("[SEA][Packet] gathering body="+packet.body
+                    +" arrived="+arrived+"/"+int(ids.length())
+                    +" required="+SeaMath::FleetPacketGatherRequired(
+                        int(ids.length()),Global::RoleSettings::Sea::PacketGatherReadyShare)
+                    +" radius="+int(radius),2);
+                return false;
+            }
+        }
+        if (!homeDefense && !PacketTierTwoReady(packet,ids)) {
             LogPacketTierTwoHold(packet);
             return false;
         }
-        if (!homeDefense && !FleetStrengthReady(packet)) return false;
-        if (!homeDefense && !PacketCapitalCoreReady(packet)) {
+        if (!homeDefense && !PacketCapitalCoreReady(packet,ids)) {
             GenericHelpers::LogUtil("[SEA][Packet] holding T2 hulls for "
                 +int(Global::RoleSettings::Sea::T2PacketRequiredCruisers)+" cruisers and "
                 +int(Global::RoleSettings::Sea::T2PacketRequiredBattleships)+" battleship or "
@@ -1458,16 +2177,44 @@ namespace SeaCombat {
         PacketGroupForTask(gather,packet.body,group);
         float own=0,enemy=0; AIFloat3 combatCentre(-1,0,-1);
         const bool contact=LocalBattleMetal(group,packet.body,own,enemy,combatCentre);
+        const float fleetMetal=PacketFleetMetal(ids);
+        const bool coordinated=!packet.lightAssault && SeaSquads::ObserveNativeFleet(
+            packet.body,group.centre,packet.focusValid ? packet.focus : packet.point,
+            fleetMetal,fleetMetal,ids.length(),false,
+            true,ids);
+        AIFloat3 jointGoal(-1,0,-1); int jointTeam=-1;
+        const bool joint=coordinated
+            && SeaSquads::NativeJointGoal(packet.body,jointGoal,jointTeam);
+        if (joint) {
+            packet.focus=jointGoal; packet.focusValid=true;
+            aiMilitaryMgr.SetGatherFocus(
+                gather,jointGoal,Global::RoleSettings::Sea::TaskForceRadius);
+        }
         if (contact) {
             packet.defendContact=true;
             packet.defendContactFrame=ai.frame;
         }
-        const bool winning=SeaMath::DefendAttackReady(
-            own,enemy,Global::RoleSettings::Sea::DefendAttackRatio)
+        const float incoming=Global::RoleSettings::Sea::SurfaceSkirmish ? 0.f : SeaSquads::IncomingJointMetal(packet.body,
+            packet.focusValid ? packet.focus : packet.point);
+        const bool incomingPending=SeaSquads::IncomingJointPending(packet.body,
+            packet.focusValid ? packet.focus : packet.point);
+        if (!incomingPending) packet.jointWaitFrame=-1;
+        else if (packet.jointWaitFrame<0) packet.jointWaitFrame=ai.frame;
+        const bool jointWaitExpired=packet.jointWaitFrame>=0
+            && ai.frame-packet.jointWaitFrame
+                >=AiMax(1,Global::RoleSettings::Sea::JointMetalWaitSeconds)*SECOND;
+        const float laneEnemy=SeaSquads::LaneEnemyAt(packet.body,
+            packet.focusValid ? packet.focus : packet.point);
+        const float releaseOwn=own+incoming;
+        const float rememberedEnemy=laneEnemy>=0
+            ? laneEnemy : SeaNativeWaves::Enemy(packet.body);
+        const float releaseEnemy=SeaMath::RememberedEnemyMetal(enemy,rememberedEnemy);
+        const bool winning=Global::RoleSettings::Sea::SurfaceSkirmish ? CanProbe(own,enemy) : joint || stagedCore || SeaMath::DefendAttackReady(
+            releaseOwn,releaseEnemy,Global::RoleSettings::Sea::DefendAttackRatio)
             || packet.defendContact && enemy<=0
                 && ai.frame-packet.defendContactFrame
                     >=Global::RoleSettings::Sea::DefendVictorySeconds*SECOND;
-        const bool laneAdvance=!packet.lightAssault && enemy<=0 && packet.focusValid;
+        const bool laneAdvance=!packet.lightAssault && releaseEnemy<=0 && packet.focusValid;
         const int defendState=winning ? 1 : 0;
         if (!packet.lightAssault && packet.defendState!=defendState) {
             packet.defendState=defendState;
@@ -1476,16 +2223,22 @@ namespace SeaCombat {
                 +" ships="+ids.length(),1);
         }
         GenericHelpers::LogUtil("[SEA][Packet] launch power body="+packet.body
-            +" own="+int(own)+" enemy="+int(enemy)+" ships="+ids.length(),2);
-        if (!packet.lightAssault && !winning && !laneAdvance) {
+            +" own="+int(own)+" incoming="+int(incoming)+" enemy="+int(enemy)
+            +" lane_enemy="+int(laneEnemy)+" remembered="+int(rememberedEnemy)
+            +" ships="+ids.length(),2);
+        if (!packet.lightAssault && (Global::RoleSettings::Sea::SurfaceSkirmish
+            ? contact && !winning : (!winning && !laneAdvance
+            || incomingPending && incoming<=0 && !jointWaitExpired))) {
             GenericHelpers::LogUtil("[SEA][Packet] launch held body="+packet.body
-                +" ships="+ids.length()+" own="+int(own)+" enemy="+int(enemy),2);
+                +" ships="+ids.length()+" own="+int(releaseOwn)+" enemy="+int(releaseEnemy)
+                +" pending_joint="+(incomingPending ? "1" : "0"),2);
             return false;
         }
         CCircuitUnit@ anchor=packet.ids.length()>0 ? ai.GetTeamUnit(packet.ids[0]) : null;
         if (!aiMilitaryMgr.SetNavalCombat(gather,
             anchor is null ? packet.point : SeaRR04Combat::RecoveryHome(anchor),
-            Global::RoleSettings::Sea::TaskForceRadius,
+            joint ? Global::RoleSettings::Sea::TaskForceRadius
+                : Global::RoleSettings::Sea::FleetLaneCorridor,
             Global::RoleSettings::Sea::AlliedHarborDefenseRadius,homeDefense)) return false;
         if (homeDefense) {
             for (uint i=0;i<ids.length();++i) {
@@ -1503,8 +2256,21 @@ namespace SeaCombat {
                 +ids.length(),1);
         }
         if (!aiMilitaryMgr.ReleaseGather(gather,ids)) return false;
+        if(packet.partner>=0 && !homeDefense) {
+            const string key=""+packet.body;
+            Strike strike;
+            strike.teams=packet.partners;
+            strike.leader=AiMin(ai.teamId,packet.partner);
+            strike.until=ai.frame+Global::RoleSettings::Sea::FleetJointLeaseSeconds*SECOND;
+            jointPartners.set(key,@strike);
+            GenericHelpers::LogUtil("[SEA][Surface] strike team="+ai.teamId+" peer="+packet.partner
+                +" frame="+ai.frame+" at="+int(packet.point.x)+","+int(packet.point.z)
+                +" leader="+strike.leader+" partners="+strike.teams.length(),1);
+        }
+        if (!packet.lightAssault)
+            for (uint i=0;i<ids.length();++i) mainFleetUnits.set(""+ids[i],true);
         RememberPacket(packet,ids);
-        if (packet.focusValid && !homeDefense) {
+        if (!packet.lightAssault && packet.focusValid && !homeDefense) {
             const string goalKey="sea.packet.goal."+packet.body;
             aiTerrainMgr.SetLayoutInt(goalKey+".x",int(packet.focus.x));
             aiTerrainMgr.SetLayoutInt(goalKey+".z",int(packet.focus.z));
@@ -1523,6 +2289,9 @@ namespace SeaCombat {
         return true;
     }
     void CaptureEndpointChanges() {
+        int changedBody=-1, oldGoalX=-1, oldGoalZ=-1, changedTasks=0;
+        AIFloat3 newGoal(-1,0,-1);
+        array<IUnitTask@> retargeted;
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
             if (!MainFleetUnit(unit) || unit is null || unit.task is null
@@ -1546,19 +2315,36 @@ namespace SeaCombat {
             }
             if (MapHelpers::SqDist(AIFloat3(float(oldX),0,float(oldZ)),goal)
                 <=256.0f*256.0f) continue;
+            if (changedBody>=0 && body!=changedBody) continue;
+            bool duplicate=false;
+            for (uint r=0;r<retargeted.length();++r)
+                if (retargeted[r] is unit.task) { duplicate=true; break; }
+            if (duplicate) continue;
+            const AIFloat3 laneFocus=SeaSquads::LaneAdvanceFocus(body,unit.GetPos(ai.frame),goal);
+            if (aiMilitaryMgr.SetGatherFocus(
+                    unit.task,laneFocus,Global::RoleSettings::Sea::FleetLaneCorridor)) {
+                changedBody=body; oldGoalX=oldX; oldGoalZ=oldZ; newGoal=goal;
+                retargeted.insertLast(unit.task); ++changedTasks;
+                continue;
+            }
             IUnitTask@ gather=PacketMilitaryTask(unit);
             if (gather is null || gather is unit.task
                 || !aiMilitaryMgr.TransferUnit(unit,gather)) continue;
-            aiTerrainMgr.SetLayoutInt(key+".x",int(goal.x));
-            aiTerrainMgr.SetLayoutInt(key+".z",int(goal.z));
-            GenericHelpers::LogUtil("[SEA][Endpoint] retarget body="+body
-                +" from="+oldX+","+oldZ+" to="+int(goal.x)+","+int(goal.z)
-                +" via rally",1);
-            return;
+            changedBody=body; oldGoalX=oldX; oldGoalZ=oldZ; newGoal=goal;
+            retargeted.insertLast(gather); ++changedTasks;
+        }
+        if (changedBody>=0 && changedTasks>0) {
+            const string key="sea.packet.goal."+changedBody;
+            aiTerrainMgr.SetLayoutInt(key+".x",int(newGoal.x));
+            aiTerrainMgr.SetLayoutInt(key+".z",int(newGoal.z));
+            GenericHelpers::LogUtil("[SEA][Endpoint] retarget body="+changedBody
+                +" from="+oldGoalX+","+oldGoalZ+" to="+int(newGoal.x)+","+int(newGoal.z)
+                +" tasks="+changedTasks+" on active attack",1);
         }
     }
     void AdvanceNativeSurfacePackets() {
-        if (ai.frame-packetTick<SECOND || !Global::RoleSettings::Sea::RR04Combat) return;
+        if (ai.frame-packetTick<SECOND || !Global::RoleSettings::Sea::RR04Combat
+            || Global::RoleSettings::Sea::NativeSurfaceMetalWaves) return;
         packetTick=ai.frame;
         CaptureEndpointChanges();
         CaptureNativeSurfacePackets();
@@ -1573,33 +2359,63 @@ namespace SeaCombat {
                 && !RestoreLightAssaultGather(packet)) continue;
             if (packet.phase==0) ClaimLightAssaultPacket(packet);
             if (packet.phase==0) ClaimNormalPacket(packet);
+            if (packet.gather !is null && !packet.gather.IsDead())
+                TransferPacketUnits(packet,packet.gather);
             if (!packet.lightAssault
-                && (packet.gather is null || packet.gather.IsDead() || packet.ids.length()==0)) {
+                && (packet.gather is null || packet.gather.IsDead()
+                    || packet.ids.length()==0 && packet.repairingIds.length()==0)) {
                 fleetPackets.delete(keys[p]); continue;
             }
-            if (packet.gather is null || packet.gather.IsDead() || packet.ids.length()==0) continue;
-            const int minimum=PacketMinimum(packet);
+            if (packet.gather is null || packet.gather.IsDead()
+                || packet.ids.length()==0) continue;
+            const int minimum=PacketStagingExpired(packet)
+                ? AiMax(5,Global::RoleSettings::Sea::SquadMinShips) : PacketMinimum(packet);
             PacketGroup@ current=PacketGroup();
             PacketGroupForTask(packet.gather,packet.body,current);
             bool homeThreat=false;
             HarborThreat(current,packet.body,homeThreat);
-            const bool harborDefense=homeThreat;
+            // A partial harbor release consumes the one-shot opener and recalls
+            // its survivors. Keep committed boats mustering under local fire.
+            const bool harborDefense=homeThreat
+                && !(packet.lightAssault && Global::RoleSettings::Sea::LightAssaultNoRetreat);
             const bool harborReleaseReady=harborDefense
                 && ai.frame-packet.started
                     >=AiMax(0,Global::RoleSettings::Sea::FleetHarborReleaseSeconds)*SECOND;
-            const int allied=AlliedHullsAtRally(packet);
-            if (!harborDefense && int(packet.ids.length())+allied<minimum) {
+            PacketGroup@ main=packet.phase==0 && !packet.lightAssault
+                ? LargestNativeGroup(packet) : null;
+            const bool joinsMain=main !is null && main.ids.length()>0;
+            if(Global::RoleSettings::Sea::SurfaceSkirmish && !packet.lightAssault) {
+                float own=0, enemy=0;
+                AIFloat3 centre;
+                const bool contact=LocalBattleMetal(current,packet.body,own,enemy,centre);
+                if(contact && !CanProbe(own,enemy)) {
+                    if(!packet.solo) CancelStage(packet);
+                    const bool escaped=aiMilitaryMgr.WithdrawSurface(packet.gather,centre);
+                    if(packet.defendState!=0) {
+                        packet.defendState=0;
+                        GenericHelpers::LogUtil("[SEA][Surface] "+(escaped ? "withdraw" : "blocked")
+                            +" gather own="+int(own)+" enemy="+int(enemy),1);
+                    }
+                    continue;
+                }
+                if(current.escaping>0 && current.escaping==current.ids.length()) {
+                    CancelStage(packet);
+                    continue;
+                }
+                if(joinsMain && packet.partner>=0) CancelStage(packet);
+                if(!joinsMain && StageWait(packet,current,minimum,contact || harborDefense)) continue;
+            }
+            // Partial transfers can leave a single reinforcement pursuing the fleet.
+            // Only a new launch needs a full wave.
+            if (packet.phase==0 && !harborDefense && !joinsMain && packet.ids.length()<uint(minimum)) {
                 LogPacketWaveHold(packet);
                 continue;
             }
-            if (!harborDefense && allied>0 && int(packet.ids.length())<minimum)
-                GenericHelpers::LogUtil("[SEA][Joint] packet body="+packet.body+" ships="+packet.ids.length()
-                    +" alliedAtRally="+allied+" required="+minimum,1);
-            if (!harborDefense && packet.phase==0 && !PacketTierTwoReady(packet)) {
+            if (!harborDefense && !joinsMain && packet.phase==0
+                && !PacketTierTwoReady(packet)) {
                 LogPacketTierTwoHold(packet);
                 continue;
             }
-            if (!harborDefense && packet.phase==0 && !FleetStrengthReady(packet)) continue;
             if (packet.phase==0) {
                 if (harborDefense) {
                     if (harborReleaseReady
@@ -1611,19 +2427,16 @@ namespace SeaCombat {
                     if (ReleasePacket(packet,packet.gather)) fleetPackets.delete(keys[p]);
                     continue;
                 }
-                if (!ConnectedFleet(packet.ids,none)) {
-                    if (ai.frame-packet.started
-                            >=Global::RoleSettings::Sea::FleetRallyWaitSeconds*SECOND) {
-                        GenericHelpers::LogUtil("[SEA][Packet] bounded rally release body="+packet.body
-                            +" ships="+packet.ids.length(),1);
-                        if (ReleasePacket(packet,packet.gather)) fleetPackets.delete(keys[p]);
-                    }
+                array<int> staged;
+                const bool stagedCore=PacketStagingExpired(packet)
+                    && PacketConnectedCore(packet,staged);
+                if (!stagedCore && !RallyConnectedFleet(packet.ids,none,packet.point)) {
                     GenericHelpers::LogUtil("[SEA][Packet] holding body="+packet.body
-                        +" ships="+packet.ids.length()+" for 100-elmo muster",2);
+                        +" ships="+packet.ids.length()
+                        +" at rally "+int(packet.point.x)+","+int(packet.point.z),2);
                     continue;
                 }
-                PacketGroup@ main=LargestNativeGroup(packet);
-                if (main is null || main.ids.length()==0) {
+                if (!joinsMain) {
                     if (ReleasePacket(packet,packet.gather)) fleetPackets.delete(keys[p]);
                     continue;
                 }
@@ -1632,14 +2445,24 @@ namespace SeaCombat {
                 CCircuitUnit@ anchor=ai.GetTeamUnit(packet.ids[0]);
                 IUnitTask@ joiner=PacketGather(packet,anchor,main.centre);
                 if (joiner is null) continue;
+                const int reinforcements=int(packet.ids.length());
+                if (stagedCore) {
+                    packet.ids.resize(0);
+                    for (uint member=0;member<staged.length();++member)
+                        packet.ids.insertLast(staged[member]);
+                }
                 @packet.gather=joiner; @packet.target=main.task; packet.point=main.centre;
                 packet.phase=1;
+                packet.joinStart=ai.frame;
                 if (!TransferPacketUnits(packet,joiner)) {
                     GenericHelpers::LogUtil("[SEA][Packet] join-transfer incomplete body="+packet.body,1);
                     continue;
                 }
-                GenericHelpers::LogUtil("[SEA][Packet] joins active main body="+packet.body
-                    +" packet="+packet.ids.length()+" main="+main.ids.length(),1);
+                GenericHelpers::LogUtil("[SEA][Fleet] reunited body="+packet.body
+                    +" unit="+packet.ids[0]+" members="+main.ids.length(),1);
+                GenericHelpers::LogUtil("[SEA][Packet] regroups active main body="+packet.body
+                    +" packet="+reinforcements+" main="+main.ids.length()
+                    +" total="+packet.ids.length(),1);
                 continue;
             }
             if (packet.phase==1) {
@@ -1647,8 +2470,58 @@ namespace SeaCombat {
                 PacketGroup@ target=PacketGroup();
                 PacketGroupForTask(packet.target,packet.body,target);
                 for (uint i=0;i<target.ids.length();++i) targetIds.insertLast(target.ids[i]);
-                if (targetIds.length()==0 || !ConnectedFleet(packet.ids,targetIds)) continue;
+                if (targetIds.length()==0) {
+                    if(Global::RoleSettings::Sea::SurfaceSkirmish && (packet.target is null || packet.target.IsDead())) {
+                        packet.phase=0;
+                        @packet.target=null;
+                    }
+                    continue;
+                }
+                // A stretched fleet can outrun its reinforcements. Join its near
+                // edge in one pass, not the moving centroid or every hull pair.
+                AIFloat3 admission=target.centre;
+                const bool chasing=packet.joinStart>=0 && ai.frame-packet.joinStart
+                    >=AiMax(1,Global::RoleSettings::Sea::PacketStagingMaxSeconds)*SECOND;
+                const float join=chasing ? Global::RoleSettings::Sea::FleetLaneCorridor
+                    : Global::RoleSettings::Sea::SquadReleaseCohesionRadius;
+                if (Global::RoleSettings::Sea::SurfaceSkirmish && current.ids.length()>0) {
+                    float nearest=MapHelpers::SqDist(current.centre,target.centre);
+                    for (uint member=0;member<targetIds.length();++member) {
+                        CCircuitUnit@ candidate=ai.GetTeamUnit(targetIds[member]);
+                        if (!PacketCombatReady(candidate)) continue;
+                        const AIFloat3 edge=candidate.GetPos(ai.frame);
+                        if (MapHelpers::SqDist(edge,target.centre)>join*join) continue;
+                        const float separation=MapHelpers::SqDist(current.centre,edge);
+                        if (separation<nearest) {
+                            nearest=separation;
+                            admission=edge;
+                        }
+                    }
+                    if (target.escaping==targetIds.length()) continue;
+                }
+                if (target.centre.x>=0 && MapHelpers::SqDist(packet.point,target.centre)>32.0f*32.0f
+                    && aiMilitaryMgr.SetGatherPosition(packet.gather,target.centre)) {
+                    packet.point=target.centre;
+                }
+                if (!RallyConnectedFleet(packet.ids,targetIds,packet.point)) {
+                    // Walk backwards so transferring eligible hulls cannot skip a neighbour.
+                    if(Global::RoleSettings::Sea::SurfaceSkirmish) {
+                        // A moving formation can keep equally fast replacements
+                        // outside its core indefinitely. After a staging window
+                        // admit nearby hulls within the fleet's lane corridor.
+                        for(int i=int(packet.ids.length())-1;i>=0;--i) {
+                            CCircuitUnit@ hull=ai.GetTeamUnit(packet.ids[i]);
+                            if(!PacketCombatReady(hull) || hull.task !is packet.gather
+                                || MapHelpers::SqDist(hull.GetPos(ai.frame),admission)>join*join) continue;
+                            if(!aiMilitaryMgr.TransferUnit(hull,packet.target)) continue;
+                            packet.ids.removeAt(i);
+                        }
+                    }
+                    continue;
+                }
                 if (TransferPacketUnits(packet,packet.target)) {
+                    GenericHelpers::LogUtil("[SEA][Fleet] reunited body="+packet.body
+                        +" unit="+packet.ids[0]+" members="+target.ids.length(),1);
                     CommitPacketWave(packet);
                     CommitPacketTierTwoWave(packet);
                     fleetPackets.delete(keys[p]);
@@ -1656,14 +2529,8 @@ namespace SeaCombat {
                 continue;
             }
             array<int> none;
-            const bool connected=ConnectedFleet(packet.ids,none);
-            if (connected
-                || packet.phase==3 && ai.frame-packet.started
-                    >=Global::RoleSettings::Sea::FleetRallyWaitSeconds*SECOND) {
-                if (packet.phase==3 && !connected) {
-                    GenericHelpers::LogUtil("[SEA][Packet] bounded maintenance release body="+packet.body
-                        +" ships="+packet.ids.length(),1);
-                }
+            const bool connected=RallyConnectedFleet(packet.ids,none,packet.point);
+            if (connected) {
                 if (ReleasePacket(packet,packet.gather)) fleetPackets.delete(keys[p]);
             }
         }
@@ -1736,14 +2603,17 @@ namespace SeaCombat {
     }
     void ConsolidateNativeSurfaceFleet() {
         if (!Global::RoleSettings::Sea::NativeSurfaceCombat
-            || !Global::RoleSettings::Sea::RR04Combat) return;
+            || !Global::RoleSettings::Sea::RR04Combat
+            || ai.frame-fleetReunionFrame
+                <AiMax(1,Global::RoleSettings::Sea::FleetReunionFrames)) return;
+        fleetReunionFrame=ai.frame;
         array<FleetTask@> groups;
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ u=ai.GetTeamUnit(owned[i]);
             if (!MainFleetUnit(u) || u.task is null
                 || PacketTask(u.task)
                 || SeaRR04Combat::IsAntiNuke(u.circuitDef)
-                || SeaOperations::PatrolScout(u.circuitDef)
+                || SeaOperations::PatrolScout(u)
                 || u.task.IsExternalControlled()
                 || u.task.GetType()==int(Task::Type::PLAYER)
                 || u.task.GetType()==int(Task::Type::RETREAT)) continue;
@@ -1792,7 +2662,7 @@ namespace SeaCombat {
             CCircuitUnit@ u=ai.GetTeamUnit(owned[i]);
             if (!MainFleetUnit(u) || u.task is null
                 || SeaRR04Combat::IsAntiNuke(u.circuitDef)
-                || SeaOperations::PatrolScout(u.circuitDef)
+                || SeaOperations::PatrolScout(u)
                 || u.task.IsExternalControlled()
                 || u.task.GetType()==int(Task::Type::PLAYER)) continue;
             const bool recoveredRetreat=u.task.GetType()==int(Task::Type::RETREAT)
@@ -1806,7 +2676,7 @@ namespace SeaCombat {
             // Packet membership is an admission gate, not a provisional native
             // task. In particular, do not let direct fleet consolidation bypass
             // the escalating T2-frontline requirement.
-            if (PacketTask(u.task) || PacketAdmissionOpen(body)
+            if (PacketTask(u.task)
                 || waveRearmUnits.exists(""+u.id)
                 || harborDefenseUnits.exists(""+u.id)) continue;
             IFighterTask@ fighter=cast<IFighterTask>(u.task);
@@ -1882,14 +2752,18 @@ namespace SeaCombat {
         }
         fleetPackets.deleteAll(); packetDiagnostics.deleteAll();
         packetMaintenanceAfter.deleteAll(); packetTick=-100000;
+        fleetReunionFrame=-100000;
         lightAssaultUnits.deleteAll(); lightAssaultDefense.deleteAll();
         lightAssaultDefenseActive.deleteAll();
         harborDefenseUnits.deleteAll(); harborDefenseActive.deleteAll();
         fleetHealthFallback.deleteAll();
         waveRearmUnits.deleteAll();
         legionHoverHold.deleteAll();
-        lastEnemyFleetMetal.deleteAll(); lastEnemyFleetFrame.deleteAll(); strengthHoldLog.deleteAll(); inboundLogged.deleteAll();
+        inboundLogged.deleteAll();
         forwardRallyX.deleteAll(); forwardRallyZ.deleteAll(); jointState=0; jointFrame=-100000;
+        stages.deleteAll(); jointPartners.deleteAll();
+        scoutBoats.deleteAll(); releasedScouts.deleteAll();
+        mainFleetUnits.deleteAll();
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
             if (unit !is null) unit.SetRetreatWaypoint(AIFloat3(0,0,0),-1,-1);
@@ -1918,6 +2792,7 @@ namespace SeaCombat {
         }
         frame=-100000; reconcileFrame=-100000;
         nativeStatsFrame=-100000;
+        fleetReunionFrame=-100000;
         subSeen=-100000; airSeen=-100000; surface=0; underwater=0; air=0; shore=0;
     }
     void Add(const string &in name,float s,float w,float a,bool siege=false) { roster.insertLast(Hull(name,s,w,a,siege)); }
@@ -1945,7 +2820,12 @@ namespace SeaCombat {
         WidgetLink::SetState("seastats",WidgetLink::Line("seastats",text));
     }
     void Tick() {
-        if (!Active() || ai.frame-frame<SECOND) return;
+        if (!Active()) return;
+        // Use the one-second owned-unit census while checking task ownership
+        // every ten frames, so a newly promoted attack packet cannot feed away
+        // from the canonical fleet for seconds.
+        ConsolidateNativeSurfaceFleet();
+        if (ai.frame-frame<SECOND) return;
         frame=ai.frame; Init();
         if (Global::RoleSettings::Sea::NativeSurfaceCombat
             && ai.frame-reconcileFrame>=5*SECOND) {
@@ -1971,43 +2851,43 @@ namespace SeaCombat {
                 ++ownSubmarines;
         }
         AdvanceNativeSurfacePackets();
-        ConsolidateNativeSurfaceFleet();
         AIFloat3 origin=Global::Map::StartPos;
         for (uint i=0;i<SeaLayout::berths.length();++i) if (SeaLayout::berths[i].slot>=0 && !SeaLayout::berths[i].retired) { origin=SeaLayout::berths[i].centre; break; }
         aiBattle.SampleNavalThreat(origin,Global::RoleSettings::Sea::ThreatResponseRadius);
-        const int contacts=aiBattle.GetSeaForceCount(), basin=aiBattle.WaterBody(origin,false);
+        const int contacts=SeaOperations::RefreshContacts(), basin=aiBattle.WaterBody(origin,false);
+        array<Team::Roster::Entry@>@ allies=Team::Roster::WithRole(AiRole::SEA);
         float nextSub=aiBattle.GetNavalThreatCost(1);
         float ignoredDroneAir=0.0f;
         for (int i=0;i<contacts;++i) {
-            const int flags=aiBattle.GetSeaForceFlags(i);
+            const int flags=SeaOperations::contactSnapshot[i].flags;
             if ((flags&(1|8|128))!=0) continue;
-            const int defId=aiBattle.GetSeaForceDefId(i);
+            const int defId=SeaOperations::contactSnapshot[i].definitionId;
             CCircuitDef@ definition=defId>=0 ? ai.GetCircuitDef(defId) : null;
             if (!IgnoredNavalAirDrone(definition)) continue;
-            ignoredDroneAir+=aiBattle.GetSeaForceCost(i);
+            ignoredDroneAir+=SeaOperations::contactSnapshot[i].cost;
         }
         const float nextAir=SeaMath::NavalAirResponseCost(
             aiBattle.GetNavalThreatCost(2),ignoredDroneAir);
         for (int i=0;i<contacts;++i) {
-            const int flags=aiBattle.GetSeaForceFlags(i);
+            const int flags=SeaOperations::contactSnapshot[i].flags;
             if ((flags&(1|8|128))==0) {
-                const int defId=aiBattle.GetSeaForceDefId(i);
+                const int defId=SeaOperations::contactSnapshot[i].definitionId;
                 const CCircuitDef@ d=defId>=0 ? ai.GetCircuitDef(defId) : null;
                 const bool armed=d !is null && SeaMath::NavalEnemyCombatHull(
                     SeaOperations::FleetAA(d),d.HasSurfToLand(),d.HasSurfToWater(),
                     d.HasSubToLand(),d.HasSubToWater());
                 if (armed || (flags&(2|512))!=0) {
-                    const string id=""+aiBattle.GetSeaForceId(i);
+                    const string id=""+SeaOperations::contactSnapshot[i].id;
                     EnemyContact@ contact;
                     if (!enemyContacts.get(id,@contact) || contact is null) {
                         @contact=EnemyContact();
                         enemyContacts.set(id,@contact);
                     }
-                    contact.metal=armed ? aiBattle.GetSeaForceCost(i)
+                    contact.metal=armed ? SeaOperations::contactSnapshot[i].cost
                         : (flags&2)!=0 ? Global::RoleSettings::Sea::UnknownSubContactMetal : 0.0f;
                     contact.seen=ai.frame;
                     contact.identified=d !is null;
-                    if (SeaDebug::Active()) contact.owner=aiBattle.GetSeaForceTeam(i);
+                    contact.owner=SeaOperations::contactSnapshot[i].owner;
                     contact.submarine=(flags&2)!=0;
                     // The native snapshot selects the attacker's current
                     // surface/submerged water-weapon mode. Combining both
@@ -2015,11 +2895,10 @@ namespace SeaCombat {
                     contact.antiSub=(flags&4)!=0;
                     contact.antiSubRange=contact.antiSub && d !is null
                         ? d.GetMaxRange(2) : 0;
-                    contact.body=aiBattle.GetSeaForceBody(i);
-                    const AIFloat3 p=aiBattle.GetSeaForcePos(i);
+                    contact.body=SeaOperations::contactSnapshot[i].body;
+                    const AIFloat3 p=SeaOperations::contactSnapshot[i].position;
                     contact.position=p;
                     contact.urgent=false;
-                    array<Team::Roster::Entry@>@ allies=Team::Roster::WithRole(AiRole::SEA);
                     for (uint ally=0;ally<allies.length();++ally) {
                         Team::Roster::Entry@ entry=allies[ally];
                         if (entry !is null && aiEconomyMgr.IsTeamAlive(entry.teamId)
@@ -2033,9 +2912,9 @@ namespace SeaCombat {
                         <=1600.0f*1600.0f) contact.urgent=true;
                 }
             }
-            if ((flags&16)==0 || (basin>=0 && aiBattle.GetSeaForceBody(i)!=basin)) continue;
+            if ((flags&16)==0 || (basin>=0 && SeaOperations::contactSnapshot[i].body!=basin)) continue;
             const float radius=Global::RoleSettings::Sea::ThreatResponseRadius;
-            if (MapHelpers::SqDist(origin,aiBattle.GetSeaForcePos(i))<=radius*radius)
+            if (MapHelpers::SqDist(origin,SeaOperations::contactSnapshot[i].position)<=radius*radius)
                 nextSub+=Global::RoleSettings::Sea::UnknownSubContactMetal;
         }
         RecordInboundBlips(origin,basin);
@@ -2103,9 +2982,11 @@ namespace SeaCombat {
         SeaProtection::Tick();
         // Avoid the legacy map-wide army/per-player comparison. The native
         // reachable-group gate and damage-triggered response remain active.
-        aiMilitaryMgr.quota.attack=Global::RoleSettings::Sea::MilitaryAttackThreshold;
-        aiMilitaryMgr.quota.attackWait=Global::RoleSettings::Sea::RR04Combat
-            ? Global::RoleSettings::Sea::MilitaryAttackWaitSeconds : Global::RoleSettings::Sea::FleetAssemblySeconds;
+        if (Global::AISettings::Role==AiRole::SEA) {
+            aiMilitaryMgr.quota.attack=Global::RoleSettings::Sea::MilitaryAttackThreshold;
+            aiMilitaryMgr.quota.attackWait=Global::RoleSettings::Sea::RR04Combat
+                ? Global::RoleSettings::Sea::MilitaryAttackWaitSeconds : Global::RoleSettings::Sea::FleetAssemblySeconds;
+        }
         SeaNativeWaves::Tick();
         SeaOperations::Tick();
         PublishNativeSurfaceStats();
@@ -2130,7 +3011,7 @@ namespace SeaCombat {
         for (uint i=0;i<owned.length();++i) {
             CCircuitUnit@ unit=ai.GetTeamUnit(owned[i]);
             if (!MainFleetUnit(unit)
-                || SeaOperations::PatrolScout(unit.circuitDef)
+                || SeaOperations::PatrolScout(unit)
                 || aiBattle.WaterBody(unit.GetPos(ai.frame),false)!=body) continue;
             ++surfaceShips;
         }
@@ -2153,10 +3034,20 @@ namespace SeaCombat {
             // One live scout is always replaced; further losses wait out the
             // cooldown instead of re-queuing every death at once (D-300).
             if (!SeaFactories::LightAssaultSelected()
+                && aiTerrainMgr.GetLayoutInt("sea.scout.released",0)==0
                 && scout !is null && scouts<desired && !SmallBoatFull(scout)
                 && scout.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(scout)) return NoteSmallBoat(scout);
             CCircuitDef@ rez=ResurrectionSubPriority(yard);
             if (rez !is null) return rez;
+            if (T1CombatRetired(side)) {
+                CCircuitDef@ sub=ai.GetCircuitDef(side=="armada" ? "armsub"
+                    : side=="cortex" ? "corsub" : "legnavysub");
+                if (sub !is null && T1HomeDefenseSubmarineNeeded(
+                        aiBattle.WaterBody(yard.GetPos(ai.frame),false),sub)
+                    && sub.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(sub))
+                    return sub;
+                return null;
+            }
             if (Global::RoleSettings::Sea::RR04Combat) {
                 if (!SeaFactories::T2Finished(side)) return null;
                 const string name=side=="armada" ? "armroy" : side=="cortex" ? "corroy"
@@ -2190,6 +3081,10 @@ namespace SeaCombat {
     CCircuitDef@ Select(CCircuitUnit@ yard,bool urgentOnly=false) {
         if (!Active()) return null;
         Tick();
+        if (yard !is null && UnitHelpers::IsT1Shipyard(yard.circuitDef.GetName())
+            && T1CombatRetired(UnitHelpers::GetSideForUnitName(
+                yard.circuitDef.GetName())))
+            return T1Priority(yard);
         if (!urgentOnly) { CCircuitDef@ priority=T1Priority(yard); if (priority !is null) return priority; }
         array<float> have(3,0.0f);
         dictionary localCounts;
@@ -2211,11 +3106,11 @@ namespace SeaCombat {
         const bool advanced=UnitHelpers::IsT2Shipyard(yard.circuitDef.GetName());
         if (urgentOnly && advanced && Global::RoleSettings::Sea::AssaultSubResponse) {
             int enemySubmarines=0;
-            const int contacts=aiBattle.GetSeaForceCount();
+            const int contacts=SeaOperations::CaptureContacts();
             for (int i=0;i<contacts;++i) {
-                const int flags=aiBattle.GetSeaForceFlags(i);
+                const int flags=SeaOperations::contactSnapshot[i].flags;
                 if ((flags&(1|8|128))==0 && (flags&2)!=0
-                    && aiBattle.GetSeaForceBody(i)==body) ++enemySubmarines;
+                    && SeaOperations::contactSnapshot[i].body==body) ++enemySubmarines;
             }
             const int target=SeaMath::AssaultSubResponseTarget(true,enemySubmarines,
                 Global::RoleSettings::Sea::AssaultSubResponseMinimum,

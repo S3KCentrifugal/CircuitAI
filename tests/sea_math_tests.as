@@ -25,6 +25,27 @@ void test_t1_submarine_stream_waits_for_completed_fusions() {
     Check(!SeaMath::T1SubmarineStreamReady(true,false,3,2));
     Check(!SeaMath::T1SubmarineStreamReady(false,true,3,2));
 }
+void test_t1_submarine_home_defense_is_bounded_and_threat_driven() {
+    Check(SeaMath::T1SubmarineHomeDefenseNeed(true,3,0,4));
+    Check(!SeaMath::T1SubmarineHomeDefenseNeed(true,3,1,4));
+    Check(!SeaMath::T1SubmarineHomeDefenseNeed(false,0,0,4));
+    Check(!SeaMath::T1SubmarineHomeDefenseNeed(true,0,0,0));
+}
+void test_expansion_guards_do_not_take_light_assault_wave_ships() {
+    Check(!SeaMath::ExpansionEscortCandidate(true,true,true,false));
+    Check(!SeaMath::ExpansionEscortCandidate(true,true,false,true));
+    Check(SeaMath::ExpansionEscortCandidate(true,true,false,false));
+    Check(!SeaMath::ExpansionEscortCandidate(false,true,false,false));
+    Check(SeaMath::ExpansionEscortShortfall(true,4,2,0)==2);
+    Check(SeaMath::ExpansionEscortShortfall(true,4,3,1)==0);
+    Check(SeaMath::ExpansionEscortShortfall(false,4,0,0)==0);
+}
+void test_submarine_target_commit_rejects_only_nonurgent_flips() {
+    Check(SeaMath::HoldCommittedSubmarineTarget(7*SECOND,8,10,11,false,false));
+    Check(!SeaMath::HoldCommittedSubmarineTarget(8*SECOND,8,10,11,false,false));
+    Check(!SeaMath::HoldCommittedSubmarineTarget(7*SECOND,8,10,11,false,true));
+    Check(SeaMath::HoldCommittedSubmarineTarget(7*SECOND,8,10,11,true,true));
+}
 void test_recovery_lane_waits_until_main_fleet_passes_the_wreck() {
     Check(SeaMath::RecoveryLaneSide(1000,1600,384)==1);
     Check(SeaMath::RecoveryLaneSide(1600,1000,384)==-1);
@@ -97,6 +118,8 @@ void test_squad_wave_requires_two_more_hulls_after_each_launch() {
     Check(SeaMath::SquadWaveMinimum(false,5,0)==5);
 }
 void test_fleet_wave_requirement_never_waits_for_missing_dead_hulls() {
+    Check(SeaMath::FleetWaveMinimum(0,5,2)==5);
+    Check(SeaMath::FleetWaveMinimum(5,5,2)==7);
     Check(SeaMath::FleetWaveRequirement(68,5,2,5)==5);
     Check(SeaMath::FleetWaveRequirement(68,5,2,55)==55);
     Check(SeaMath::FleetWaveRequirement(68,5,2,70)==70);
@@ -298,6 +321,15 @@ void test_conversion_uses_surplus_and_activation_bank_not_metal_income_ceiling()
     Check(SeaMath::EconomyPatchColumns(6,false,false)==3);
     Check(SeaMath::EconomyPatchColumns(4,false,false)==2);
     Check(SeaMath::EconomyPatchColumns(2,false,false)==2);
+}
+void test_sea_eco_fallback_waits_for_both_layouts_to_fail() {
+    Check(!SeaMath::EconomyPadFallbackReady(1,2,1,1,false));
+    Check(!SeaMath::EconomyPadFallbackReady(2,2,0,1,false));
+    Check(!SeaMath::EconomyPadFallbackReady(2,2,1,1,true));
+    Check(SeaMath::EconomyPadFallbackReady(2,2,1,1,false));
+    Check(SeaMath::EconomyPadFallbackReady(3,2,2,1,false));
+    Check(!SeaMath::EconomyPadFallbackReady(2,0,1,1,false));
+    Check(!SeaMath::EconomyPadFallbackReady(2,2,1,0,false));
 }
 void test_fusion_investment_needs_sustained_income_and_uncommitted_bank() {
     Check(SeaMath::CapitalEnergyReady(35,1200,300,1000,5200,33500,360,.45f,30,1200));
@@ -578,6 +610,12 @@ void test_fleet_ratio_counts_pending_and_disables_zero_weights() {
     Check(SeaMath::CompositionDeficit(0,0)<SeaMath::CompositionDeficit(100,1));
 }
 void test_aa_quota_earns_one_per_frigate_screen_and_destroyer_pair() {
+    Check(SeaMath::AAProductionTarget(0,0,0,2,4)==0);
+    Check(SeaMath::AAProductionTarget(0,2,0,2,4)==0);
+    Check(SeaMath::AAProductionTarget(0,1,1,2,4)==0);
+    Check(SeaMath::AAProductionTarget(0,2,1,2,4)==1);
+    Check(SeaMath::AAProductionTarget(0,4,1,2,4)==1);
+    Check(SeaMath::AAProductionTarget(0,4,2,2,4)==2);
     Check(SeaMath::AAProductionTarget(3,0,0,3,5)==3);
     Check(SeaMath::AAProductionTarget(3,3,0,3,5)==3);
     Check(SeaMath::AAProductionTarget(3,2,1,3,5)==3);
@@ -585,6 +623,13 @@ void test_aa_quota_earns_one_per_frigate_screen_and_destroyer_pair() {
     Check(SeaMath::AAProductionTarget(3,6,1,3,5)==4);
     Check(SeaMath::AAProductionTarget(3,6,2,3,5)==5);
     Check(SeaMath::AAProductionTarget(3,99,99,3,5)==5);
+    Check(SeaMath::FrigateBeforeDestroyer(0,0,4));
+    Check(SeaMath::FrigateBeforeDestroyer(3,0,4));
+    Check(!SeaMath::FrigateBeforeDestroyer(4,0,4));
+    Check(SeaMath::FrigateBeforeDestroyer(4,1,4));
+    Check(SeaMath::FrigateBeforeDestroyer(7,1,4));
+    Check(!SeaMath::FrigateBeforeDestroyer(8,1,4));
+    Check(!SeaMath::FrigateBeforeDestroyer(-1,0,4));
 }
 void test_seaplane_branch_uses_a_persistable_45_percent_roll() {
     Check(SeaMath::SeaplaneBranch(0,.45f));
@@ -655,20 +700,42 @@ void test_capital_ships_follow_the_cruiser_core() {
     Check(SeaMath::CapitalTarget(7,4,3,3)==2);
     Check(SeaMath::CapitalTarget(40,4,3,3)==3);
     Check(SeaMath::CapitalTarget(9,4,0,3)==0);
-    Check(SeaMath::FlagshipReady(8000,10,2,0,1,10,2,8000,true,true));
-    Check(SeaMath::FlagshipReady(8000,10,2,1,2,10,2,8000,true,true));
-    Check(!SeaMath::FlagshipReady(8000,10,2,2,2,10,2,8000,true,true));
+    Check(SeaMath::FlagshipReady(8000,10,2,0,0,1,10,2,3,8000,true,true));
+    Check(SeaMath::FlagshipReady(8000,10,2,0,1,2,10,2,3,8000,true,true));
+    Check(!SeaMath::FlagshipReady(8000,10,2,0,2,2,10,2,3,8000,true,true));
+    Check(SeaMath::FlagshipReady(8000,0,0,3,0,1,10,2,3,8000,true,true));
+    Check(!SeaMath::FlagshipReady(8000,0,0,2,0,1,10,2,3,8000,true,true));
+    Check(SeaMath::FlagshipCapitalReady(10,2,0,10,2,3));
+    Check(SeaMath::FlagshipCapitalReady(0,0,3,10,2,3));
+    Check(!SeaMath::FlagshipCapitalReady(9,2,2,10,2,3));
     Check(SeaMath::FlagshipCycleReady(0,0,-1,5,1));
     Check(!SeaMath::FlagshipCycleReady(1,4,0,5,1));
     Check(SeaMath::FlagshipCycleReady(1,5,0,5,1));
     Check(SeaMath::FlagshipCycleReady(1,10,0,5,2));
-    Check(SeaMath::FlagshipReady(12000,15,5,0,1,15,5,12000,true,true));
-    Check(!SeaMath::FlagshipReady(11999,15,5,0,1,15,5,12000,true,true));
-    Check(!SeaMath::FlagshipReady(20000,14,5,0,1,15,5,12000,true,true));
-    Check(!SeaMath::FlagshipReady(20000,15,4,0,1,15,5,12000,true,true));
-    Check(!SeaMath::FlagshipReady(20000,15,5,1,1,15,5,12000,true,true));
-    Check(!SeaMath::FlagshipReady(20000,15,5,0,1,15,5,12000,false,true));
-    Check(!SeaMath::FlagshipReady(20000,15,5,0,1,15,5,12000,true,false));
+    Check(!SeaMath::RetireT1Combat(9,10));
+    Check(SeaMath::RetireT1Combat(10,10));
+    Check(SeaMath::AdjacentSeaLane(2,1,8,1));
+    Check(SeaMath::AdjacentSeaLane(2,3,8,1));
+    Check(!SeaMath::AdjacentSeaLane(2,4,8,1));
+    Check(!SeaMath::AdjacentSeaLane(2,2,0,1));
+    Check(SeaMath::AdjacentSeaLane(0,1,8,1));
+    Check(!SeaMath::AdjacentSeaLane(0,7,8,1));
+    Check(SeaMath::LaneObjectiveScore(10.0f,0,1.5f)==15.0f);
+    Check(SeaMath::LaneObjectiveScore(10.0f,1,1.5f)==10.0f);
+    Check(SeaMath::LaneObjectiveScore(10.0f,0,1.0f)==10.0f);
+    Check(SeaMath::OpponentObjectiveScore(10.0f,4,4,.7f)==10.0f);
+    Check(SeaMath::OpponentObjectiveScore(10.0f,4,8,.7f)==7.0f);
+    Check(SeaMath::OpponentObjectiveScore(10.0f,-1,8,.7f)==10.0f);
+    Check(SeaMath::JointLaneAttack(2000,400,1000,1500,.5f,1.25f,1.15f));
+    Check(!SeaMath::JointLaneAttack(2000,1000,1000,2200,.5f,1.25f,1.15f));
+    Check(!SeaMath::JointLaneAttack(1000,200,500,1800,.5f,1.25f,1.15f));
+    Check(SeaMath::FlagshipReady(12000,15,5,0,0,1,15,5,3,12000,true,true));
+    Check(!SeaMath::FlagshipReady(11999,15,5,0,0,1,15,5,3,12000,true,true));
+    Check(!SeaMath::FlagshipReady(20000,14,5,0,0,1,15,5,3,12000,true,true));
+    Check(!SeaMath::FlagshipReady(20000,15,4,0,0,1,15,5,3,12000,true,true));
+    Check(!SeaMath::FlagshipReady(20000,15,5,0,1,1,15,5,3,12000,true,true));
+    Check(!SeaMath::FlagshipReady(20000,15,5,0,0,1,15,5,3,12000,false,true));
+    Check(!SeaMath::FlagshipReady(20000,15,5,0,0,1,15,5,3,12000,true,false));
     Check(SeaMath::CapitalSubSafe(300,0,400,1.25f));
     Check(!SeaMath::CapitalSubSafe(5000,5000,400,1.25f));
     Check(SeaMath::CapitalSubSafe(5000,6250,400,1.25f));
@@ -717,6 +784,14 @@ void test_tech_support_uses_work_and_completion_time() {
     Check(SeaMath::TechSupportCount(100,90,100,100,2)==2);
     Check(SeaMath::TechSupportCount(100,0,100,0,2)==2);
 }
+void test_tech_support_never_blocks_a_constrained_yard() {
+    Check(SeaMath::TechSupportFirst(0,0,2,true,true));
+    Check(SeaMath::TechSupportFirst(1,0,2,true,true));
+    Check(!SeaMath::TechSupportFirst(1,1,2,true,true));
+    Check(!SeaMath::TechSupportFirst(0,0,2,false,true));
+    Check(!SeaMath::TechSupportFirst(0,0,2,true,false));
+    Check(!SeaMath::TechSupportFirst(2,0,2,true,true));
+}
 
 void test_tech_conversion_redirect_keeps_unneeded_conversion() {
  Check(SeaMath::TechConversionRedirect(1000,200,100,100,100,1150,45,300)==10);
@@ -738,6 +813,12 @@ void test_hover_superior_needs_a_gun_a_hover_and_the_ratio() {
     Check(!SeaMath::HoverSuperior(false,4800,160,160,2.0f));
     Check(!SeaMath::HoverSuperior(true,4800,160,0,2.0f));
     Check(!SeaMath::HoverSuperior(true,4800,0,160,0.0f));
+    Check(SeaMath::HoverObjectiveScore(10.0f,true,1.25f)==12.5f);
+    Check(SeaMath::HoverObjectiveScore(10.0f,false,1.25f)==10.0f);
+    Check(SeaMath::HoverObjectiveScore(10.0f,true,1.0f)==10.0f);
+    Check(SeaMath::RememberedEnemyMetal(0,4800)==4800);
+    Check(SeaMath::RememberedEnemyMetal(6000,4800)==6000);
+    Check(SeaMath::RememberedEnemyMetal(0,0)==0);
 }
 
 void test_squad_promotes_only_at_the_native_reachable_bar() {
@@ -821,6 +902,26 @@ void test_squad_regroup_spread_and_lead_hysteresis() {
     Check(!SeaMath::SquadKeepLead(true,1000,1600,1.5f));
     Check(!SeaMath::SquadKeepLead(false,1000,10,1.5f));
 }
+void test_squad_regroup_expires_and_clears_unsafe_points() {
+    Check(!SeaMath::SquadRegroupDone(false,true,59,60));
+    Check(SeaMath::SquadRegroupDone(false,true,60,60));
+    Check(SeaMath::SquadRegroupDone(true,true,1,60));
+    Check(SeaMath::SquadRegroupDone(false,false,1,60));
+    Check(!SeaMath::SquadRegroupDone(false,true,600,0));
+}
+void test_squad_hold_reissues_a_stalled_regroup_but_keeps_an_active_route() {
+    Check(SeaMath::SquadHoldReissue(true,-14,false));
+    Check(!SeaMath::SquadHoldReissue(true,-14,true));
+    Check(SeaMath::SquadHoldReissue(true,-16,false));
+    Check(!SeaMath::SquadHoldReissue(false,-14,false));
+    Check(!SeaMath::SquadHoldReissue(true,-12,false));
+}
+void test_compact_sea_pad_envelope_uses_actual_footprints() {
+    Check(SeaMath::CompactPadHalfAcross(96.0f,64.0f,32.0f)==80.0f);
+    Check(SeaMath::CompactPadHalfAlong(96.0f,64.0f,16.0f,32.0f)==120.0f);
+    Check(SeaMath::CompactPadFusionOffset(96.0f,64.0f,16.0f)==96.0f);
+    Check(SeaMath::CompactPadCentreBack(64.0f,16.0f)==40.0f);
+}
 void test_squad_stage_stays_rear_until_the_midline_and_fallback_never_moves_forward() {
     Check(SeaMath::SquadStage(false,false)==0);
     Check(SeaMath::SquadStage(true,false)==1);
@@ -882,6 +983,19 @@ void test_native_surface_wave_release_is_bounded_with_reserve() {
     Check(SeaMath::NativeSurfaceWaveReleaseSize(13,16)==13);
     Check(SeaMath::NativeSurfaceWaveReleaseSize(0,16)==0);
     Check(SeaMath::NativeSurfaceWaveReleaseSize(30,0)==0);
+    Check(SeaMath::FleetPacketGatherRequired(10,.90f)==9);
+    Check(SeaMath::FleetPacketGatherRequired(5,.90f)==5);
+    Check(SeaMath::FleetPacketGatherReady(9,10,.90f));
+    Check(!SeaMath::FleetPacketGatherReady(8,10,.90f));
+    Check(!SeaMath::FleetPacketGatherReady(0,0,.90f));
+    Check(SeaMath::FleetPacketMetalReady(800,1000,.8f));
+    Check(!SeaMath::FleetPacketMetalReady(799,1000,.8f));
+    Check(!SeaMath::FleetPacketMetalReady(1,0,.8f));
+    Check(SeaMath::FleetLaneTargetAllowed(0,500.0f*500.0f,500.0f,false,0,0));
+    Check(!SeaMath::FleetLaneTargetAllowed(0,501.0f*501.0f,500.0f,false,0,0));
+    Check(!SeaMath::FleetLaneTargetAllowed(1,0,500.0f,false,0,1000.0f));
+    Check(SeaMath::FleetLaneTargetAllowed(1,0,500.0f,true,900.0f*900.0f,1000.0f));
+    Check(!SeaMath::FleetLaneTargetAllowed(1,0,500.0f,true,1001.0f*1001.0f,1000.0f));
 }
 void test_native_surface_wave_stages_30_to_45_seconds() {
     Check(SeaMath::NativeSurfaceStagingHold(2300,2000,180,150,30,45)==30);
@@ -920,6 +1034,23 @@ void test_assigned_sea_sectors_are_same_side_and_stable() {
     Check(SeaMath::AssignedSector(0,1,3)==0);
     Check(SeaMath::AssignedSector(0,0,2)==0);
     Check(SeaMath::AssignedSector(0,2,0)==-1);
+}
+void test_flagship_support_is_completed_before_the_next_capital_round() {
+    Check(SeaMath::FlagshipSupportStep(0,0,0,0,4,8)==-1);
+    Check(SeaMath::FlagshipSupportStep(1,1,1,0,4,8)==0);
+    Check(SeaMath::FlagshipSupportStep(1,2,1,0,4,8)==1);
+    Check(SeaMath::FlagshipSupportStep(1,2,2,3,4,8)==2);
+    Check(SeaMath::FlagshipSupportStep(1,2,2,4,4,8)==-1);
+    Check(SeaMath::FlagshipSupportStep(2,2,2,7,4,8)==0);
+}
+void test_forward_shipyard_belongs_to_only_the_closest_lateral_sea_lane() {
+    array<int> teams={11,12,13,14};
+    array<float> sides={-3000,-1000,1000,3000};
+    Check(SeaMath::ClosestLateralSeat(teams,sides,-2600,11)==11);
+    Check(SeaMath::ClosestLateralSeat(teams,sides,-700,11)==12);
+    Check(SeaMath::ClosestLateralSeat(teams,sides,800,11)==13);
+    Check(SeaMath::ClosestLateralSeat(teams,sides,2900,11)==14);
+    Check(SeaMath::ClosestLateralSeat(teams,sides,0,11)==12);
 }
 
 void test_supported_threat_counts_nearby_enemy_fleets_on_the_same_body() {

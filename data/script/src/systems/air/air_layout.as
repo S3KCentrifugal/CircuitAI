@@ -4,7 +4,6 @@
 
 // AIR sites use native reservation/claim/frame ownership. No TECH controller calls.
 #include "../../helpers/spatial/air_home.as"
-#include "../construction/cramped_pad.as"
 #include "air_eco_layout.as"
 #include "air_t1_blocks.as"
 
@@ -266,95 +265,6 @@ namespace AirLayout {
         searchAfter = ai.frame + 10 * SECOND;
         return null;
     }
-    // Owner 2026-12-25 (cramped pad): one T2 air plant beside the fallback eco pad, nearest site first, any facing, with
-    // the turrets that fit round it (AirPlantMinTurrets or more; RepairSupport adds the rest later). A campus bay needs
-    // the plant and all twenty turrets in one free rectangle, which these shelves do not have near the pad (played: no
-    // room, or a site an ally built on, and the plant went up 1,640 from the pad). The first T2 bay in the list is the
-    // first one built. Cost: one bounded ring search at the opening and one per relocation of this bay.
-    const string PAD_PLANT = "air.pad.plant";
-    bool IsPadPlant(Bay@ bay) { return bay !is null && bay.cluster >= 0 && aiTerrainMgr.GetLayoutInt(PAD_PLANT, 0) == bay.cluster + 1; }
-    // Up to twenty turret sites round the plant, nearest ring first, each kept on its own (a blocked one is left out).
-    void RingSupport(Bay@ bay, CCircuitDef@ plant, CCircuitDef@ nano)
-    {
-        const float nw = float(nano.GetFootprintX()) * SQUARE_SIZE * 2.0f;
-        const float half = float(AiMax(plant.GetFootprintX(), plant.GetFootprintZ())) * SQUARE_SIZE;
-        const float reach = nano.GetBuildDistance();
-        for (int ring = 0; ring < 3; ++ring) {
-            const float d = half + nw * (float(ring) + 0.5f) + 8.0f;
-            const int along = int(2.0f * d / nw);
-            for (int k = 0; k < 4 * along && bay.nanos.length() < 20; ++k) {
-                const float a = -d + float(k % along) * nw;
-                const int edge = k / along;
-                const AIFloat3 p = Offset(bay.centre, bay.facing, edge == 0 ? a : edge == 1 ? d : edge == 2 ? -a : -d,
-                    edge == 0 ? -d : edge == 1 ? a : edge == 2 ? d : -a);
-                if (!Inside(p, nw) || MapHelpers::SqDist(p, bay.centre) > reach * reach
-                    || !aiTerrainMgr.CanReserveBuilding(nano, p, bay.facing)) continue;
-                const int slot = aiTerrainMgr.ReservePersistentBuilding(nano, p, bay.facing);
-                if (slot >= 0) bay.nanos.insertLast(slot);
-            }
-        }
-    }
-    bool PlacePadPlant(Bay@ bay, CCircuitDef@ plant, const AIFloat3 &in pad)
-    {
-        CCircuitDef@ nano = ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Global::AISettings::Side));
-        if (nano is null || plant is null) return false;
-        // Our own ground first: an ally builds on ground nearer its start before we get there. Then any ground: the
-        // allied cells are coarse and can cover the whole home (played: all 1,040 sites refused); CanReserveBuilding
-        // still keeps off every allied plan and building.
-        const array<AIFloat3> allies = CrampedPad::AllyStarts();
-        const float step = 48.0f;
-        const int rings = int(Global::CrampedPad::AirPlantDistance / step);
-        int outside = 0, blocked = 0, few = 0, most = 0;
-        for (int shared = 0; shared < 2; ++shared) for (int ring = 4; ring <= rings; ++ring) for (int k = 0; k < 4 * ring; ++k) {
-            const float angle = 6.2831853f * float(k) / float(4 * ring);
-            const AIFloat3 at(pad.x + cos(angle) * float(ring) * step, 0.0f, pad.z + sin(angle) * float(ring) * step);
-            if (!Inside(at, 96.0f) || !AirHome::EconomySite(at)
-                || (shared == 0 && (aiTerrainMgr.IsZoneAlly(at) || CrampedPad::AllyGround(at, allies)))
-                || AirEcoLayout::NearReactor(at, Global::CrampedPad::AirPlantSeparation)) { ++outside; continue; }
-            for (int turned = 0; turned < 4; ++turned) {
-                const int f = (facing + turned) % 4;
-                if (!aiTerrainMgr.CanReserveBuilding(plant, at, f)) { ++blocked; continue; }
-                const int slot = aiTerrainMgr.ReservePersistentBuilding(plant, at, f);
-                if (slot < 0) continue;
-                bay.slot = slot; bay.facing = f; bay.centre = aiTerrainMgr.GetReservationPos(slot); bay.defName = plant.GetName();
-                bay.envelope = 0; bay.nanos.resize(0);
-                RingSupport(bay, plant, nano);
-                if (int(bay.nanos.length()) >= Global::CrampedPad::AirPlantMinTurrets) return true;
-                ++few;
-                most = AiMax(most, int(bay.nanos.length()));
-                for (uint n = 0; n < bay.nanos.length(); ++n) aiTerrainMgr.ReleasePersistentBuilding(bay.nanos[n]);
-                aiTerrainMgr.ReleasePersistentBuilding(slot);
-                bay.slot = -1; bay.nanos.resize(0);
-            }
-        }
-        GenericHelpers::LogUtil("[CrampedPad] no air plant site: " + outside + " off our ground, " + blocked + " blocked, " + few
-            + " with too few turret sites (most " + most + ")", 1);
-        return false;
-    }
-    void ReservePadPlant(const AIFloat3 &in pad)
-    {
-        for (uint i = 0; i < bays.length(); ++i)
-            if (UnitHelpers::IsT2AircraftPlant(bays[i].defName) && MapHelpers::SqDist(bays[i].centre, pad) < 800.0f * 800.0f) return;
-        CCircuitDef@ plant = ai.GetCircuitDef(UnitHelpers::GetT2AirPlantForSide(Global::AISettings::Side));
-        if (!enabled || plant is null) return;
-        Bay@ bay = Bay();
-        bay.key = Key(int(bays.length()));
-        const bool placed = PlacePadPlant(bay, plant, pad);
-        if (placed) {
-            bay.cluster = aiTerrainMgr.GetLayoutInt("air.clusters", 0);
-            aiTerrainMgr.SetLayoutInt("air.clusters", bay.cluster + 1);
-            aiTerrainMgr.SetLayoutInt(PAD_PLANT, bay.cluster + 1);
-            bays.insertLast(bay);
-            Save(bay);
-        }
-        LogPadPlant(placed ? bay : null, pad);
-    }
-    void LogPadPlant(Bay@ bay, const AIFloat3 &in pad)
-    {
-        GenericHelpers::LogUtil("[CrampedPad] air plant " + (bay is null ? "has no room by the pad"
-            : "bay at " + int(bay.centre.x) + "," + int(bay.centre.z) + " " + int(sqrt(MapHelpers::SqDist(bay.centre, pad))) + " from the pad, "
-                + bay.nanos.length() + " turrets"), 1);
-    }
     dictionary relocateAfter;   // "c<cluster>" or bay key -> frame its blocked unused campus may search again
     const int RelocateRetrySeconds = 30;
     const int RelocateSettleSeconds = 5;
@@ -426,13 +336,7 @@ namespace AirLayout {
         for (uint i = 0; i < slots.length(); ++i) aiTerrainMgr.ReleasePersistentBuilding(slots[i]);
         aiTerrainMgr.ReleaseZone(bay.envelope);
         for (uint i = 0; i < members.length(); ++i) { members[i].slot = -1; members[i].envelope = 0; members[i].nanos.resize(0); Save(members[i]); }
-        Bay@ replacement = null;
-        if (IsPadPlant(bay)) {   // beside the pad again before the campus search
-            const AIFloat3 pad = CrampedPad::Centre(AirEcoLayout::PAD);
-            if (PlacePadPlant(bay, ai.GetCircuitDef(bay.defName), pad)) { Save(bay); @replacement = bay; }
-            LogPadPlant(replacement, pad);
-        }
-        if (replacement is null) @replacement = Reserve(ai.GetCircuitDef(members[0].defName), Global::Map::StartPos, true, members[0]);
+        Bay@ replacement = Reserve(ai.GetCircuitDef(members[0].defName), Global::Map::StartPos, true, members[0]);
         // Failure waits RelocateRetrySeconds before the next full search; success
         // waits RelocateSettleSeconds so a campus blocked again at once cannot
         // relocate on every call either.
