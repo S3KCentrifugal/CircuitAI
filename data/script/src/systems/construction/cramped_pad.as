@@ -128,13 +128,16 @@ namespace CrampedPad {
                 - Global::CrampedPad::ForwardWeight * forward / radius));
         }
         // the first pad with all the bays asked for level; else, of the pads tried, the best score by its level bays
+        // Only origins close to the best score count. Played: the levellest pads stood 500 elmos forward among allied
+        // plans and held 1 and 3 advanced fusions at 31 to 33 min; the level one at the back had 8.
         int tried = 0;
-        float mostLevel = -1.0f;
+        float mostLevel = -1.0f, topScore = 0.0f;
         AIFloat3 levelSite(-1.0f, 0.0f, -1.0f);
         for (bool last = false; !last; ++tried) {
             int best = -1;
             for (uint i = 0; i < scores.length(); ++i) if (scores[i] > 0.0f && (best < 0 || scores[i] > scores[best])) best = int(i);
-            last = best < 0 || tried >= Global::CrampedPad::Tries;
+            last = best < 0 || tried >= Global::CrampedPad::Tries
+                || (mostLevel >= 0.0f && scores[best] < topScore * Global::CrampedPad::LevelScoreShare);
             if (last && mostLevel < 0.0f) break;
             const AIFloat3 c = last ? levelSite : sites[best];
             const float score = last ? 0.0f : scores[best];
@@ -148,6 +151,7 @@ namespace CrampedPad {
             const int level = Count(name, "reactor") - SteepBays(name, nano, afus, conv);
             if (Serves(name, 0) && !last && level < Global::CrampedPad::MinAfus + fusions) {
                 if (score * float(level) > mostLevel) { mostLevel = score * float(level); levelSite = c; }
+                topScore = AiMax(topScore, score);
             } else if (Serves(name, 0)) {
                 const AIFloat3 at = Centre(name);
                 GenericHelpers::LogUtil("[CrampedPad] " + name + " at " + int(at.x) + "," + int(at.z) + " " + int(FromStart(name)) + " from start, 4x"

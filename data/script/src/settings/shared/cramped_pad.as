@@ -28,6 +28,7 @@ namespace Global { namespace CrampedPad {
     int AirPlantMinTurrets = 10;     // AIR: turret sites the plant's ground must hold (T2HalfSupport builds 10 first)
     float AirPlantSeparation = 192.0f; // AIR: from an advanced fusion, instead of EcoFactorySeparation (384)
     float SlopeLimit = 14.0f;        // a bay this much higher or lower than a site it touches is not level
+    float LevelScoreShare = 0.85f;   // a leveller pad must keep this share of the best site's score
     float ReachElmos = 128.0f;       // TECH: a constructor must get this close to the pad centre
     float LabRadius = 640.0f;        // TECH: the T2 bot lab within this of the pad centre
     int LabMinTurrets = 6;           // TECH: pad turrets that must reach the T2 bot lab
