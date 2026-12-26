@@ -11,6 +11,11 @@ namespace SeaOperations {
         string key;
         int defId=-1, body=-1, created=0, ordered=-100000, target=-999, nativeUntil=0;
         int search=0, retry=0, serial=0, sampleFrame=0, sampleTarget=-1, pursuitStart=0;
+        int targetSince=-1000000000, targetSeen=-1000000000;
+        int targetDefinitionId=-1, targetRank=-1;
+        bool targetUrgent=false, targetSubmarine=false;
+        float targetCost=0;
+        AIFloat3 targetPosition=AIFloat3(-1,0,-1);
         bool released=false;
         bool holdingFireline=false;
         int replacementReleased=-1, replacementSince=-1;
@@ -44,6 +49,7 @@ namespace SeaOperations {
         AIFloat3 position;
     }
     array<Contact> contactSnapshot;
+    int contactSnapshotFrame=-100000;
     dictionary byKey, memberGroup;
     dictionary persistentEscortVips;
     dictionary escortAssignmentLog;
@@ -53,6 +59,14 @@ namespace SeaOperations {
         int index=-1;
         if (!byKey.get(""+serial,index) || index<0 || uint(index)>=groups.length()) return null;
         return groups[index];
+    }
+    void RememberTarget(Cohort@ group, CCircuitDef@ definition, int rank, bool submarine,
+        bool urgent, float cost, const AIFloat3 &in position) {
+        group.targetSeen=ai.frame;
+        group.targetDefinitionId=definition is null ? -1 : int(definition.id);
+        group.targetRank=rank; group.targetUrgent=urgent;
+        group.targetSubmarine=submarine; group.targetCost=cost;
+        group.targetPosition=position;
     }
     string Cell(int body, int defId, int x, int z) { return ""+body+":"+defId+":"+x+":"+z; }
     bool Failed(Cohort@ g,int id) {
@@ -113,6 +127,12 @@ namespace SeaOperations {
         if ((name=="armpt" || name=="corpt") && SeaCombat::JointSeaActive()) return false;
         return name=="armpt" || name=="corpt" || name=="coresupp" || name=="legnavyscout";
     }
+    bool PatrolScout(CCircuitUnit@ unit) {
+        if (unit is null) return false;
+        if (SeaCombat::T1ScoutHull(unit.circuitDef))
+            return SeaCombat::ScoutBoat(unit);
+        return PatrolScout(unit.circuitDef);
+    }
     bool NativeSurfaceDef(const CCircuitDef@ d) {
         if (d is null) return false;
         return SeaMath::NativeSurfaceHull(Global::RoleSettings::Sea::NativeSurfaceCombat,
@@ -164,7 +184,30 @@ namespace SeaOperations {
             if (groups[i].escortGuard !is null && !groups[i].escortGuard.IsDead()) groups[i].escortGuard.Abort();
         }
         groups.resize(0); repairSites.resize(0); contactSnapshot.resize(0);
+        contactSnapshotFrame=-100000;
         byKey.deleteAll(); memberGroup.deleteAll(); persistentEscortVips.deleteAll(); nextSerial=0;
+    }
+    int CaptureContacts() {
+        if (contactSnapshotFrame==ai.frame) return int(contactSnapshot.length());
+        const int contacts=aiBattle.GetSeaForceCount();
+        contactSnapshot.resize(contacts);
+        for (int i=0;i<contacts;++i) {
+            Contact copy;
+            copy.id=aiBattle.GetSeaForceId(i);
+            copy.definitionId=aiBattle.GetSeaForceDefId(i);
+            copy.body=aiBattle.GetSeaForceBody(i);
+            copy.flags=aiBattle.GetSeaForceFlags(i);
+            copy.cost=aiBattle.GetSeaForceCost(i);
+            copy.position=aiBattle.GetSeaForcePos(i);
+            copy.owner=aiBattle.GetSeaForceTeam(i);
+            contactSnapshot[i]=copy;
+        }
+        contactSnapshotFrame=ai.frame;
+        return contacts;
+    }
+    int RefreshContacts() {
+        contactSnapshotFrame=-100000;
+        return CaptureContacts();
     }
     void Census() {
         // Persistent unit->cohort leases avoid reshuffling every second. A
@@ -571,7 +614,7 @@ namespace SeaOperations {
             && !SeaSubmarines::Handles(lead.circuitDef))
             CapSharedAttackRoute(g.defId,points);
         if (!withdrawing && !SeaSubmarines::Handles(lead.circuitDef))
-            CoverageLanes::NavalOffshoreRoute(points,g.body);
+            CoverageLanes::NavalOffshoreRoute(points,g.body,true);
         if (points.length()<2) {
             if (!withdrawing) return false;
             // Failed escape must still cancel the old advance. A zero-length
@@ -681,17 +724,28 @@ namespace SeaOperations {
     // allowed, no engine chase). Re-issued only when the code or the point
     // changes by more than 256 elmos, within the census route budget.
     // code -12 gather, -13 fall back to the rally (a MOVE withdrawal),
-    // -14 regroup at the squad's group point, -16 tactical pressure hold.
+    // -14 regroup at the safe stage rally, -16 tactical pressure hold.
+    bool SquadRouteMoving(Cohort@ g) {
+        if (g is null || g.route is null || g.route.IsDead()) return false;
+        for (uint i=0;i<g.ids.length();++i) {
+            CCircuitUnit@ unit=ai.GetTeamUnit(g.ids[i]);
+            if (unit !is null && unit.task is g.route && !g.route.IsAtEnd(unit)) return true;
+        }
+        return false;
+    }
     void SquadHold(Cohort@ g,const AIFloat3 &in point,int code) {
         // An arrived fall back becomes an ordinary gathering cohort.
         if (g.target==-13 && code==-12 && MapHelpers::SqDist(g.centre,point)<=384.0f*384.0f) g.target=-12;
-        const float arrival=Global::RoleSettings::Sea::SquadGatherRadius;
+        const float arrival=(code==-14 || code==-16)
+            ? Global::RoleSettings::Sea::SquadRegroupArrivalRadius
+            : Global::RoleSettings::Sea::SquadGatherRadius;
         const bool outside=MapHelpers::SqDist(g.centre,point)>arrival*arrival;
         const bool stale=(code==-12 || code==-13)
             && outside
             && ai.frame-g.ordered>=Global::RoleSettings::Sea::SquadGatherRouteRefreshSeconds*SECOND;
         const bool sameHold=!stale && (g.target==code || (code==-12 && g.target==-13))
-            && g.route !is null && !g.route.IsDead() && MapHelpers::SqDist(g.goal,point)<=256.0f*256.0f;
+            && g.route !is null && !g.route.IsDead() && MapHelpers::SqDist(g.goal,point)<=256.0f*256.0f
+            && !SeaMath::SquadHoldReissue(outside,code,SquadRouteMoving(g));
         if (sameHold || ai.frame<g.retry || routeBudget<=0) return;
         if (stale && ai.frame-g.ordered>=Global::RoleSettings::Sea::SquadGatherRouteRefreshSeconds*SECOND)
             GenericHelpers::LogUtil("[SEA][SquadRoute] refresh cohort="+g.serial+" n="+g.ids.length()
@@ -1022,6 +1076,7 @@ namespace SeaOperations {
         }
     }
     void LogState() {
+        if (LOG_LEVEL < 2) return;
         if (ai.frame<stateLog) return;
         stateLog=ai.frame+60*SECOND;
         dictionary targetOf;
@@ -1097,27 +1152,15 @@ namespace SeaOperations {
         }
         BuildTaskForces();
         BuildFlagshipEscorts();
-        const int contacts=aiBattle.GetSeaForceCount(); // legal SEA extension; AIR snapshot unchanged
+        const int contacts=CaptureContacts(); // legal SEA extension; AIR snapshot unchanged
         // Copy the immutable census once. Every cohort previously crossed the
         // AngelScript/native boundary several times for the same contacts,
         // making late-game cost proportional to groups * contacts * bindings.
         // Retaining this value array avoids reallocation while preserving the
         // native ID order and every target decision.
-        if (int(contactSnapshot.length())<contacts) contactSnapshot.resize(contacts);
-        for (int i=0;i<contacts;++i) {
-            Contact copy;
-            copy.id=aiBattle.GetSeaForceId(i);
-            copy.definitionId=aiBattle.GetSeaForceDefId(i);
-            copy.body=aiBattle.GetSeaForceBody(i);
-            copy.flags=aiBattle.GetSeaForceFlags(i);
-            copy.cost=aiBattle.GetSeaForceCost(i);
-            copy.position=aiBattle.GetSeaForcePos(i);
-            if (SeaDebug::Active()) copy.owner=aiBattle.GetSeaForceTeam(i);
-            contactSnapshot[i]=copy;
-        }
-        if (int(contactSnapshot.length())>contacts) contactSnapshot.resize(contacts);
         SeaSubmarines::BuildSquads(contacts);
         SeaSquads::Build(contacts);
+        SeaCombat::ObserveActiveNativeFleets();
         // D-348: at most FleetRoutesPerTick combat re-routes per census, and the
         // loop starts at a rotating offset so the budget never starves the same
         // groups. Skipped groups are reconsidered on the next census (1 s).
@@ -1171,6 +1214,11 @@ namespace SeaOperations {
             bool bestTargetInRange=false;
             CCircuitDef@ targetDef=null; int targetFlags=0;
             bool scoutExposed=false;
+            bool heldTargetVisible=false, heldTargetUrgent=false, heldTargetSub=false;
+            int heldTargetFlags=0, heldTargetRank=-1;
+            float heldNearest=1e30f, heldEnemyCost=0;
+            AIFloat3 heldGoal=g.centre, heldTargetPosition=g.centre;
+            CCircuitDef@ heldTargetDef=null;
             // D-341: armed enemy hovers in the screen radius, and whether one is
             // inside this hull's evade reach. Decided after the pass, against
             // the cohort's local strength, so one hover cannot move a fleet.
@@ -1180,6 +1228,11 @@ namespace SeaOperations {
             AIFloat3 goal=g.centre, targetPosition=g.centre;
             const float radius=Global::RoleSettings::Sea::FleetScreenRadius;
             const bool hoverBlind=Global::RoleSettings::Sea::HoverBlindHulls.find(def.GetName())>=0;
+            const bool committedSubmarineTarget=submarine && g.target>=0
+                && (ai.frame-g.targetSince
+                    <Global::RoleSettings::Sea::SubmarineTargetCommitSeconds*SECOND
+                    || ai.frame-g.targetSeen
+                    <Global::RoleSettings::Sea::SubmarineTargetSignalGraceSeconds*SECOND);
             // KI-611: hulls that cannot out-trade a hover step away from one;
             // gun hulls that outrange it kite instead (HoverKite below).
             const bool hoverEvade=Global::RoleSettings::Sea::HoverEvade && !scout && !submarine;
@@ -1236,6 +1289,10 @@ namespace SeaOperations {
                             if (!outTrades && dist<reach*reach) hoverExposed=true;
                         }
                     }
+                }
+                if (committedSubmarineTarget && contactSnapshot[i].id!=g.target) {
+                    SeaDebug::Reject(row,"committed submarine target");
+                    continue;
                 }
                 if ((flags&2)!=0 && !subWeapon) { SeaDebug::Reject(row,"no anti-sub weapon"); continue; }
                 // D-301: torpedoes cannot hit hovers; only surface guns engage them.
@@ -1297,6 +1354,15 @@ namespace SeaOperations {
                 }
                 float score=SeaMath::ObjectiveScore(flags,candidate !is null && candidate.GetBuildSpeed()>0,
                     contactSnapshot[i].cost,sqrt(dist),urgent,id==g.target);
+                score=SeaMath::HoverObjectiveScore(score,(flags&512)!=0,
+                    Global::RoleSettings::Sea::HoverTargetMultiplier);
+                if(squad && !urgent)
+                    score=SeaMath::LaneObjectiveScore(score,SeaSquads::LaneDistance(g.body,p),
+                        Global::RoleSettings::Sea::FleetOwnLaneTargetMultiplier);
+                if(squad && !urgent)
+                    score=SeaMath::OpponentObjectiveScore(score,contactSnapshot[i].owner,
+                        SeaSquads::OpponentTeamAt(g.body,p),
+                        Global::RoleSettings::Sea::FleetOtherOpponentMultiplier);
                 if (mobile && candidate.GetBuildSpeed()<=0) {
                     // D-301: an armed warship inside either side's reach is the
                     // fight in front of us; it outranks a distant yard.
@@ -1317,6 +1383,13 @@ namespace SeaOperations {
                 const float targetCost=contactSnapshot[i].cost;
                 const bool inRange=mobile && candidate.GetBuildSpeed()<=0 && ownRange>0
                     && dist<=ownRange*ownRange;
+                if (id==g.target && submarine) {
+                    g.targetSeen=ai.frame;
+                    heldTargetVisible=true; heldTargetUrgent=urgent; heldTargetSub=(flags&2)!=0;
+                    heldTargetFlags=flags; heldTargetRank=targetRank;
+                    heldNearest=dist; heldEnemyCost=targetCost;
+                    heldGoal=p; heldTargetPosition=p; @heldTargetDef=candidate;
+                }
                 if (row !is null) row.metrics+=";rank="+targetRank+";score="+score
                     +";distance_sq="+dist+";range="+ownRange+";in_range="+inRange+";urgent="+urgent;
                 const bool samePriority=urgent==targetUrgent;
@@ -1347,6 +1420,33 @@ namespace SeaOperations {
                     for (uint c=0;c<debug.candidateCount;++c)
                         if (debug.candidates[c].id==target) debug.candidates[c].reason="selected";
                 }
+            }
+            const int targetCommitFrames=heldTargetVisible
+                ? ai.frame-g.targetSince : ai.frame-g.targetSeen;
+            const int targetCommitSeconds=heldTargetVisible
+                ? Global::RoleSettings::Sea::SubmarineTargetCommitSeconds
+                : Global::RoleSettings::Sea::SubmarineTargetSignalGraceSeconds;
+            if (submarine && !SeaSubmarines::BattleRear(g)
+                && (heldTargetVisible || g.targetPosition.x>=0)
+                && SeaMath::HoldCommittedSubmarineTarget(targetCommitFrames,
+                    targetCommitSeconds,
+                    g.target,target,
+                    heldTargetVisible ? heldTargetUrgent : g.targetUrgent,targetUrgent)) {
+                target=g.target; targetUrgent=g.targetUrgent;
+                if (heldTargetVisible) {
+                    goal=heldGoal; targetPosition=heldTargetPosition;
+                    targetSub=heldTargetSub; targetUrgent=heldTargetUrgent;
+                    targetFlags=heldTargetFlags; nearest=heldNearest;
+                    enemyCost=heldEnemyCost; bestTargetRank=heldTargetRank;
+                    @targetDef=heldTargetDef;
+                } else {
+                    goal=g.goal; targetPosition=g.targetPosition;
+                    targetSub=g.targetSubmarine; targetFlags=128|(targetSub ? 2 : 0);
+                    nearest=MapHelpers::SqDist(g.centre,targetPosition);
+                    enemyCost=g.targetCost; bestTargetRank=g.targetRank;
+                    @targetDef=g.targetDefinitionId>=0 ? ai.GetCircuitDef(g.targetDefinitionId) : null;
+                }
+                SeaDebug::Outcome(g.key,"retain committed submarine target");
             }
             if (SeaSubmarines::BattleRear(g)) {
                 const int pairedTarget=SeaSubmarines::BattleTarget(g);
@@ -1427,7 +1527,10 @@ namespace SeaOperations {
                         continue;
                     }
                 }
+                if (g.target!=target) g.targetSince=ai.frame;
                 g.target=target;
+                if (target>=0) RememberTarget(g,targetDef,bestTargetRank,targetSub,
+                    targetUrgent,enemyCost,targetPosition);
                 if (g.route !is null && !g.route.IsDead())
                     g.route.SetNavalTarget(canPrioritize ? target : -1);
                 if (routeChanged) GenericHelpers::LogUtil("[SEA][Fleet] "+def.GetName()+" n="+g.ids.length()
@@ -1636,7 +1739,10 @@ namespace SeaOperations {
                     && (g.route is null || g.route.IsDead()
                         || MapHelpers::SqDist(g.goal,battleStation)>96.0f*96.0f)) {
                     if (Route(g,battleStation,false,false,false,true,target<0)) {
+                        if (g.target!=(target>=0 ? target : -18)) g.targetSince=ai.frame;
                         g.target=target>=0 ? target : -18;
+                        if (target>=0) RememberTarget(g,targetDef,bestTargetRank,targetSub,
+                            targetUrgent,enemyCost,targetPosition);
                         if (g.route !is null && !g.route.IsDead())
                             g.route.SetNavalTarget(target>=0 ? target : -1);
                         GenericHelpers::LogUtil("[SEA][SubBattle] rear="+g.serial
@@ -1685,6 +1791,8 @@ namespace SeaOperations {
                     // engaged owners firing; fresh hulls build a separate line.
                     if (bait || g.health<.7f || advantage<.85f)
                         SeaSubmarines::OpenReplacement(g,targetPosition,AiMax(enemyCost,localEnemy+enemySubs));
+                    if (target>=0) RememberTarget(g,targetDef,bestTargetRank,targetSub,
+                        targetUrgent,enemyCost,targetPosition);
                     SeaSubmarines::HoldFireline(g,target);
                     continue;
                 }
@@ -1816,9 +1924,27 @@ namespace SeaOperations {
                     }
                     continue;
                 }
-                // Only untargeted submarines secure shores. Observed ships,
-                // then naval factories, preempt the perimeter on the next tick.
-                if (submarine && SeaSubmarines::Perimeter(g,def)) continue;
+                // Once T2 combat retires T1 hull production, surviving T1
+                // submarines return to the anchor where their cohort was
+                // formed. They still respond to contacts, but do not spend the
+                // rest of the game offensive pathing with an empty target.
+                if (submarine && SeaSubmarines::RetiredHomeDefense(def)) {
+                    const bool anchored=aiBattle.WaterBody(g.anchor,false)==g.body;
+                    if (!anchored || g.target!=-21 || MapHelpers::SqDist(g.goal,g.anchor)>256.0f*256.0f
+                        || g.route is null || g.route.IsDead()) {
+                        if (anchored && Route(g,g.anchor,true,false,true,true,false)) {
+                            g.target=-21; g.route.SetNavalTarget(-1);
+                        }
+                    }
+                    SeaDebug::Outcome(g.key,"retired T1 submarine home defense");
+                    continue;
+                }
+                // T1 submarines secure shores. T2 battle cohorts keep moving
+                // offensively even when the 4+1 pair is incomplete; grouping
+                // improves the attack but is no longer a permission gate.
+                if (submarine && !SeaSubmarines::BattleMember(g)
+                    && !Global::RoleSettings::Sea::SubmarineAdvanceWithoutTarget
+                    && SeaSubmarines::Perimeter(g,def)) continue;
                 AIFloat3 screen;
                 if (!fleetMember && !scout && SeaInvasion::Screen(g.body,g.defId,screen)) {
                     // A blocked untouched factory can move its reservation.
@@ -1908,6 +2034,8 @@ namespace SeaOperations {
             if (submarine && target>=0 && !SeaSubmarines::OutsideStaticTorpedoes(goal)) {
                 if (fireline && engaged) {
                     SeaSubmarines::OpenReplacement(g,targetPosition,AiMax(enemyCost,localEnemy+enemySubs));
+                    if (target>=0) RememberTarget(g,targetDef,bestTargetRank,targetSub,
+                        targetUrgent,enemyCost,targetPosition);
                     SeaSubmarines::HoldFireline(g,target); continue;
                 }
                 // Reject the exposed firing approach, not the entire sea.
@@ -1931,7 +2059,10 @@ namespace SeaOperations {
             if (routeBudget<=0) continue;
             --routeBudget;
             if (Route(g,goal,false,scout,false,transit,target<0)) {
+                if (g.target!=target) g.targetSince=ai.frame;
                 g.target=target;
+                if (target>=0) RememberTarget(g,targetDef,bestTargetRank,targetSub,
+                    targetUrgent,enemyCost,targetPosition);
                 if (squad && !targetUrgent && SeaSquads::IsLead(g)) SeaSquads::SetTarget(g,target,goal);
                 if (target>=0 && targetSub && (targetFlags&128)==0) AntiSubFormation(g,targetPosition);
                 if (g.route !is null) {

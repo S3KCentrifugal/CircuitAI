@@ -65,6 +65,25 @@ void CDefendTask::SetNavalCombat(const SNavalCombat& value)
 	}
 }
 
+void CDefendTask::SetPosition(const AIFloat3& pos)
+{
+	if (position.SqDistance2D(pos) <= SQUARE(32.f)) return;
+	position = pos;
+	if (navalCombat.defend) navalCombat.home = pos;
+	CCircuitAI* circuit = manager->GetCircuit();
+	const int timeout = circuit->GetLastFrame() + FRAMES_PER_SEC * 60;
+	for (CCircuitUnit* unit : units) {
+		if (unit == nullptr || unit->IsDead() || unit->GetTask() != this
+			|| unit->Blocker() != nullptr) continue;
+		const CCircuitDef* def = unit->GetCircuitDef();
+		if (def == nullptr || (!def->IsFloater() && !def->IsSurfer()
+			&& !def->IsSubmarine())) continue;
+		unit->CmdSetTarget(nullptr);
+		unit->CmdMoveTo(position, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
+		unit->CmdWantedSpeed(FormationMoveSpeed());
+	}
+}
+
 void CDefendTask::SetAttackFocus(const AIFloat3& pos, float radius)
 {
     attackFocus = geom::is_valid(pos) ? pos : AIFloat3(-1.f, 0.f, -1.f);
@@ -117,18 +136,25 @@ void CDefendTask::Start(CCircuitUnit* unit)
 {
 	CCircuitAI* circuit = manager->GetCircuit();
 	CTerrainManager* terrainMgr = circuit->GetTerrainManager();
-	AIFloat3 pos = geom::get_radial_pos(position, SQUARE_SIZE * 32);
+	const CCircuitDef* def = unit->GetCircuitDef();
+	const bool naval = def != nullptr
+		&& (def->IsFloater() || def->IsSurfer() || def->IsSubmarine());
+	const bool compactNavalGather = IsGather() && navalCombat.defend && def != nullptr
+		&& naval;
+	AIFloat3 pos = geom::get_radial_pos(position,
+		SQUARE_SIZE * (compactNavalGather ? 8 : 32));
 	CTerrainManager::CorrectPosition(pos);
-	AIFloat3 freePos = terrainMgr->FindBuildSite(unit->GetCircuitDef(), pos, 300.0f, UNIT_NO_FACING, true);
-//	AIFloat3 freePos = terrainMgr->FindSpringBuildSite(unit->GetCircuitDef(), pos, 300.0f, UNIT_NO_FACING);
-	pos = geom::is_valid(freePos) ? freePos : pos;
+	if (!compactNavalGather) {
+		AIFloat3 freePos = terrainMgr->FindBuildSite(unit->GetCircuitDef(), pos, 300.0f, UNIT_NO_FACING, true);
+		// AIFloat3 freePos = terrainMgr->FindSpringBuildSite(unit->GetCircuitDef(), pos, 300.0f, UNIT_NO_FACING);
+		pos = geom::is_valid(freePos) ? freePos : pos;
+	}
 
 	TRY_UNIT(circuit, unit,
 		// Standoff hulls acquire fire targets only through SET_TARGET. FIGHT
 		// is retained for legacy/land squads, but would independently target
 		// nearby ships and override naval kite decisions.
-		if (unit->GetCircuitDef()->GetStandoff() > 0.f
-				&& (unit->GetCircuitDef()->IsFloater() || unit->GetCircuitDef()->IsSurfer())) {
+		if (naval) {
 			unit->CmdMoveTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY,
 					circuit->GetLastFrame() + FRAMES_PER_SEC * 60);
 		} else {
@@ -157,11 +183,12 @@ void CDefendTask::Update()
 		 * quota.attackWait promotes any squad that has waited that long and is
 		 * at least the base attack quota - a wave now beats parity never.
 		 */
-		const float waitSec = militaryMgr->GetAttackWaitSeconds();
+		const bool naval = GetNavalCombat().localRadius > 0.f;
+		const float waitSec = militaryMgr->GetAttackWaitSeconds(naval);
 		const int frame = manager->GetCircuit()->GetLastFrame();
 		const bool waitedOut = !IsGather() && (waitSec > 0.f) && (promote == FightType::ATTACK)
 				&& (frame - createdFrame > int(waitSec * FRAMES_PER_SEC))
-				&& (attackPower >= militaryMgr->GetMinAttackers());
+				&& (attackPower >= militaryMgr->GetMinAttackers(naval));
 		if (waitedOut) {
 			manager->GetCircuit()->LOG("DEFEND: squad of %i waited %.0fs at power %.0f (needed %.0f); attacking anyway",
 					int(units.size()), float(frame - createdFrame) / FRAMES_PER_SEC, attackPower, maxPower);
@@ -220,7 +247,8 @@ void CDefendTask::Update()
 			position = rally;
 			const float contactRange = highestRange * 1.1f;
 			if (hasEnemy && GetTarget() != nullptr
-					&& rally.SqDistance2D(GetTarget()->GetPos()) <= SQUARE(contactRange)) {
+					&& (leader->SurfaceMicro() ? leader->GetPos(frame) : rally)
+						.SqDistance2D(GetTarget()->GetPos()) <= SQUARE(contactRange)) {
 				Attack(frame);
 			} else {
 				const int timeout = frame + FRAMES_PER_SEC * 20;

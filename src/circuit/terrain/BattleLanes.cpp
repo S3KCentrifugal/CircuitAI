@@ -26,6 +26,7 @@
 #include "terrain/TerrainData.h"
 #include "terrain/TerrainCorridor.h"
 #include "terrain/LaneRaster.h"
+#include "terrain/field/PreviewRoute.h"
 #include "terrain/FieldService.h"
 #include "terrain/field/FieldCorridors.h"
 #include "util/GameAttribute.h"
@@ -565,6 +566,29 @@ AIFloat3 CBattleAnalysis::GetLanePoint(int i, float share) const
 	return r;
 }
 
+std::vector<AIFloat3> CBattleAnalysis::GetPreviewRoute(const AIFloat3& from, const AIFloat3& to,
+		int cls, int radius, int snap) const
+{
+	const auto& terrain = circuit->GetGameAttribute()->GetTerrainData();
+	const auto& slopes = terrain.GetSlopeMap();
+	const int sw = terrain.GetSlopeMapXSize();
+	const auto* area = circuit->GetTerrainManager()->GetAreaData();
+	const int width = CTerrainManager::GetTerrainWidth(), depth = CTerrainManager::GetTerrainHeight();
+	const auto inside = [width, depth](const AIFloat3& p) {
+		return p.x >= 0 && p.z >= 0 && p.x < width && p.z < depth;
+	};
+	if (!inside(from) || !inside(to) || sw < width / 16 || !area || area->heightMapXSize < width / 8 ||
+			(cls != L_HOVER && cls != L_LAND && cls != L_NAVAL)) return {};
+	const field::PreviewTerrain passCell{slopes, area->heightMap, sw,
+			static_cast<int>(area->heightMapXSize), field::FieldClassOfLane(cls)};
+	const auto path = field::PreviewRoute(width, depth, {static_cast<int>(from.x), static_cast<int>(from.z)},
+			{static_cast<int>(to.x), static_cast<int>(to.z)}, radius, snap, passCell);
+	std::vector<AIFloat3> result;
+	result.reserve(path.size());
+	for (const auto p : path) result.emplace_back(static_cast<float>(p.x), 0.f, static_cast<float>(p.z));
+	return result;
+}
+
 std::vector<AIFloat3> CBattleAnalysis::GetTerrainRoute(const AIFloat3& from, const AIFloat3& to,
         int cls, float landCost, float waterCost, float threatWeight, float maxWaterThreat)
 {
@@ -609,17 +633,24 @@ std::vector<AIFloat3> CBattleAnalysis::GetTerrainRoute(const AIFloat3& from, con
 
 std::vector<AIFloat3> CBattleAnalysis::GetDistributedRoute(const AIFloat3& from,const AIFloat3& to,
         const AIFloat3& axisFrom,const AIFloat3& axisTo,int cls,float share,int seats,
-        float tolerance,float spacingWeight,float resourceWeight) {
+        float tolerance,float spacingWeight,float resourceWeight,float depthWeight) {
     EnsureGrid();
     if(!laneTerrain) CaptureLaneRequest(1,0.f,0.f,1.f,0.f,1.f,0);
     const auto started=LaneClock::now();
     std::vector<lane::Point> resources;
-    for(const auto& cluster:circuit->GetMetalManager()->GetClusters())
+    constexpr int minimumSpots=2;
+    resources.reserve(circuit->GetMetalManager()->GetClusters().size());
+    for (const auto& cluster: circuit->GetMetalManager()->GetClusters()) {
+        // A lone mex is too weak an objective to bend every strategic SEA lane.
+        // The solver receives actual cluster centroids so multi-mex chains still
+        // spread lanes through valuable parts of the map.
+        if (int(cluster.idxSpots.size())<minimumSpots) continue;
         resources.emplace_back(cluster.weightCentr.x,cluster.weightCentr.y,cluster.weightCentr.z);
+    }
     lane::Solver solver(*laneTerrain,laneSettings);
     const auto cells=solver.DistributedRoute({from.x,from.y,from.z},{to.x,to.y,to.z},
         {axisFrom.x,axisFrom.y,axisFrom.z},{axisTo.x,axisTo.y,axisTo.z},cls,share,seats,
-        tolerance,spacingWeight,resourceWeight,resources);
+        tolerance,spacingWeight,resourceWeight,resources,depthWeight);
     std::vector<AIFloat3> result;result.reserve(cells.size());
     for(int c:cells)result.push_back(CellPos(c));
     circuit->LOG("[CoverageLane] team=%i class=%i share=%.4f seats=%i points=%i solve_ms=%.3f expanded=%llu",

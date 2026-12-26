@@ -3,6 +3,7 @@
 // the native commander route or issue unit orders. See KI-670.
 #include "lanes.as"
 #include "../presentation/widget_link.as"
+#include "../sea/sea_layout.as"
 
 namespace CoverageLanes {
     bool loaded=false, enabled=false, frontPublished=false;
@@ -93,7 +94,9 @@ namespace CoverageLanes {
         array<Team::Roster::Entry@>@ result=Team::Roster::WithRole(role);
         bool found=false;
         for(uint i=0;i<result.length();++i)if(result[i].teamId==ai.teamId)found=true;
-        if(!found && Global::AISettings::Role==role) {
+        if(!found && (Global::AISettings::Role==role
+            || (role==AiRole::SEA && SeaLayout::PolicyActive()
+                && Global::AISettings::Role==AiRole::TACTICAL))) {
             Team::Roster::Entry@ self=Team::Roster::Entry();
             self.teamId=ai.teamId;self.role=role;self.startPos=Global::Map::StartPos;
             self.startFactory=Global::AISettings::StartFactory;
@@ -139,13 +142,93 @@ namespace CoverageLanes {
         }
         return point;
     }
-    void NavalOffshoreRoute(array<AIFloat3>& inout points,int body) {
+    bool NavalSegmentOpen(const AIFloat3& in a,const AIFloat3& in b,int body) {
+        const float distance=sqrt(MapHelpers::SqDist(a,b));
+        const int samples=AiMax(1,int(distance/64.f)+1);
+        for(int i=1;i<samples;++i) {
+            const float t=float(i)/float(samples);
+            const AIFloat3 p(a.x+(b.x-a.x)*t,0.f,a.z+(b.z-a.z)*t);
+            if(aiBattle.Height(p)>=-8.f || aiBattle.WaterBody(p,false)!=body
+                || !aiBattle.IsPassable(p,Lanes::NAVAL)) return false;
+        }
+        return true;
+    }
+    void NormaliseNavalRoute(array<AIFloat3>& inout points,int body) {
+        if(points.length()<4)return;
+        const int farthestLookahead=AiMax(24,
+            AiMin(128,Global::RoleSettings::Sea::SeaLaneSimplifyLookahead));
+        array<AIFloat3> simple;
+        simple.insertLast(points[0]);
+        uint from=0;
+        while(from+1<points.length()) {
+            const uint last=points.length()-1;
+            uint next=from+1;
+            const uint limit=uint(AiMin(int(last),int(from)+farthestLookahead));
+            for(uint candidate=limit;candidate>from+1;--candidate) {
+                if(!NavalSegmentOpen(points[from],points[candidate],body))continue;
+                next=candidate;
+                break;
+            }
+            simple.insertLast(points[next]);
+            from=next;
+        }
+        points=simple;
+    }
+    void SmoothNavalRoute(array<AIFloat3>& inout points,int body) {
+        if(points.length()<3)return;
+        array<AIFloat3> smooth;
+        smooth.insertLast(points[0]);
+        const int samples=6;
+        for(uint i=0;i+1<points.length();++i) {
+            const AIFloat3 p0=points[i==0 ? i : i-1];
+            const AIFloat3 p1=points[i];
+            const AIFloat3 p2=points[i+1];
+            const AIFloat3 p3=points[i+2<points.length() ? i+2 : i+1];
+            array<AIFloat3> curve;
+            AIFloat3 previous=smooth[smooth.length()-1];
+            bool open=true;
+            for(int sample=1;sample<=samples;++sample) {
+                const float t=float(sample)/float(samples), t2=t*t, t3=t2*t;
+                AIFloat3 q=.5f*((2.f*p1)
+                    +(-p0+p2)*t
+                    +(2.f*p0-5.f*p1+4.f*p2-p3)*t2
+                    +(-p0+3.f*p1-3.f*p2+p3)*t3);
+                q.x=AiMax(AiMin(p1.x,p2.x),AiMin(AiMax(p1.x,p2.x),q.x));
+                q.z=AiMax(AiMin(p1.z,p2.z),AiMin(AiMax(p1.z,p2.z),q.z));
+                if(!NavalSegmentOpen(previous,q,body)) { open=false; break; }
+                curve.insertLast(q); previous=q;
+            }
+            if(open) {
+                for(uint sample=0;sample<curve.length();++sample)smooth.insertLast(curve[sample]);
+            } else if(NavalSegmentOpen(smooth[smooth.length()-1],p2,body)) {
+                smooth.insertLast(p2);
+            } else {
+                for(uint waypoint=i+1;waypoint<points.length();++waypoint) {
+                    if(MapHelpers::SqDist(smooth[smooth.length()-1],points[waypoint])<1.f)continue;
+                    smooth.insertLast(points[waypoint]);
+                }
+                points=smooth;
+                return;
+            }
+        }
+        points=smooth;
+    }
+    void NavalOffshoreRoute(array<AIFloat3>& inout points,int body,bool normalise=false) {
         const float clearance=Global::RoleSettings::Sea::SeaLaneShoreClearance;
         if(clearance<=0 || points.length()<3)return;
         // Endpoints may be a harbor mouth or a live contact at shore; only
         // interior lane geometry is shifted. Combat still closes to its target.
         for(uint i=1;i+1<points.length();++i)
             points[i]=NavalOffshorePoint(points[i],body,clearance);
+        // Offshore correction is point-local and can turn adjacent 64-elmo
+        // samples around opposite sides of a shoreline. Collapse only spans
+        // whose full naval water line is passable; real channels and islands
+        // still retain every necessary bend. The look-ahead bounds cost to
+        // 24 samples per retained vertex (one refresh per lane, not per frame).
+        if(normalise) {
+            NormaliseNavalRoute(points,body);
+            SmoothNavalRoute(points,body);
+        }
     }
     // The corridor a seat holds: the class's corridors in lateral order shared
     // by rank (distinct while there are at least as many corridors as seats).
@@ -164,6 +247,7 @@ namespace CoverageLanes {
     // same table from the same roster and field, so no message is needed.
     // With more seats than lanes, or without the table, the rank share applies.
     dictionary seatCorridor;            // team id string -> corridor id of the seat's fixed lane
+    dictionary otherSeatLanes;          // both movement classes of each ally's physical lane
     int seatRevision=-1, assignmentRevision=0;
     string seatRoster;
     bool seatsMatched=false;
@@ -174,6 +258,7 @@ namespace CoverageLanes {
     int ClassOfFactory(const string &in factory) { return UnitHelpers::IsT1VehicleLab(factory)?Lanes::LAND:Lanes::BOT; }
     bool ComputeSeats(const AIFloat3& in a,const AIFloat3& in b) {
         seatCorridor.deleteAll();
+        otherSeatLanes.deleteAll();
         array<Team::Roster::Entry@>@ entries=Seats(AiRole::FRONT);
         array<int> seatTeam,seatCls;array<float> seatLat;array<AIFloat3> seatStart;
         // the roster may hold only the others: this seat is added from its own settings
@@ -299,6 +384,10 @@ namespace CoverageLanes {
             const int id=seatCls[uint(i-1)]==Lanes::LAND?laneLand[uint(j-1)]:laneBot[uint(j-1)];
             if(id<0){seatCorridor.deleteAll();return false;}   // only an unusable lane was left for a seat
             seatCorridor.set(""+seatTeam[uint(i-1)],int64(id));
+            if(seatTeam[uint(i-1)]!=ai.teamId) {
+                if(laneLand[uint(j-1)]>=0)otherSeatLanes.set(""+laneLand[uint(j-1)],true);
+                if(laneBot[uint(j-1)]>=0)otherSeatLanes.set(""+laneBot[uint(j-1)],true);
+            }
         }
         GenericHelpers::LogUtil("[CoverageLane] seats matched: "+m+" seats over "+L+" physical lanes ("+allLat.length()+" corridors)",1);
         return true;
@@ -354,6 +443,44 @@ namespace CoverageLanes {
     // on a profile without the field, the area-quantile solver remains the
     // fallback (KI-668 retires it once the corridor path is Played).
     int lastCorridor=-1;
+    class NavalRouteCache {
+        string key;
+        int frame=0;
+        array<AIFloat3> points;
+    }
+    array<NavalRouteCache@> navalRouteCache;
+    string NavalRouteKey(const AIFloat3& in from,const AIFloat3& in to,
+        const AIFloat3& in a,const AIFloat3& in b,float share,int seats) {
+        const int bucket=1024;
+        const int x=int(floor(from.x/float(bucket)))*bucket;
+        const int z=int(floor(from.z/float(bucket)))*bucket;
+        return x+","+z+":"+int(to.x)+","+int(to.z)+":"+int(a.x)+","+int(a.z)
+            +":"+int(b.x)+","+int(b.z)+":"+int(share*1000.f)+":"+seats;
+    }
+    array<AIFloat3>@ CopyRoute(const array<AIFloat3>& in source) {
+        array<AIFloat3>@ copy=array<AIFloat3>();
+        for(uint i=0;i<source.length();++i)copy.insertLast(source[i]);
+        return copy;
+    }
+    array<AIFloat3>@ CachedNavalRoute(const string &in key) {
+        int found=-1;
+        for(uint i=0;i<navalRouteCache.length();++i)
+            if(navalRouteCache[i].key==key) { found=int(i); break; }
+        if(found<0)return null;
+        navalRouteCache[found].frame=ai.frame;
+        return CopyRoute(navalRouteCache[found].points);
+    }
+    void CacheNavalRoute(const string &in key,const array<AIFloat3>& in points) {
+        NavalRouteCache@ entry=NavalRouteCache(); entry.key=key; entry.frame=ai.frame;
+        for(uint i=0;i<points.length();++i)entry.points.insertLast(points[i]);
+        if(navalRouteCache.length()>=8) {
+            int oldest=0;
+            for(uint i=1;i<navalRouteCache.length();++i)
+                if(navalRouteCache[i].frame<navalRouteCache[oldest].frame)oldest=int(i);
+            navalRouteCache.removeAt(oldest);
+        }
+        navalRouteCache.insertLast(@entry);
+    }
     // INV-237: a published front corridor is passable for its class along
     // every segment, sampled every 32 elmos on the field's own open-cell
     // raster (CorridorOpen, no snapping). The first and the last segment join
@@ -373,20 +500,92 @@ namespace CoverageLanes {
             }
         }
     }
+    bool PathPassable(const array<AIFloat3>& in points,int cls) {
+        if (points.length()<2) return false;
+        float previousHeight=0.0f;
+        bool previousLand=false, havePrevious=false;
+        for (uint i=1;i<points.length();++i) {
+            const AIFloat3 a=points[i-1],b=points[i];
+            const float length=sqrt(MapHelpers::SqDist(a,b));
+            const int steps=AiMax(1,int(length/32.0f)+1);
+            for (int step=0;step<=steps;++step) {
+                const float t=float(step)/float(steps);
+                const AIFloat3 p(a.x+(b.x-a.x)*t,0,a.z+(b.z-a.z)*t);
+                if (!aiBattle.IsPassable(p,cls)) return false;
+                const float height=aiBattle.Height(p);
+                const bool land=height>=0.0f;
+                if (havePrevious && abs(height-previousHeight)
+                        >32.0f*1.5f) return false;
+                previousHeight=height; previousLand=land; havePrevious=true;
+            }
+        }
+        return true;
+    }
+    bool MoveDefPathPassable(const array<AIFloat3>& in points,int cls) {
+        if (points.length()<2) return false;
+        for (uint i=1;i<points.length();++i) {
+            const AIFloat3 a=points[i-1],b=points[i];
+            const int steps=AiMax(1,int(sqrt(MapHelpers::SqDist(a,b))/32.0f)+1);
+            for (int step=0;step<=steps;++step) {
+                const float t=float(step)/float(steps);
+                const AIFloat3 p(a.x+(b.x-a.x)*t,0,a.z+(b.z-a.z)*t);
+                if (!aiBattle.IsPassable(p,cls)) return false;
+            }
+        }
+        return true;
+    }
     array<AIFloat3>@ Route(const AIFloat3& in from,const AIFloat3& in to,const AIFloat3& in a,
             const AIFloat3& in b,int cls,float share,int seats,int matched=-1) {
         lastCorridor=-1;
+        string navalKey="";
+        if(cls==Lanes::NAVAL) {
+            navalKey=NavalRouteKey(from,to,a,b,share,seats);
+            array<AIFloat3>@ cached=CachedNavalRoute(navalKey);
+            if(cached !is null)return cached;
+        }
         array<int>@ corridors=aiBattle.CorridorsForClass(cls,a,b,minWidth);
         if(cls!=Lanes::NAVAL)classCorridors.resize(0);   // the sea lanes (sea_lanes.as) route here too; the FRONT list is the land one
         const bool corridorSeatsDistinct=cls!=Lanes::NAVAL
             || SeaMath::NavalCorridorSeatsDistinct(int(corridors is null ? 0 : corridors.length()),seats);
-        if(corridors !is null && corridors.length()>0 && corridorSeatsDistinct) {
+        // NAVAL starts, ends and detours use the connected-water distributed
+        // solver, whose resource weight attracts the route through mex clusters.
+        // Land classes retain their field corridor geometry.
+        if(cls!=Lanes::NAVAL && corridors !is null && corridors.length()>0
+            && corridorSeatsDistinct) {
             if(cls!=Lanes::NAVAL)for(uint i=0;i<corridors.length();++i)classCorridors.insertLast(corridors[i]);
             // D-361: the matched lane when the seats were matched, else the rank share
             int pick=AiMin(int(corridors.length())-1,int(share*float(corridors.length())));
             for(uint i=0;i<corridors.length();++i)if(corridors[i]==matched)pick=int(i);
             lastCorridor=corridors[uint(pick)];
             array<AIFloat3>@ centre=aiBattle.CorridorCentre(lastCorridor,from,to);
+            // Only on a failed FRONT assignment, cached by frontKey. Try
+            // nearest free lanes before sharing. A ranked enemy start may
+            // be on a different island; never draw a straight leg to it.
+            if((centre is null || centre.length()<2) && (cls==Lanes::LAND || cls==Lanes::BOT)) {
+                const int original=lastCorridor;
+                const int n=int(corridors.length());
+                for(int pass=0;pass<4 && (centre is null || centre.length()<2);++pass) {
+                    for(int step=0;step<2*n-1;++step) {
+                        const int at=pick+(step%2==0 ? step/2 : -(step+1)/2);
+                        if(at<0 || at>=n || (step==0 && pass<2))continue;
+                        const int id=corridors[uint(at)];
+                        const bool taken=seatsMatched && otherSeatLanes.exists(""+id);
+                        if(taken!=(pass%2==1))continue;
+                        AIFloat3 goal=to;
+                        if(pass>=2) {
+                            const AIFloat3 first=aiBattle.CorridorPoint(id,0.f),last=aiBattle.CorridorPoint(id,1.f);
+                            if(first.x<0 || last.x<0)continue;
+                            goal=first.SqDistance2D(b)<last.SqDistance2D(b)?first:last;
+                        }
+                        @centre=aiBattle.CorridorCentre(id,from,goal);
+                        if(centre is null || centre.length()<2)continue;
+                        lastCorridor=id;
+                        GenericHelpers::LogUtil("[CoverageLane] retry team="+ai.teamId+" original="+original
+                            +" selected="+id+" shared="+taken+" corridorEnd="+(pass>=2),1);
+                        break;
+                    }
+                }
+            }
             if(centre !is null && centre.length()>=2) {
                 CheckPassable(centre,cls,lastCorridor);
                 if(cls==Lanes::NAVAL)NavalOffshoreRoute(centre,aiBattle.WaterBody(from,false));
@@ -400,8 +599,18 @@ namespace CoverageLanes {
             GenericHelpers::LogUtil("[CoverageLane] distributed NAVAL seats="+seats
                 +" corridors="+int(corridors.length())+" rank-share="+share,1);
         }
-        array<AIFloat3>@ route=aiBattle.GetDistributedRoute(from,to,a,b,cls,share,seats,tolerance,spacingWeight,resourceWeight);
-        if(cls==Lanes::NAVAL && route !is null)NavalOffshoreRoute(route,aiBattle.WaterBody(from,false));
+        const float routeResourceWeight=cls==Lanes::NAVAL
+            ? Global::RoleSettings::Sea::SeaLaneResourceWeight : resourceWeight;
+        const float routeSpacingWeight=cls==Lanes::NAVAL
+            ? Global::RoleSettings::Sea::SeaLaneSpacingWeight : spacingWeight;
+        array<AIFloat3>@ route=aiBattle.GetDistributedRoute(from,to,a,b,cls,share,seats,
+            tolerance,routeSpacingWeight,routeResourceWeight,
+            cls==Lanes::NAVAL ? Global::RoleSettings::Sea::SeaLaneDepthWeight : 0.f);
+        if(cls==Lanes::NAVAL && route !is null) {
+            NavalOffshoreRoute(route,aiBattle.WaterBody(from,false),true);
+            CacheNavalRoute(navalKey,route);
+            return CopyRoute(route);
+        }
         return route;
     }
     // Snap only within the requested movement class. Native routing still
@@ -777,6 +986,10 @@ namespace CoverageLanes {
         aiTerrainMgr.SetFactoryLane(team,points);
         AirRadarPickets::Corridor(team,points);   // owner 2026-11-24: AIR's lane radar pickets
         if(points.length()>=2){array<AIFloat3>@ kept=points;allyLanes.set(""+team,@kept);}else allyLanes.delete(""+team);
+        if(Global::AISettings::Role==AiRole::TACTICAL) {
+            factoryFallbackRevision=-1;
+            factoryFallbackNext=0;
+        }
         if(claim)aiEconomyMgr.SetMexCorridor(team,points,width>0.f?width:halfWidth);
         GenericHelpers::LogUtil("[CoverageLane] corridor from team "+team+" points="+points.length()+(claim?"":" (claim off)"),1);
         return true;
@@ -814,10 +1027,429 @@ namespace CoverageLanes {
     }
     int factoryFallbackRevision=-1, factoryFallbackNext=0, factoryFallbackClass=-1;
     bool factoryFallbackPublished=false;
+    bool previewEnabled=false;
+    // Preview records share the widget protocol, never the live route cache.
+    // Kind 4 is shared by hover, T2 and T3; kind 7 is naval. Negative contact
+    // distinguishes complete (-1), partial (-2) and no travel (-3).
+    class Preview {
+        int factory, kind;
+        AIFloat3 origin;
+        string record;
+        bool partial=false;
+    }
+    array<Preview@> previews;
+    AIFloat3 previewTarget(-1,0,-1);
+    uint64 previewRevision=0;
+    string previewPayload;
+
+    void AddPreview(array<Preview@>& inout current,int factory,int kind,const AIFloat3& in origin) {
+        for (uint i=0;i<previews.length();++i) {
+            Preview@ old=previews[i];
+            if (old.factory==factory && old.kind==kind && old.origin.SqDistance2D(origin)<1.f) {
+                current.insertLast(old);
+                return;
+            }
+        }
+        Preview@ entry=Preview();
+        entry.factory=factory;
+        entry.kind=kind;
+        entry.origin=origin;
+        current.insertLast(entry);
+    }
+
+    void RefreshPreviews() {
+        const array<AIFloat3> enemies=Lanes::EnemyStarts();
+        const array<AIFloat3> allies=Lanes::AllyStarts();
+        AIFloat3 target(-1,0,-1);
+        if (enemies.length()>0 && allies.length()>0)
+            target=Lanes::PreviewOpponent(Global::Map::StartPos,Centre(allies),Centre(enemies),enemies);
+        const uint64 revision=aiTerrainMgr.HeightRevision();
+        if (revision==0 || revision!=previewRevision || target.SqDistance2D(previewTarget)>0.f) {
+            previews.resize(0);
+            previewRevision=revision;
+            previewTarget=target;
+        }
+        array<Preview@> current;
+        if (target.x>=0) {
+            int sharedTier=0, sharedId=-1, navalId=-1;
+            AIFloat3 sharedExit=Global::Map::StartPos, navalExit=Global::Map::StartPos;
+            array<string>@ keys=Factory::allFactories.getKeys();
+            for (uint i=0;i<keys.length();++i) {
+                CCircuitUnit@ lab;
+                if (!Factory::allFactories.get(keys[i],@lab) || lab is null || !ai.IsOwnedUnit(lab)
+                    || lab.circuitDef is null || lab.GetBuildProgress()<1.f) continue;
+                const string name=lab.circuitDef.GetName();
+                int tier=0;
+                if (UnitHelpers::IsT1HoverPlant(name) || UnitHelpers::IsFloatingHoverPlant(name)) tier=1;
+                else if (UnitHelpers::IsT2VehicleLab(name)) tier=2;
+                else if (UnitHelpers::IsLandGantry(name)) tier=3;
+                else if (!UnitHelpers::IsT1Shipyard(name) && !UnitHelpers::IsT2Shipyard(name)) continue;
+                // One origin per lane, independent of dictionary iteration order.
+                if (tier==0) {
+                    if (navalId>=0 && lab.id>=navalId) continue;
+                } else if (tier<sharedTier || (tier==sharedTier && lab.id>=sharedId)) continue;
+                const int facing=aiTerrainMgr.GetBuildingFacing(lab);
+                if (facing<0 || facing>3) continue;
+                const float depth=float(lab.circuitDef.GetFootprintZ())*8.f;
+                const AIFloat3 exitPos=LayoutHelpers::Offset(lab.GetPos(ai.frame),facing,0,depth+48.f);
+                if (tier==0) {
+                    navalId=lab.id;
+                    navalExit=exitPos;
+                } else {
+                    sharedTier=tier;
+                    sharedId=lab.id;
+                    sharedExit=exitPos;
+                }
+            }
+            AddPreview(current,sharedId,4,sharedExit);
+            AddPreview(current,navalId,7,navalExit);
+        }
+        previews=current;
+    }
+
+    // Spread new searches across updates. Existing factories keep their
+    // serialized results until their exit, destination or terrain changes.
+    bool previewDirty=false;
+    void PreviewTick() {
+        if (ai.frame>=factoryFallbackNext) {
+            RefreshPreviews();
+            previewDirty=true;
+        }
+        if (!previewDirty) return;
+        string payload;
+        int publishedCount=0;
+        bool solved=false;
+        for (uint i=0;i<previews.length();++i) {
+            Preview@ item=previews[i];
+            if (item.record.length()==0) {
+                if (solved) return;
+                const int cls=item.kind==7 ? Lanes::NAVAL : Lanes::HOVER;
+                const int radius=cls==Lanes::NAVAL ? 32 : 48;
+                const int snap=item.factory>=0 ? 24 : (cls==Lanes::NAVAL ? 4096 : 256);
+                array<AIFloat3>@ path=aiBattle.GetPreviewRoute(item.origin,previewTarget,cls,radius,snap);
+                int status=-3;
+                if (path !is null && path.length()>1) {
+                    const float reach=cls==Lanes::NAVAL ? 768.f : 128.f;
+                    status=path[path.length()-1].SqDistance2D(previewTarget)<=reach*reach ? -1 : -2;
+                } else {
+                    @path=array<AIFloat3>();
+                    path.insertLast(item.origin);
+                    path.insertLast(item.origin);
+                }
+                item.partial=status==-2;
+                item.record=Record(item.factory,item.kind,status,path);
+                solved=true;
+            }
+            // Physical counts include frames, unlike the finished factory registry.
+            // Filter at publication so a cached partial returns if the yard is lost.
+            if (item.kind==7 && item.partial
+                && (item.factory>=0 || UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT1Shipyards())>0
+                    || UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2Shipyards())>0)) continue;
+            payload+=";"+item.record;
+            ++publishedCount;
+        }
+        previewDirty=false;
+        if (previewPayload==payload) return;
+        previewPayload=payload;
+        WidgetLink::SetState("frontlanes",WidgetLink::Line("frontlanes","1;"+ai.frame+payload));
+        GenericHelpers::LogUtil("[TACTICAL][Preview] target="+int(previewTarget.x)+","+int(previewTarget.z)
+            +" routes="+publishedCount+" bytes="+payload.length(),1);
+    }
+
+    string tacticalLanePublished;
+    array<AIFloat3> tacticalLanePoints;
+    void PublishTacticalLane(const array<AIFloat3>& in points) {
+        if (points.length()<2) return;
+        tacticalLanePoints.resize(0);
+        for (uint i=0;i<points.length();++i)
+            tacticalLanePoints.insertLast(points[i]);
+        if (previewEnabled) return;
+        string payload="1;"+ai.frame+";0,1,-1";
+        array<AIFloat3>@ thin=Thin(points);
+        for (uint i=0;i<thin.length();++i)
+            payload+=","+int(thin[i].x)+","+int(thin[i].z);
+        if (payload==tacticalLanePublished) return;
+        tacticalLanePublished=payload;
+        WidgetLink::SetState("frontlanes",WidgetLink::Line("frontlanes",payload));
+    }
+    AIFloat3 TacticalWaterApproach(const AIFloat3 &in start,int cls,int requiredBody=-1) {
+        AIFloat3 best(-1,0,-1);
+        float bestDistance=1e30f;
+        const int spokes=24,rings=64,step=64;
+        for(int ring=1;ring<=rings;++ring) {
+            const float distance=float(ring*step);
+            for(int k=0;k<spokes;++k) {
+                const float angle=float(k)*6.2831853f/float(spokes);
+                AIFloat3 point(start.x+cos(angle)*distance,0,
+                    start.z+sin(angle)*distance);
+                if(point.x<0 || point.z<0 || point.x>=AiTerrainWidth()
+                    || point.z>=AiTerrainHeight() || aiBattle.Height(point)>=0
+                    || aiBattle.WaterBody(point,false)<0
+                    || (requiredBody>=0 && aiBattle.WaterBody(point,false)!=requiredBody)
+                    || !aiBattle.IsPassable(point,cls)) continue;
+                const float d=start.SqDistance2D(point);
+                if(d>=bestDistance) continue;
+                array<AIFloat3>@ route=aiBattle.GetTerrainRoute(
+                    start,point,cls,1.f,1.f,0.f,1.0e9f);
+                if(route !is null && route.length()>1) {
+                    bestDistance=d;
+                    best=point;
+                }
+            }
+            if(best.x>=0) break;
+        }
+        return best;
+    }
+    void TacticalWaterApproaches(const AIFloat3 &in start,int cls,int requiredBody,
+        array<AIFloat3> &out points) {
+        points.resize(0);
+        const int spokes=24,rings=64,step=64;
+        for (int ring=1;ring<=rings && points.length()<16;++ring) {
+            const float distance=float(ring*step);
+            for (int k=0;k<spokes && points.length()<16;++k) {
+                const float angle=float(k)*6.2831853f/float(spokes);
+                AIFloat3 point(start.x+cos(angle)*distance,0,
+                    start.z+sin(angle)*distance);
+                if(point.x<0 || point.z<0 || point.x>=AiTerrainWidth()
+                    || point.z>=AiTerrainHeight() || aiBattle.Height(point)>=0
+                    || (requiredBody>=0 && aiBattle.WaterBody(point,false)!=requiredBody)
+                    || !aiBattle.IsPassable(point,cls)) continue;
+                bool separated=true;
+                for (uint i=0;i<points.length();++i)
+                    if (MapHelpers::SqDist(point,points[i])<=192.0f*192.0f) {
+                        separated=false; break;
+                    }
+                if (!separated) continue;
+                array<AIFloat3>@ approach=aiBattle.GetTerrainRoute(
+                    start,point,cls,1.f,1.f,0.f,1.0e9f);
+                if (approach !is null && approach.length()>=2)
+                    points.insertLast(point);
+            }
+        }
+    }
+    bool TacticalOffshoreRoute(const AIFloat3 &in from,const AIFloat3 &in to,
+        int cls,array<AIFloat3> &out route) {
+        route.resize(0);
+        const float dx=to.x-from.x,dz=to.z-from.z,length=sqrt(dx*dx+dz*dz);
+        if (length<=1.0f) return false;
+        const float nx=-dz/length,nz=dx/length;
+        array<AIFloat3> candidates;
+        array<float> scores;
+        const array<float> fractions={.35f,.50f,.65f};
+        const array<float> offsets={-1600.0f,-1200.0f,-800.0f,-400.0f,0.0f,
+            400.0f,800.0f,1200.0f,1600.0f};
+        for (uint f=0;f<fractions.length();++f) for (uint o=0;o<offsets.length();++o) {
+            AIFloat3 point(from.x+dx*fractions[f]+nx*offsets[o],0,
+                from.z+dz*fractions[f]+nz*offsets[o]);
+            if (point.x<0 || point.z<0 || point.x>=AiTerrainWidth()
+                || point.z>=AiTerrainHeight() || aiBattle.Height(point)>=-64.0f
+                || !aiBattle.IsPassable(point,cls)) continue;
+            const float score=-aiBattle.Height(point)-abs(offsets[o])*.01f;
+            int insert=int(candidates.length());
+            while (insert>0 && scores[uint(insert-1)]<score) --insert;
+            candidates.insertAt(insert,point); scores.insertAt(insert,score);
+        }
+        for (uint i=0;i<candidates.length();++i) {
+            array<AIFloat3> combined;
+            combined.insertLast(from);
+            combined.insertLast(candidates[i]);
+            combined.insertLast(to);
+            if (!PathPassable(combined,cls)) continue;
+            bool cleared=true;
+            const float terminal=512.0f;
+            for (uint segment=1;segment<combined.length() && cleared;++segment) {
+                const AIFloat3 a=combined[segment-1],b=combined[segment];
+                const int steps=AiMax(1,int(sqrt(MapHelpers::SqDist(a,b))/32.0f)+1);
+                for (int step=0;step<=steps;++step) {
+                    const float t=float(step)/float(steps);
+                    const AIFloat3 point(a.x+(b.x-a.x)*t,0,a.z+(b.z-a.z)*t);
+                    if (MapHelpers::SqDist(point,from)<=terminal*terminal
+                        || MapHelpers::SqDist(point,to)<=terminal*terminal) continue;
+                    if (aiBattle.Height(point)>=0.0f) {
+                        cleared=false; break;
+                    }
+                }
+            }
+            if (!cleared) continue;
+            for (uint p=0;p<combined.length();++p)
+                route.insertLast(combined[p]);
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] offshore accepted bend="
+                +int(candidates[i].x)+","+int(candidates[i].z)
+                +" from="+int(from.x)+","+int(from.z)
+                +" to="+int(to.x)+","+int(to.z),1);
+            return true;
+        }
+        GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] offshore candidates refused="
+            +candidates.length()+" from="+int(from.x)+","+int(from.z)
+            +" to="+int(to.x)+","+int(to.z),1);
+        return false;
+    }
+    bool TacticalWaterRoute(const AIFloat3 &in from,int cls,
+        array<AIFloat3> &out route) {
+        route.resize(0);
+        AIFloat3 start=Nearby(Global::Map::StartPos,cls);
+        if(start.x<0) {
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] no hover start projection",1);
+            return false;
+        }
+        const int fromBody=aiBattle.WaterBody(from,false);
+        AIFloat3 water=fromBody>=0 ? from : TacticalWaterApproach(start,cls);
+        const int body=aiBattle.WaterBody(water,false);
+        if (water.x<0 || body<0) {
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] no reachable home water from "
+                +int(start.x)+","+int(start.z),1);
+            return false;
+        }
+        const AIFloat3 enemy=Lanes::TacticalEnemyStart();
+        array<AIFloat3> enemyWaterCandidates;
+        TacticalWaterApproaches(Nearby(enemy,cls),cls,-1,enemyWaterCandidates);
+        AIFloat3 axisStart,axisEnd;
+        int rank=0,count=1;
+        if (!Axis(axisStart,axisEnd)) {
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] no team axis for water route",1);
+            return false;
+        }
+        Seat(SeaLayout::PolicyActive() ? AiRole::SEA : AiRole::TACTICAL,
+            axisStart,axisEnd,rank,count);
+        const float share=(float(rank)+.5f)/float(AiMax(1,count));
+        array<AIFloat3>@ naval=null;
+        AIFloat3 enemyWater(-1,0,-1);
+        for (uint candidate=0;naval is null
+            && candidate<enemyWaterCandidates.length();++candidate) {
+            array<AIFloat3> offshore;
+            if (TacticalOffshoreRoute(water,enemyWaterCandidates[candidate],cls,offshore)) {
+                @naval=array<AIFloat3>();
+                for (uint i=0;i<offshore.length();++i) naval.insertLast(offshore[i]);
+                enemyWater=enemyWaterCandidates[candidate];
+                break;
+            }
+        }
+        if (naval is null || enemyWater.x<0) {
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] water route failed body="+body
+                +" from="+int(water.x)+","+int(water.z)
+                +" candidates="+enemyWaterCandidates.length(),1);
+            return false;
+        }
+        if (fromBody<0) {
+            array<AIFloat3>@ approach=aiBattle.GetTerrainRoute(
+                from,water,cls,1.f,1.f,0.f,1.0e9f);
+            if (approach is null || approach.length()<2) return false;
+            for (uint i=0;i<approach.length();++i) route.insertLast(approach[i]);
+            for (uint i=1;i<naval.length();++i) route.insertLast(naval[i]);
+        } else {
+            for (uint i=0;i<naval.length();++i) route.insertLast(naval[i]);
+        }
+        return route.length()>=2;
+    }
+    bool TacticalWaterGoal(const AIFloat3 &in from,int cls,AIFloat3 &out goal) {
+        goal=AIFloat3(-1,0,-1);
+        array<AIFloat3> route;
+        if (tacticalLanePoints.length()>=2) {
+            for (uint i=0;i<tacticalLanePoints.length();++i)
+                route.insertLast(tacticalLanePoints[i]);
+        } else if (!TacticalWaterRoute(from,cls,route)) return false;
+        int nearest=0; float distance=1e30f;
+        for (uint i=0;i<route.length();++i) {
+            const float candidate=MapHelpers::SqDist(from,route[i]);
+            if (candidate<distance) { distance=candidate; nearest=int(i); }
+        }
+        goal=route[uint(AiMin(int(route.length())-1,nearest+1))];
+        return goal.x>=0;
+    }
+    bool TacticalFactoryLane() {
+        if(Global::AISettings::Role!=AiRole::TACTICAL || allyLanes.getSize()==0)
+            return false;
+        const int cls=Lanes::HOVER;
+        const int revision=aiBattle.CorridorRevision();
+        if (SeaLayout::PolicyActive()) {
+            if (factoryFallbackRevision==revision && factoryFallbackClass==cls)
+                return true;
+            factoryFallbackRevision=revision;
+            factoryFallbackClass=cls;
+            tacticalLanePoints.resize(0);
+            const AIFloat3 start=Nearby(Global::Map::StartPos,cls);
+            array<AIFloat3> route;
+            if (start.x>=0 && TacticalWaterRoute(start,cls,route))
+                for (uint i=0;i<route.length();++i)
+                    tacticalLanePoints.insertLast(route[i]);
+            if (!previewEnabled) WidgetLink::SetState("frontlanes",
+                WidgetLink::Line("frontlanes","1;"+ai.frame));
+            factoryFallbackPublished=false;
+            return true;
+        }
+        if(factoryFallbackRevision==revision && factoryFallbackClass==cls) return true;
+        factoryFallbackRevision=revision;
+        factoryFallbackClass=cls;
+        const AIFloat3 start=Nearby(Global::Map::StartPos,cls);
+        const AIFloat3 landStart=Nearby(Global::Map::StartPos,Lanes::LAND);
+        if(start.x<0) return true;
+        array<AIFloat3> tacticalWater;
+        if (TacticalWaterRoute(start,cls,tacticalWater)) {
+            aiTerrainMgr.SetFactoryLane(ai.teamId,tacticalWater);
+            factoryFallbackPublished=true;
+            PublishTacticalLane(tacticalWater);
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] assigned water lane start="
+                +int(start.x)+","+int(start.z)
+                +" end="+int(tacticalWater[tacticalWater.length()-1].x)+","
+                +int(tacticalWater[tacticalWater.length()-1].z)
+                +" points="+tacticalWater.length(),1);
+            return true;
+        }
+        AIFloat3 connection(-1,0,-1);
+        float connectedDistance=1e30f;
+        array<string>@ keys=allyLanes.getKeys();
+        if(landStart.x>=0) for(uint i=0;i<keys.length();++i) {
+            array<AIFloat3>@ lane;
+            if(!allyLanes.get(keys[i],@lane) || lane is null) continue;
+            AIFloat3 candidate(-1,0,-1);
+            float distance=1e30f;
+            for(uint p=0;p<lane.length();++p) {
+                const float d=start.SqDistance2D(lane[p]);
+                if(d>=distance) continue;
+                AIFloat3 projected=Nearby(lane[p],Lanes::LAND);
+                if(projected.x<0) continue;
+                distance=d; candidate=projected;
+            }
+            if(candidate.x<0) continue;
+            array<AIFloat3>@ landRoute=aiBattle.GetTerrainRoute(
+                landStart,candidate,Lanes::LAND,1.f,1.f,0.f,1.0e9f);
+            if(landRoute is null || landRoute.length()<2) continue;
+            if(distance<connectedDistance) {
+                connectedDistance=distance;
+                connection=candidate;
+            }
+        }
+        AIFloat3 goal=connection;
+        const bool connected=goal.x>=0;
+        if(!connected) goal=TacticalWaterApproach(start,cls);
+        if(goal.x<0) {
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] no connected FRONT body or water approach from "
+                +int(start.x)+","+int(start.z),1);
+            return true;
+        }
+        const AIFloat3 routeStart=connected ? landStart : start;
+        array<AIFloat3>@ points=aiBattle.GetTerrainRoute(
+            routeStart,goal,connected ? Lanes::LAND : cls,1.f,1.f,0.f,1.0e9f);
+        if(points is null || points.length()<2) {
+            GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] rejected "
+                +(connected ? "land connection" : "water approach"),1);
+            return true;
+        }
+        aiTerrainMgr.SetFactoryLane(ai.teamId,points);
+        factoryFallbackPublished=true;
+        PublishTacticalLane(points);
+        GenericHelpers::LogUtil("[FactoryCorridor][TACTICAL] "
+            +(connected ? "connected to FRONT land" : "terminated at water")
+            +" start="+int(start.x)+","+int(start.z)
+            +" end="+int(goal.x)+","+int(goal.z)
+            +" points="+points.length(),1);
+        return true;
+    }
     void FactoryFallback() {
         if(frontPublished || ai.frame<factoryFallbackNext)return;
         factoryFallbackNext=ai.frame+10*SECOND;
         if(!Team::Roster::IsComplete())return;
+        if(TacticalFactoryLane()) return;
         const bool isolatedFront=Global::AISettings::Role==AiRole::FRONT && Lanes::EnemyStarts().length()==0;
         array<Team::Roster::Entry@>@ fronts=Team::Roster::WithRole(AiRole::FRONT);
         if(!isolatedFront && (Global::AISettings::Role==AiRole::FRONT || fronts.length()>0)) {
@@ -848,6 +1480,7 @@ namespace CoverageLanes {
     }
     void Tick() {
         Load();
+        if (previewEnabled && Global::AISettings::Role==AiRole::TACTICAL) PreviewTick();
         FactoryFallback();
         if(!enabled || Global::AISettings::Role!=AiRole::FRONT) {
             if(frontPublished)Clear();
@@ -925,7 +1558,7 @@ namespace CoverageLanes {
         aiBuilderMgr.SetCommanderCombatOption("front_corridor_class",float(cls));
         PublishWidget();
         Claim(points);
-        GenericHelpers::LogUtil("[CoverageLane] front assigned rank="+rank+" seats="+count+" class="+cls+" points="+points.length()+" corridor="+lastCorridor+(matched>=0?" matched":" by share")+" (revision-stable)",1);
+        GenericHelpers::LogUtil("[CoverageLane] front assigned rank="+rank+" seats="+count+" class="+cls+" points="+points.length()+" corridor="+lastCorridor+(matched<0?" by share":matched==lastCorridor?" matched":" fallback")+" (revision-stable)",1);
         Assist(a,b);
         PublishStrategy();
     }

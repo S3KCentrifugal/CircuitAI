@@ -225,8 +225,12 @@ namespace SeaBuild {
         if (supportRetry.get(owner,retry) && ai.frame<retry) return false;
         supportRetry.set(owner,int64(ai.frame+10*SECOND));
         const int ceiling=minimum>0 ? minimum
-            : AiMin(Global::RoleSettings::Sea::MaxSupportPerBerth,
-                Global::RoleSettings::Sea::ReservedSupportPerFactory);
+            : UnitHelpers::IsT2Shipyard(factory.GetName())
+                ? AiMin(Global::RoleSettings::Sea::MaxSupportPerBerth,
+                    AiMin(Global::RoleSettings::Sea::ReservedSupportPerFactory,
+                        Global::RoleSettings::Sea::T2MaxSupportPerBerth))
+                : AiMin(Global::RoleSettings::Sea::MaxSupportPerBerth,
+                    Global::RoleSettings::Sea::ReservedSupportPerFactory);
         const int count=AiMax(0,AiMin(128,ceiling));
         const string key="sea.support."+owner;
         const int n=aiTerrainMgr.PlanNavalSupport(key,nano,factory,centre,facing,count,4,Global::RoleSettings::Sea::ExitMargin);
@@ -607,6 +611,47 @@ namespace SeaBuild {
         if (p.x<0) return null;
         return aiBuilderMgr.Enqueue(TaskB::Spot(Task::BuildType::MEXUP,Task::Priority::HIGH,d,p,-1));
     }
+    IUnitTask@ AdvancedSonar(CCircuitUnit@ u) {
+        if (u is null || !SeaConstructor::IsT2(u.circuitDef)) return null;
+        const string side=UnitHelpers::GetSideForUnitName(u.circuitDef.GetName());
+        CCircuitDef@ d=ai.GetCircuitDef(UnitHelpers::GetAdvancedNavalSonarNameForSide(side));
+        if (d is null || !d.IsAvailable(ai.frame) || !u.circuitDef.CanBuild(d) || d.count>0)
+            return null;
+        IUnitTask@ queued=aiBuilderMgr.FindQueuedTask(u,int(Task::BuildType::SONAR));
+        IBuilderTask@ work=cast<IBuilderTask>(queued);
+        if (work !is null && work.buildDef is d) return queued;
+        if (aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::SONAR),d)>0) return null;
+        int slot=-1;
+        const AIFloat3 origin=u.GetPos(ai.frame);
+        for (int ring=0;ring<=16 && slot<0;++ring) {
+            if (ring==0) {
+                if (aiTerrainMgr.CanReserveBuilding(d,origin,0)
+                    && aiTerrainMgr.CanReachAt(u,origin,u.circuitDef.GetBuildDistance()))
+                    slot=aiTerrainMgr.ReserveBuilding(d,origin,0);
+                continue;
+            }
+            const float radius=float(ring)*128.0f;
+            for (int spoke=0;spoke<16;++spoke) {
+                const float angle=float(spoke)*6.2831853f/16.0f;
+                const AIFloat3 point=origin+AIFloat3(cos(angle)*radius,0,sin(angle)*radius);
+                if (!aiTerrainMgr.CanReserveBuilding(d,point,0)
+                    || !aiTerrainMgr.CanReachAt(u,point,u.circuitDef.GetBuildDistance())) continue;
+                slot=aiTerrainMgr.ReserveBuilding(d,point,0);
+                if (slot>=0) break;
+            }
+        }
+        if (slot<0) return null;
+        IUnitTask@ task=SeaLayout::Pinned(d,slot,Task::BuildType::SONAR,Task::Priority::NOW);
+        if (task is null) { aiTerrainMgr.ReleaseReservation(slot); return null; }
+        if (task !is null) {
+            SeaEconomy::Admit(d,false,true);
+            GenericHelpers::LogUtil("[SEA][Sonar] advanced="
+                +d.GetName()+" builder="+u.id+" at="
+                +int(aiTerrainMgr.GetReservationPos(slot).x)+","
+                +int(aiTerrainMgr.GetReservationPos(slot).z),1);
+        }
+        return task;
+    }
     IUnitTask@ Support(CCircuitUnit@ u) {
         const string side=UnitHelpers::GetSideForUnitName(u.circuitDef.GetName());
         CCircuitDef@ nano=ai.GetCircuitDef(UnitHelpers::GetT1NavalNanoNameForSide(side));
@@ -860,9 +905,12 @@ namespace SeaBuild {
         if (aiTerrainMgr.GetLayoutInt("sea.opening.phase",0)==2 && yard !is null
             && (SeaLayout::hadFactory || yard.count>0)) {
             if (yard.count<=aiBuilderMgr.GetUnfinishedCount(yard)) return null;
+            // Stay on the yard across gaps between hulls, even when the busy census is empty.
             if (!SeaFactories::LightAssaultComplete()) {
-                GenericHelpers::LogUtil("[SEA][Opening] commander waits for light assault",2);
-                return Wait();
+                CCircuitUnit@ primary=Factory::primaryT1Shipyard;
+                if (primary is null || Lifecycle::IsRetiring(primary)) return null;
+                return GuardHelpers::AssignWorkerGuard(u,primary,Task::Priority::HIGH,false,
+                    Global::RoleSettings::Sea::CommanderFactoryAssistGuardTimeoutSeconds*SECOND);
             }
             const string name=side=="armada" ? "armfrad" : side=="cortex" ? "corfrad" : "legfrad";
             CCircuitDef@ radar=ai.GetCircuitDef(name);
@@ -1116,7 +1164,7 @@ namespace SeaBuild {
     }
     IUnitTask@ IdleOrAssist(CCircuitUnit@ u) { IUnitTask@ t=WaterAssist(u); return t is null ? Wait() : t; }
     IUnitTask@ EconomyAssist(CCircuitUnit@ u) {
-        if (Global::AISettings::Role!=AiRole::SEA || !Global::RoleSettings::Sea::AssistEconomyProjects || u is null
+        if (!SeaLayout::PolicyActive() || !Global::RoleSettings::Sea::AssistEconomyProjects || u is null
             || !SeaConstructor::IsT1(u.circuitDef) || u.id==SeaEconomy::mexWorker
             || SeaExpansion::Worker(u)) return null;
         if (u.task !is null && (u.task.IsExternalControlled() || u.task.IsEnemyReclaim()
@@ -1227,8 +1275,9 @@ namespace SeaBuild {
         // Recover an admitted factory before admitting more repeatable economy.
         // Native only offers unassigned reachable work; current productive tasks
         // are preserved by the caller. This does not forcibly re-staff a frame.
-        array<int> kinds={int(Task::BuildType::FACTORY),int(Task::BuildType::ENERGY),int(Task::BuildType::NANO),int(Task::BuildType::CONVERT)};
-        if (job==2) { kinds[1]=int(Task::BuildType::CONVERT); kinds[3]=int(Task::BuildType::ENERGY); }
+        array<int> kinds={int(Task::BuildType::SONAR),int(Task::BuildType::FACTORY),
+            int(Task::BuildType::ENERGY),int(Task::BuildType::NANO),int(Task::BuildType::CONVERT)};
+        if (job==2) { kinds[2]=int(Task::BuildType::CONVERT); kinds[4]=int(Task::BuildType::ENERGY); }
         for (uint i=0; i<kinds.length(); ++i) {
             IUnitTask@ task=aiBuilderMgr.FindQueuedTask(u,kinds[i]);
             if (task is null) continue;
@@ -1486,6 +1535,11 @@ namespace SeaBuild {
         IUnitTask@ task=null;
         // A capped economy project needs its free assistants before another
         // support proposal can claim them. The caller keeps assigned work.
+        if (Global::RoleSettings::Sea::ContinuousEconomy && u.id==SeaEconomy::criticalWorker) {
+            @task=ContinuousGrowth(u,true); if (task !is null) return task;
+            @task=HomeEnergy(u); if (task !is null) return task;
+            @task=TechYard(u); if (task !is null) return task;
+        }
         @task=EconomyAssist(u); if (task !is null) return task;
         @task=ReclaimT1Converters(u); if (task !is null) return task;
         // A standing T1 yard's pre-reserved caretaker pads are production
@@ -1506,6 +1560,7 @@ namespace SeaBuild {
     // orders the first advanced yard where the legacy ladder would (beside the
     // primary T1 yard). One order: a queued yard task blocks a second.
     int techYardLog=-100000;
+    int techSupportLog=-100000;
     // The one live T2 yard order (D-300). Held across frames like the economy
     // project ledger; an assigned order that is not yet a frame is neither
     // "queued" nor counted, so without this handle a second order went out.
@@ -1549,22 +1604,25 @@ namespace SeaBuild {
                     && aiTerrainMgr.CanReachAt(u,at,u.circuitDef.GetBuildDistance())) available=slot;
             }
         }
-        if (complete<wanted) {
-            if (complete+pending<wanted && available>=0 && u.circuitDef.CanBuild(nano)
-                && SeaEconomy::Fund(nano,u.circuitDef.GetBuildSpeed())) {
-                IUnitTask@ task=SeaLayout::Pinned(nano,available,Task::BuildType::NANO,Task::Priority::HIGH);
-                if (task !is null) {
-                    SeaEconomy::Admit(nano,false,true);
-                    for (uint p=0;p<SeaLayout::patches.length();++p) {
-                        if (SeaLayout::patches[p].owner==berth.key) {
-                            SeaLayout::patches[p].active=true; SeaLayout::SavePatch(p);
-                        }
+        if (SeaMath::TechSupportFirst(complete,pending,wanted,available>=0,u.circuitDef.CanBuild(nano))
+            && SeaEconomy::Fund(nano,u.circuitDef.GetBuildSpeed())) {
+            IUnitTask@ task=SeaLayout::Pinned(nano,available,Task::BuildType::NANO,Task::Priority::HIGH);
+            if (task !is null) {
+                SeaEconomy::Admit(nano,false,true);
+                for (uint p=0;p<SeaLayout::patches.length();++p) {
+                    if (SeaLayout::patches[p].owner==berth.key) {
+                        SeaLayout::patches[p].active=true; SeaLayout::SavePatch(p);
                     }
-                    GenericHelpers::LogUtil("[SEA][TechPrepare] turret completed="+complete+" required="+wanted,1);
                 }
-                return task;
+                GenericHelpers::LogUtil("[SEA][TechPrepare] turret completed="+complete+" required="+wanted,1);
             }
-            TechYardRefused("waiting for completed support "+complete+"/"+wanted); return null;
+            return task;
+        }
+        if (complete<wanted && ai.frame-techSupportLog>=30*SECOND) {
+            techSupportLog=ai.frame;
+            GenericHelpers::LogUtil("[SEA][TechPrepare] support constrained: completed="+complete
+                +" pending="+pending+" desired="+wanted+" available="+available
+                +" -> proceeding with yard reservation",1);
         }
         CCircuitDef@ constructor=ai.GetCircuitDef(SeaEconomy::Constructor(UnitHelpers::GetSideForUnitName(yard.GetName()),true));
         if (constructor is null) return null;
@@ -1709,7 +1767,7 @@ namespace SeaBuild {
         if (build is null || build.buildDef is null || build.target !is null || SeaEconomy::OwnsTask(task)) return task;
         const Task::BuildType kind=PlacementKind(build.buildDef,build.GetBuildType());
         if (kind==Task::BuildType::MEX && SeaExpansion::Active() && SeaExpansion::Worker(u)
-            && (!aiEconomyMgr.IsMexTaskUsable(task) || !SeaExpansion::SafeApproach(u.GetPos(ai.frame),build.GetBuildPos()) || !SeaExpansion::Escorted(build.GetBuildPos()))) {
+            && (!aiEconomyMgr.IsMexTaskUsable(task) || !SeaExpansion::SafeApproach(u.GetPos(ai.frame),build.GetBuildPos()) || !SeaExpansion::Escorted(u,build.GetBuildPos()))) {
             if (build.GetUnits().length()==0) aiBuilderMgr.AbortTask(task);
             return Wait();
         }
@@ -1785,8 +1843,9 @@ namespace SeaBuild {
         IBuilderTask@ current=cast<IBuilderTask>(u.task);
         if (current !is null && !current.IsDead() && current.GetBuildType()<int(Task::BuildType::REPAIR)) return current;
         if (!u.circuitDef.IsMobile()) { IUnitTask@ t=Assist(u); return t is null ? Wait() : t; }
-        IUnitTask@ homeEnergy=PriorityGrowth(u); if (homeEnergy !is null) return homeEnergy;
         IUnitTask@ queued=Resume(u); if (queued !is null) return queued;
+        @queued=AdvancedSonar(u); if (queued !is null) return queued;
+        IUnitTask@ homeEnergy=PriorityGrowth(u); if (homeEnergy !is null) return homeEnergy;
         @queued=Seaplane(u); if (queued !is null) return queued;
         @queued=SeaEcoLayout::Support(u); if (queued !is null) return queued;
         @queued=CapitalAssist(u); if (queued !is null) return queued;

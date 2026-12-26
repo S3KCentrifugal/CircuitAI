@@ -161,14 +161,18 @@ namespace SeaComposition {
             const int completedBattleships=AiMax(0,
                 battleship is null ? 0
                     : battleship.count-aiBuilderMgr.GetUnfinishedCount(battleship));
+            const int completedFusions=SeaEconomy::CompletedNavalFusions(side);
             if (flagship !is null && flagship.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(flagship)
-                && SeaMath::FlagshipReady(SeaCombat::fleet,completedCruisers,completedBattleships,flagships,
+                && SeaMath::FlagshipReady(SeaCombat::fleet,completedCruisers,completedBattleships,
+                    completedFusions,flagships,
                     Global::RoleSettings::Sea::MaxFlagships*(side=="legion" ? 2 : 1),
                     Global::RoleSettings::Sea::FlagshipRequiredCruisers,
                     Global::RoleSettings::Sea::FlagshipRequiredBattleships,
+                    Global::RoleSettings::Sea::FlagshipRequiredFusions,
                     Global::RoleSettings::Sea::FlagshipFleetMetal,SeaEconomy::HoldingWater(),subSafe)) {
                 GenericHelpers::LogUtil("[SEA][Capital] flagship "+flagship.GetName()+" fleet="+SeaCombat::fleet
-                    +" cruisers="+completedCruisers+" battleships="+completedBattleships,1);
+                    +" cruisers="+completedCruisers+" battleships="+completedBattleships
+                    +" fusions="+completedFusions,1);
                 return flagship;
             }
             CCircuitDef@ siege=ai.GetCircuitDef(side=="armada" ? "armmship" : side=="cortex" ? "cormship" : "leganavymissileship");
@@ -209,8 +213,16 @@ namespace SeaComposition {
                 return antiAir;
             return selected;
         }
-        if (antiAir !is null && antiAir.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(antiAir) && !SeaCombat::SmallBoatFull(antiAir)
-            && DictIntOr(localCounts,""+antiAir.id)+aiFactoryMgr.GetPendingRecruitCount(antiAir)<(frigates+perShip-1)/perShip)
+        CCircuitDef@ destroyer=ai.GetCircuitDef(
+            UnitHelpers::GetNavalDestroyerNameForSide(side));
+        const int destroyers=destroyer is null ? 0
+            : destroyer.count+aiFactoryMgr.GetPendingRecruitCount(destroyer);
+        const int aaTarget=SeaMath::AAProductionTarget(
+            0,frigates,destroyers,perShip,Global::RoleSettings::Sea::SmallBoatMax);
+        if (antiAir !is null && antiAir.IsAvailable(ai.frame) && yard.circuitDef.CanBuild(antiAir)
+            && !SeaCombat::SmallBoatFull(antiAir)
+            && DictIntOr(localCounts,""+antiAir.id)
+                +aiFactoryMgr.GetPendingRecruitCount(antiAir)<aaTarget)
             return SeaCombat::NoteSmallBoat(antiAir);
         return selected;
     }
@@ -230,7 +242,10 @@ namespace SeaComposition {
         for (int i=int(batches.length())-1;i>=0;--i) {
             Batch@ batch=batches[i];
             CCircuitUnit@ yard=ai.GetTeamUnit(batch.yard);
-            if (yard is null || !SeaCombat::Active() || SeaFactories::Hold(yard)) CancelUnstarted(batch);
+            if (yard is null || !SeaCombat::Active() || SeaFactories::Hold(yard)
+                || (Global::RoleSettings::Sea::RR04Combat && UnitHelpers::IsT1Shipyard(yard.circuitDef.GetName())
+                    && SeaCombat::T1CombatRetired(UnitHelpers::GetSideForUnitName(yard.circuitDef.GetName()))))
+                CancelUnstarted(batch);
             for (int j=int(batch.tasks.length())-1;j>=0;--j)
                 if (batch.tasks[j] is null || batch.tasks[j].IsDead()) batch.tasks.removeAt(j);
             if (batch.tasks.length()==0) batches.removeAt(i);

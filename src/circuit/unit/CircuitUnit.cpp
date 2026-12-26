@@ -7,6 +7,7 @@
 
 #include "unit/CircuitUnit.h"
 #include "terrain/BattleAnalysis.h"
+#include "spring/SpringCallback.h"
 #include "task/fighter/SeaDecision.h"
 #include "task/fighter/MissileTargetPolicy.h"
 #include "unit/action/DGunAction.h"
@@ -18,6 +19,8 @@
 #include "spring/SpringMap.h"
 #include "spring/SpringUnit.h"
 #include "task/fighter/NavalFormation.h"
+#include "task/fighter/SquadTask.h"
+#include "map/ThreatMap.h"
 #include "spring/CustomCommand.h"
 #include "CircuitAI.h"
 #include "util/Utils.h"
@@ -122,6 +125,7 @@ CCircuitUnit::~CCircuitUnit()
 
 void CCircuitUnit::SetTask(IUnitTask* task)
 {
+	IUnitTask* previous=GetTask();
 	// Acquire before releasing: assignment to the same task is legal. Task
 	// assignee sets borrow units, so this strong edge introduces no cycle.
 	if (!SetOwnedTask(task)) {
@@ -130,6 +134,13 @@ void CCircuitUnit::SetTask(IUnitTask* task)
 	}
 	SetTaskFrame(manager->GetCircuit()->GetLastFrame());
 	taskState = ETaskState::NONE;
+	if (task != previous) builderRecoveryFrame=-100000;
+	if (!task || task->GetType() != IUnitTask::Type::FIGHTER) {
+		surfaceEscapeUntil = surfaceProgressFrame = -1;
+		surfaceHits.clear();
+		surfaceContactFrame = -100000;
+		surfaceKiting = false;
+	}
 	// Retreat, player control, idle or a script task: the assault micro lets go
 	// so the new owner's first orders go through (it re-takes fighters only).
 	if (task == nullptr || task->GetType() != IUnitTask::Type::FIGHTER) microUntil = -1;
@@ -314,6 +325,11 @@ float CCircuitUnit::GetHealthPercent()
  */
 void CCircuitUnit::CmdRemove(std::vector<float>&& params, short options)
 {
+	if (params.size()==1 && params[0]==float(CMD_WAIT) && manager != nullptr) {
+		const int frame=manager->GetCircuit()->GetLastFrame();
+		if (frame==waitRemovalFrame) return;
+		waitRemovalFrame=frame;
+	}
 	SendCustomCommand(unit->GetSkirmishAIId(), id, CMD_REMOVE, params, options);
 }
 
@@ -385,9 +401,174 @@ void CCircuitUnit::NoteMoveOrder(short options)
 	}
 }
 
+bool CCircuitUnit::TryBuilderRecoveryMove(int cooldown)
+{
+    const int frame=manager != nullptr ? manager->GetCircuit()->GetLastFrame() : -1;
+    if (frame<0 || frame-builderRecoveryFrame<cooldown) return false;
+    builderRecoveryFrame=frame;
+    return true;
+}
+
+bool CCircuitUnit::SurfaceEscaping() const
+{
+	return surfaceEscapeUntil >= 0 && manager && manager->GetCircuit()->GetLastFrame() < surfaceEscapeUntil;
+}
+
+bool CCircuitUnit::SurfaceMicro() const
+{
+	if (!manager || !circuitDef->IsFloater() || circuitDef->IsSubmarine()) return false;
+	const auto* squad = dynamic_cast<const ISquadTask*>(GetTask());
+	return squad && !squad->IsDead() && squad->GetNavalCombat().localRadius > 0.f
+		&& !squad->GetNavalTransit() && squad->GetCombatRetreat()
+		&& manager->GetCircuit()->GetMilitaryManager()->GetSurfacePolicy().range > 0.f;
+}
+
+void CCircuitUnit::SurfaceHit(float damage, const AIFloat3& direction)
+{
+	if (!SurfaceMicro()) return;
+	auto* circuit = manager->GetCircuit();
+	const auto& policy = circuit->GetMilitaryManager()->GetSurfacePolicy();
+	const int now = circuit->GetLastFrame();
+	// Damage events only. Coalesce same-frame salvos; at most window+1 samples per hit hull.
+	std::erase_if(surfaceHits, [now, &policy](const SurfaceHitSample& s) { return now - s.frame > policy.window; });
+	if (surfaceHits.empty() || surfaceHits.back().frame != now) surfaceHits.push_back({now, 0.f});
+	surfaceHits.back().damage += damage;
+	float total = 0.f;
+	for (const auto& s : surfaceHits) total += s.damage;
+	const AIFloat3 here = GetPos(now);
+	const int body = circuit->GetBattle()->WaterBody(here, false);
+	// Borrow the engine's local query only while collecting IDs. Command
+	// callbacks may reuse its buffer. Never count a neighbouring lake or rush.
+	std::vector<int> members;
+	float fleetHP = 0.f, fleetLoss = 0.f;
+	for (auto* friendly : circuit->GetCallback()->GetFriendlyUnitsIn(here, policy.radius, false)) {
+		auto* hull = circuit->GetTeamUnit(friendly->GetUnitId());
+		if (!hull || hull->IsDead() || !hull->SurfaceMicro() || hull->Blocker()) continue;
+		const auto pos = hull->GetPos(now);
+		if (pos.SqDistance2D(here) > SQUARE(policy.radius)
+				|| circuit->GetBattle()->WaterBody(pos, false) != body) continue;
+		members.push_back(hull->GetId());
+		fleetHP += hull->GetUnit()->GetMaxHealth();
+		for (const auto& sample : hull->surfaceHits)
+			if (now - sample.frame <= policy.window) fleetLoss += sample.damage;
+	}
+	if (total < unit->GetMaxHealth() * policy.damage
+			&& (members.size() < 2 || fleetLoss < fleetHP * policy.fleetDamage)) return;
+	float projection = policy.radius;
+	const AIFloat3 danger = direction.Length2D() > 0.f
+		? CTerrainManager::CorrectPosition(here, direction, projection) : here;
+	bool moved = false;
+	for (int member : members) {
+		auto* hull = circuit->GetTeamUnit(member);
+		if (!hull || hull->IsDead() || !hull->SurfaceMicro()) continue;
+		const auto* squad = dynamic_cast<const ISquadTask*>(hull->GetTask());
+		if (squad && hull->WithdrawSurface(danger, squad->GetNavalCombat().home)) {
+			hull->surfaceHits.clear();
+			moved = true;
+		}
+	}
+	if (moved) circuit->LOG("[SEA][Surface] unseen burst hull=%i damage=%.1f fleet=%.1f/%.1f", id, total, fleetLoss, fleetHP);
+}
+
+bool CCircuitUnit::WithdrawSurface(const AIFloat3& danger, const AIFloat3& home)
+{
+	if (!SurfaceMicro()) return false;
+	auto* circuit = manager->GetCircuit();
+	const auto& policy = circuit->GetMilitaryManager()->GetSurfacePolicy();
+	const int now = circuit->GetLastFrame();
+	if (now < surfaceEscapeUntil) {
+		if (now - plainMoveFrame < FRAMES_PER_SEC || (plainMoveGoal.SqDistance2D(danger)
+				> GetPos(now).SqDistance2D(danger) && unit->GetVel().SqLength2D() > .01f)) return true;
+	}
+	if (IsMicroBlocked()) return false;
+	const AIFloat3 here = GetPos(now);
+	AIFloat3 away = here - danger;
+	if (away.Length2D() < 1.f) away = home - here;
+	if (away.Length2D() < 1.f) away = AIFloat3(1.f, 0.f, 0.f);
+	away.Normalize2D();
+	AIFloat3 best = home;
+	float score = -std::numeric_limits<float>::infinity();
+	// Bounded fan, only on withdrawal entry. Prefer lower threat, then distance and home.
+	for (float step : {policy.radius * .5f, policy.radius * .25f}) {
+		for (int k = 0; k < 8; ++k) {
+			const float angle = k * .785398163f;
+			const AIFloat3 dir(away.x * std::cos(angle) - away.z * std::sin(angle), 0.f,
+				away.z * std::cos(angle) + away.x * std::sin(angle));
+			float length = step;
+			const auto p = CTerrainManager::CorrectPosition(here, dir, length);
+			if (length < policy.arrival) continue;
+			if (!circuit->GetTerrainManager()->CanMoveToPos(GetArea(), p)
+					|| !circuit->GetTerrainManager()->IsDirectPassable(GetArea(), here, p)) continue;
+			const float value = (p - danger).Length2D() - .25f * (p - home).Length2D()
+				- policy.radius * circuit->GetThreatMap()->GetThreatAt(this, p);
+			if (value > score) { best = p; score = value; }
+		}
+	}
+	// Surface escapes retain the fighter seat, so RetreatTask cannot apply
+	// the submarine screen hint for us. Revalidate the live anchor here too.
+	if (retreatAnchor >= 0 && now < retreatWaypointUntil && geom::is_in_map(retreatWaypoint)) {
+		auto* anchor = circuit->GetTeamUnit(retreatAnchor);
+		if (anchor && !anchor->IsDead() && anchor->GetPos(now).SqDistance2D(retreatWaypoint) <= SQUARE(512.f)
+				&& here.SqDistance2D(retreatWaypoint) > SQUARE(128.f)
+				&& retreatWaypoint.SqDistance2D(danger) > here.SqDistance2D(danger)
+				&& circuit->GetTerrainManager()->CanMoveToPos(GetArea(), retreatWaypoint)
+				&& circuit->GetTerrainManager()->IsDirectPassable(GetArea(), here, retreatWaypoint)
+				&& circuit->GetThreatMap()->GetThreatAt(this, retreatWaypoint)
+					<= circuit->GetThreatMap()->GetThreatAt(this, here)) {
+			best = retreatWaypoint;
+		}
+	}
+	if (!geom::is_in_map(best) || !circuit->GetTerrainManager()->CanMoveToPos(GetArea(), best)) return false;
+	if (now < surfaceEscapeUntil && best.SqDistance2D(plainMoveGoal) <= SQUARE(policy.arrival)) return true;
+	CmdSetTarget(nullptr);
+	plainMoveFrame = -100000;
+	surfaceProgressFrame = -1;
+	surfaceEscapeUntil = now + policy.regroup;
+	TRY_UNIT(circuit, this,
+		NoteMoveOrder(0);
+		unit->MoveTo(GroundGoal(this, manager, best), 0, surfaceEscapeUntil);
+		plainMoveGoal = best;
+		plainMoveFrame = now;
+	)
+	if (plainMoveFrame != now) { surfaceEscapeUntil = -1; return false; }
+	return true;
+}
+
 void CCircuitUnit::CmdMoveTo(const AIFloat3& pos, short options, int timeout)
 {
+	SurfaceMove(pos, options, timeout, false);
+}
+
+void CCircuitUnit::SurfaceMove(const AIFloat3& pos, short options, int timeout, bool transition)
+{
 	if (IsMicroBlocked()) return;
+	if (SurfaceMicro()) {
+		auto* circuit = manager->GetCircuit();
+		const int now = circuit->GetLastFrame();
+		if (now < surfaceEscapeUntil || now == plainMoveFrame) return;
+		const auto& policy = circuit->GetMilitaryManager()->GetSurfacePolicy();
+		const AIFloat3 here = GetPos(now);
+		float x, z;
+		// A promoted fleet must not finish its old DEFEND trip to the yard.
+		// Only the current owner can have a valid committed leg.
+		if (!transition && plainMoveFrame >= GetTaskFrame() && circuit->GetUnitAPI()->HeadMove(id, x, z)) {
+			const AIFloat3 head(x, here.y, z);
+			const float distance = here.SqDistance2D(head);
+			if (surfaceProgressFrame < 0 || head.SqDistance2D(surfaceHead) > 1.f || distance + 1.f < surfaceDistance) {
+				surfaceHead = head;
+				surfaceDistance = distance;
+				surfaceProgressFrame = now;
+			}
+			if (geom::is_in_map(head) && circuit->GetTerrainManager()->CanMoveToPos(GetArea(), head)) {
+				if (pos.SqDistance2D(head) < 1.f) return;
+				if (distance > SQUARE(policy.arrival) && (now - surfaceProgressFrame < 5 * FRAMES_PER_SEC
+						|| unit->GetVel().SqLength2D() > 0.01f)) return;
+			}
+		}
+		if (!transition && here.SqDistance2D(pos) < 1.f) return;
+		options &= ~UNIT_COMMAND_OPTION_SHIFT_KEY;
+		surfaceProgressFrame = -1;
+	}
 	if (MoveQueueFull(options)) return;
 	assert(geom::is_in_map(pos));
     // Optional provenance for command storms outside RouteTask too. IDs only,
@@ -459,6 +640,7 @@ void CCircuitUnit::CmdJumpTo(const AIFloat3& pos, short options, int timeout)
 
 void CCircuitUnit::CmdFightTo(const AIFloat3& pos, short options, int timeout)
 {
+	if (SurfaceMicro()) { CmdMoveTo(pos, options, timeout); return; }
 	if (IsMicroBlocked()) return;
 	if (MoveQueueFull(options)) return;
 	assert(geom::is_in_map(pos));
@@ -485,6 +667,7 @@ void CCircuitUnit::CmdStationaryGroundTarget(const AIFloat3& pos)
 
 void CCircuitUnit::CmdAttackGround(const AIFloat3& pos, short options, int timeout)
 {
+	if (SurfaceMicro()) return;
 	if (IsMicroBlocked()) return;
 	assert(geom::is_in_map(pos));
 	float params[] = {pos.x, pos.y, pos.z};
@@ -500,6 +683,7 @@ void CCircuitUnit::CmdWantedSpeed(float speed)
 
 void CCircuitUnit::CmdStop(short options, int timeout)
 {
+	if (SurfaceEscaping()) return;
 	if (IsMicroBlocked()) return;
 	unit->Stop(options, timeout);
 	priorityTarget = -1; // BAR STOP cancels the priority list; allow a new intent.
@@ -519,11 +703,17 @@ void CCircuitUnit::CmdPriorityTarget(int enemyId)
     priorityTarget = enemyId;
 }
 
+namespace {
+bool IsNavalCombatUnit(const CCircuitDef* def);
+}
+
 void CCircuitUnit::CmdSetTarget(CEnemyInfo* enemy)
 {
+	if (enemy && SurfaceEscaping()) return;
     // Standoff-capable units opt into BAR SET_TARGET as their firing order.
     // Their movement remains independently steerable, unlike a queued ATTACK.
-    if (circuitDef->GetTargetMinCost() <= 0.f && circuitDef->GetStandoff() <= 0.f) return;
+    if (circuitDef->GetTargetMinCost() <= 0.f && circuitDef->GetStandoff() <= 0.f
+            && !IsNavalCombatUnit(circuitDef)) return;
     const int next = enemy != nullptr && !enemy->IsHidden() && enemy->IsInRadarOrLOS() ? enemy->GetId() : -1;
     if (next == priorityTarget) return;
     ClearPriorityTarget();
@@ -533,9 +723,8 @@ void CCircuitUnit::CmdSetTarget(CEnemyInfo* enemy)
     // choosing their own targets. Never enable the old global stub for all units.
     SendTaskTarget(next);
     priorityTarget = next;
-    if (circuitDef->GetStandoff() > 0.f
-            && (circuitDef->IsFloater() || circuitDef->IsSurfer())
-            && manager != nullptr) {
+    static const bool trace=std::getenv("CIRCUIT_TRACE_SEA_TARGET")!=nullptr;
+    if (trace && IsNavalCombatUnit(circuitDef) && manager != nullptr) {
         manager->GetCircuit()->LOG("[SEA][Target] unit=%i def=%s target=%i range=%.0f standoff=%.2f",
             id, circuitDef->GetDef()->GetName(), next, circuitDef->GetMaxRange(),
             circuitDef->GetStandoff());
@@ -710,14 +899,24 @@ void CCircuitUnit::CmdSelfD(bool state)
 
 void CCircuitUnit::CmdWait(bool state)
 {
+	// WAIT is a toggle. The engine command echo can arrive after the next AI
+	// caller in this frame, so consult the last intent only within that frame.
+	// Later frames continue to reconcile against the live command queue.
+	const int frame=manager != nullptr ? manager->GetCircuit()->GetLastFrame() : -1;
+	if (frame>=0 && frame==waitCommandFrame && state==waitCommandState) return;
+	waitCommandFrame=frame;
+	waitCommandState=state;
 	if (state != (command->GetId() == CMD_WAIT)) {
+		if (state) waitRemovalFrame=-100000;
 		unit->Wait();
 	}
 }
 
 void CCircuitUnit::RemoveWait()
 {
-    if (manager->GetCircuit()->GetUnitAPI()->HasQueuedCommand(id, CMD_WAIT))
+    CCircuitAI* circuit=manager != nullptr ? manager->GetCircuit() : nullptr;
+    if (circuit==nullptr) return;
+    if (circuit->GetUnitAPI()->HasQueuedCommand(id, CMD_WAIT))
         CmdRemove({CMD_WAIT}, UNIT_COMMAND_OPTION_ALT_KEY | UNIT_COMMAND_OPTION_CONTROL_KEY);
 }
 
@@ -857,6 +1056,11 @@ void CCircuitUnit::TrySetMoveState(CCircuitDef::MoveT state)
 }
 
 namespace {
+
+bool IsNavalCombatUnit(const CCircuitDef* def)
+{
+	return def != nullptr && (def->IsFloater() || def->IsSurfer() || def->IsSubmarine());
+}
 
 bool IsNavalStandoffUnit(const CCircuitDef* def)
 {
@@ -1008,6 +1212,13 @@ void CCircuitUnit::NavalPackGather(CEnemyInfo* threat, float ring, int timeout)
 
 void CCircuitUnit::NavalPackAttack(CEnemyInfo* threat, int timeout)
 {
+	if (SurfaceMicro()) {
+		if (threat && !IsMicroBlocked()) {
+			CmdSetTarget(threat);
+			if (!KeepWeaponRange(threat, timeout)) CmdMoveTo(threat->GetPos(), 0, timeout);
+		}
+		return;
+	}
 	// The synced release (ArtySnipeStep): one attack command, attack only (right mouse key), the engine
 	// sails to its own range; a ghost gets ground fire on its last seen spot.
 	if ((threat == nullptr) || (manager == nullptr) || IsMicroBlocked()) return;
@@ -1045,7 +1256,10 @@ bool CCircuitUnit::KeepWeaponRange(CEnemyInfo* enemy, int timeout, bool setTarge
 	// Owner 2026-12-16: a static this hull outranges is engaged from standoffOverride x its true reach.
 	if (rangeOverride > 0.f) weaponRange = rangeOverride;
 	const float maximumRange = weaponRange;
-	weaponRange *= (standoffOverride > 0.f) ? standoffOverride : circuitDef->GetStandoff();
+	if (SurfaceMicro()) {
+		formationAnchor = nullptr;
+		weaponRange *= circuit->GetMilitaryManager()->GetSurfacePolicy().range;
+	} else weaponRange *= (standoffOverride > 0.f) ? standoffOverride : circuitDef->GetStandoff();
 	// Conservative 3D range for direct-fire weapons on cliffs; never replace
 	// the weapon's reach with this unit's (possibly shorter) sight radius.
 	const float desired = std::sqrt(std::max(0.f, weaponRange * weaponRange - away.y * away.y));
@@ -1116,6 +1330,14 @@ bool CCircuitUnit::KeepWeaponRange(CEnemyInfo* enemy, int timeout, bool setTarge
 		}
 	}
 	goal.y = circuit->GetMap()->GetElevationAt(goal.x, goal.z);
+	bool transition = false;
+	if (SurfaceMicro() && !SurfaceEscaping()) {
+		const int now = circuit->GetLastFrame();
+		const bool close = distance < desired - tolerance;
+		transition = now - surfaceContactFrame > 3 * FRAMES_PER_SEC || (close && !surfaceKiting);
+		if (close || distance >= desired) surfaceKiting = close;
+		surfaceContactFrame = now;
+	}
 	TRY_UNIT(circuit, this,
 		CmdSetMoveState(CCircuitDef::MoveType::HOLD_POS);
 		CmdSetFireState(CCircuitDef::FireType::OPEN);
@@ -1124,7 +1346,7 @@ bool CCircuitUnit::KeepWeaponRange(CEnemyInfo* enemy, int timeout, bool setTarge
 			if (terrainMgr->CanMoveToPos(GetArea(), goal)
 				&& (formationAnchor == nullptr
 					|| terrainMgr->IsDirectPassable(GetArea(),here,goal))) {
-				CmdMoveTo(goal, 0, timeout);
+				SurfaceMove(goal, 0, timeout, transition);
 			} else {
 				// MOVE to the current position holds a naval hull without
 				// STOP clearing its persistent SET_TARGET list.
@@ -1132,7 +1354,7 @@ bool CCircuitUnit::KeepWeaponRange(CEnemyInfo* enemy, int timeout, bool setTarge
 				else CmdStop();
 			}
 		} else if (command->GetId() != CMD_STOP) {
-			if (IsNavalStandoffUnit(circuitDef)) CmdMoveTo(here, 0, timeout);
+			if (IsNavalStandoffUnit(circuitDef)) SurfaceMove(here, 0, timeout, transition);
 			else CmdStop();
 		}
 	)
@@ -1291,7 +1513,7 @@ bool CCircuitUnit::DriveNavalStandoff(CEnemyInfo* fallback, int timeout, SSeaDec
 	// is taken, and only ahead of targets farther away (a seen target in reach, or a nearer approach or
 	// task target, comes first). The hull sails to standoff x true reach (never past 99.5%), at most
 	// 30 s, then has 30 s from arriving to fire. Never inside another static's keep-out circle.
-	if (!inReach && policy.enabled && (policy.ghostVolleys > 0) && !IsMicroBlocked()) {
+	if (!inReach && !SurfaceMicro() && policy.enabled && (policy.ghostVolleys > 0) && !IsMicroBlocked()) {
 		if (navalGhostDone.size() > 64) {
 			for (auto it = navalGhostDone.begin(); it != navalGhostDone.end();) {
 				const CEnemyInfo* e = circuit->GetEnemyInfo(it->first);
@@ -1439,9 +1661,12 @@ void CCircuitUnit::Attack(CEnemyInfo* enemy, bool isGround, int timeout, bool qu
 	if (IsMicroBlocked()) return;
 	if (KeepWeaponRange(enemy, timeout)) return;
 	target = enemy;
+	const bool naval = IsNavalCombatUnit(circuitDef);
 	TRY_UNIT(manager->GetCircuit(), this,
 		const AIFloat3& pos = enemy->GetPos();
-		if (circuitDef->IsAttrMelee()) {
+		if (naval) {
+			CmdMoveTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
+		} else if (circuitDef->IsAttrMelee()) {
 			if (IsJumpReady()) {
 				CmdJumpTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
 				if (isGround) {  // los-cheat related
@@ -1470,7 +1695,7 @@ void CCircuitUnit::Attack(CEnemyInfo* enemy, bool isGround, int timeout, bool qu
 		}
 		// Route/operation owners can handle contact loss themselves. Avoid a
 		// redundant follow-up order when they request a persistent target only.
-		if (queueFight) CmdFightTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);
+		if (queueFight && !naval) CmdFightTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);
 		CmdWantedSpeed(NO_SPEED_LIMIT);
 		CmdSetTarget(enemy);
 	)
@@ -1480,8 +1705,11 @@ void CCircuitUnit::Attack(const AIFloat3& pos, CEnemyInfo* enemy, bool isGround,
 {
 	if (IsMicroBlocked()) return;
 	if (KeepWeaponRange(enemy, timeout)) return;
+	const bool naval = IsNavalCombatUnit(circuitDef);
 	TRY_UNIT(manager->GetCircuit(), this,
-		if (circuitDef->IsAttrMelee()) {
+		if (naval) {
+			CmdMoveTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
+		} else if (circuitDef->IsAttrMelee()) {
 			if (IsJumpReady()) {
 				CmdJumpTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
 				CmdFightTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);
@@ -1491,14 +1719,16 @@ void CCircuitUnit::Attack(const AIFloat3& pos, CEnemyInfo* enemy, bool isGround,
 		} else {
 			CmdMoveTo(pos, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
 		}
-		if (IsCommanderLocked(enemy)) {
+		if (naval) {
+			// A naval target is persistent firing intent, not a queued ATTACK.
+		} else if (IsCommanderLocked(enemy)) {
 			// D-352: keep the move and fight legs, leave the shot to SET_TARGET
 		} else if (isGround) {  // los-cheat related
 			CmdAttackGround(enemy->GetPos(), UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);
 		} else {
 			unit->Attack(enemy->GetUnit(), UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);
 		}
-		CmdFightTo(enemy->GetPos(), UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);  // los-cheat related
+		if (!naval) CmdFightTo(enemy->GetPos(), UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY | UNIT_COMMAND_OPTION_SHIFT_KEY, timeout);  // los-cheat related
 		CmdWantedSpeed(NO_SPEED_LIMIT);
 		CmdSetTarget(enemy);
 		if (circuitDef->IsAttrOnOff()) {
@@ -1518,6 +1748,10 @@ void CCircuitUnit::Attack(const AIFloat3& position, CEnemyInfo* enemy, int tile,
 void CCircuitUnit::Guard(CCircuitUnit* target, int timeout)
 {
 	if (IsMicroBlocked()) return;
+	if (SurfaceMicro()) {
+		if (target && !target->IsDead()) Gather(target->GetPos(manager->GetCircuit()->GetLastFrame()), timeout);
+		return;
+	}
 	TRY_UNIT(manager->GetCircuit(), this,
 //		unit->ExecuteCustomCommand(CMD_ORBIT, {(float)target->GetId(), 300.0f}, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
 		unit->Guard(target->GetUnit(), UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);

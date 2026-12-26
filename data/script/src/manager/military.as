@@ -98,8 +98,13 @@ namespace Military {
         }
         const bool tactical=Global::AISettings::Role==AiRole::TACTICAL;
         const AIFloat3 tacticalTarget=tactical
-            ? Lanes::EnemyStartForRole(AiRole::TACTICAL)
+            ? Lanes::TacticalEnemyStart()
             : AIFloat3(-1.0f,0.0f,-1.0f);
+        if (tactical && UnitHelpers::IsTacticalHoverUnit(u.circuitDef.GetName())) {
+            AIFloat3 waterGoal(-1,0,-1);
+            if (CoverageLanes::TacticalWaterGoal(pos,Lanes::HOVER,waterGoal))
+                return waterGoal;
+        }
         const int lane=tactical
             ? Lanes::BestLaneTo(
                 UnitHelpers::IsTacticalAmphibiousUnit(u.circuitDef.GetName())
@@ -130,9 +135,10 @@ namespace Military {
 
 	IUnitTask@ AiMakeTask(CCircuitUnit@ u)
 	{
-        // owner 2026-12-18: a TECH heavy rush gift in the lane group has no other owner
-        IUnitTask@ heavyLane = HeavyLaneGroup::MilitaryTask(u);
-        if (heavyLane !is null) return heavyLane;
+        if(Global::AISettings::Role==AiRole::TACTICAL) {
+            IUnitTask@ tacticalMuster=TacticalMuster::MilitaryTask(u);
+            if(tacticalMuster !is null) return tacticalMuster;
+        }
         IUnitTask@ reservedDefense=DefensiveGroups::RecruitTask(u);
         if (reservedDefense !is null) return reservedDefense;
         if(u !is null && CommanderGroup::Owns(u.id)) return CommanderGroup::Work(u);

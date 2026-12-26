@@ -1427,10 +1427,19 @@ bool CMilitaryManager::SetGatherPower(IUnitTask* task, float power)
 bool CMilitaryManager::SetGatherFocus(IUnitTask* task, const AIFloat3& focus, float radius)
 {
     auto* gather = dynamic_cast<CDefendTask*>(task);
-    if (gather == nullptr || gather->IsDead() || gather->GetManager() != this
-        || !gather->IsGather() || !geom::is_valid(focus)
+    if (gather != nullptr && !gather->IsDead() && gather->GetManager() == this
+        && gather->IsGather() && geom::is_valid(focus)
+        && std::isfinite(radius) && radius >= 0.f) {
+        gather->SetAttackFocus(focus, radius);
+        return true;
+    }
+    // The SEA endpoint can move after the packet promotes. Refresh the
+    // already-running ATTACK squad in place instead of rebuilding the fleet.
+    auto* attack = dynamic_cast<CAttackTask*>(task);
+    if (attack == nullptr || attack->IsDead() || attack->GetManager() != this
+        || !geom::is_valid(focus)
         || !std::isfinite(radius) || radius < 0.f) return false;
-    gather->SetAttackFocus(focus, radius);
+    attack->SetAttackFocus(focus, radius);
     return true;
 }
 
@@ -1694,6 +1703,24 @@ bool CMilitaryManager::SetSquadStaticDefencePolicy(IUnitTask* task,
 	return true;
 }
 
+bool CMilitaryManager::SetSurfacePolicy(float range, float arrival, float damage, float radius,
+		int window, int regroup, float fleetDamage)
+{
+	if (!(range > 0.f && range <= 1.f && arrival > 0.f && arrival < radius
+			&& damage > 0.f && damage <= 1.f && std::isfinite(radius)
+			&& window > 0 && window <= 60 && regroup > 0 && regroup <= 120)) return false;
+	if (!(fleetDamage > 0.f && fleetDamage <= 1.f)) return false;
+	surfacePolicy = {fleetDamage, range, arrival, damage, radius, window * FRAMES_PER_SEC, regroup * FRAMES_PER_SEC};
+	return true;
+}
+
+bool CMilitaryManager::WithdrawSurface(IUnitTask* task, const AIFloat3& danger)
+{
+	auto* squad = dynamic_cast<ISquadTask*>(task);
+	if (!squad || squad->IsDead() || squad->GetManager() != this || !geom::is_in_map(danger)) return false;
+	return squad->WithdrawSurface(danger, danger);
+}
+
 bool CMilitaryManager::SetNavalStaticPolicy(bool enabled, bool seaOnly, float standoff,
 	float keepOutMargin, int packShips, int ghostVolleys, float engageBand)
 {
@@ -1803,6 +1830,14 @@ bool CMilitaryManager::SetNavalCombat(IUnitTask* task, const AIFloat3& home,
 	const SNavalCombat context{home, localRadius, homeRadius, defend};
 	if (attack != nullptr) attack->SetNavalCombat(context);
 	else gather->SetNavalCombat(context);
+	return true;
+}
+
+bool CMilitaryManager::SetSquadNavalTransit(IUnitTask* task, bool enabled)
+{
+	auto* squad=dynamic_cast<ISquadTask*>(task);
+	if (squad == nullptr || squad->IsDead() || squad->GetManager()!=this) return false;
+	squad->SetNavalTransit(enabled);
 	return true;
 }
 
@@ -2828,16 +2863,19 @@ void CMilitaryManager::UpdateDefenceTasks()
 //		if (groupIdx >= 0) {
 //			dt->SetMaxPower(std::max(minAttackers, enemyGroups[groupIdx].threat));
 //		}
-		if (attackScale <= 0.f) {
+		const bool naval = dt->GetNavalCombat().localRadius > 0.f;
+		const float minimum = GetMinAttackers(naval);
+		const float scale = GetAttackScale(naval);
+		if (scale <= 0.f) {
 			// Legacy: the map-wide second-strongest enemy group, whatever domain it is in.
-			dt->SetMaxPower(std::max(minAttackers, circuit->GetEnemyManager()->GetPreMaxGroupThreat()));
+			dt->SetMaxPower(std::max(minimum, circuit->GetEnemyManager()->GetPreMaxGroupThreat()));
 			continue;
 		}
 		// Reachable rule: the strongest enemy group the squad's leader can path
 		// to. A cruiser squad is measured against what it can fight, not the
 		// enemy's land army; a land squad likewise ignores the enemy navy.
 		const float threat = GetReachableGroupThreat(dt->GetLeader());
-		dt->SetMaxPower(std::max(minAttackers, threat * attackScale));
+		dt->SetMaxPower(std::max(minimum, threat * scale));
 	}
 
 	/*
