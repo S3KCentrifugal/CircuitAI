@@ -90,6 +90,31 @@ namespace CompactEco {
         padLabRetry = ai.frame + Global::CrampedPad::RetrySeconds * SECOND;
         PlanPadLab(CrampedPad::Centre(PAD), CrampedPad::Group(PAD, "support"), null, false);
     }
+    // The held bay moves when this builder cannot get within reach of it (the silo can stand right beside it).
+    void MovePadLab(CCircuitUnit@ builder)
+    {
+        if (!HasPad() || Layout::labSlot < 0 || builder is null || ai.frame < padLabRetry
+            || aiTerrainMgr.CanReachAtSafe(builder, aiTerrainMgr.GetReservationPos(Layout::labSlot), builder.circuitDef.GetBuildDistance())) return;
+        padLabRetry = ai.frame + Global::CrampedPad::RetrySeconds * SECOND;
+        aiTerrainMgr.ReleaseReservation(Layout::labSlot);
+        Layout::labSlot = -1;
+        aiTerrainMgr.SetLayoutInt(Layout::BOX + ".lab_slot", -1);
+        PlanPadLab(CrampedPad::Centre(PAD), CrampedPad::Group(PAD, "support"), builder, false);
+    }
+    // The rebuilt lab comes before the advanced fusion's helpers. Played: the chain gave every constructor to the fusion
+    // until +80 metal, which one T2 converter never reached, so no lab was ordered for 8 to 20 minutes.
+    IUnitTask@ RebuildPadLab(CCircuitUnit@ u)
+    {
+        if (!HasPad() || u is null || u.circuitDef is null || UnitHelpers::IsCommander(u.circuitDef)) return null;
+        CCircuitDef@ lab = ai.GetCircuitDef(UnitHelpers::GetT2BotLabForSide(Global::AISettings::Side));
+        if (lab is null || !lab.IsAvailable(ai.frame) || !u.circuitDef.CanBuild(lab)) return null;
+        if (aiBuilderMgr.GetUnfinishedCount(lab) > 0) {
+            CCircuitUnit@ frame = aiBuilderMgr.FindUnfinishedNear(CrampedPad::Centre(PAD), Global::RoleSettings::Tech::ChainAssistRadius, lab);
+            return frame is null ? null : aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::HIGH, frame, 60 * SECOND));
+        }
+        if (TechFlank::NormalLabCount() > 0 || aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::FACTORY), lab) > 0) return null;
+        return Layout::T2LabTask(300 * SECOND, u);
+    }
 
     // The pad's own bay for definition nearest its turrets that the worker reaches; -1 when it holds none.
     int PadBay(CCircuitDef@ definition, CCircuitUnit@ worker)

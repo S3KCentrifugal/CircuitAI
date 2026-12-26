@@ -1202,6 +1202,10 @@ namespace TechChain
             IUnitTask@ g = CommanderOnFirstConstructor(u);
             if (g !is null) return g;
         }
+        if (nukeBayReleased && !NukeRush()) {
+            IUnitTask@ rebuilt = CompactEco::RebuildPadLab(u);
+            if (rebuilt !is null) return rebuilt;
+        }
         if (NukeRush() && !NukeConstructorsReady(1)
             && UnitHelpers::IsCommander(u.circuitDef)) {
             CCircuitUnit@ lab = Factory::primaryT2BotLab;
