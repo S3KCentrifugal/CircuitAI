@@ -6786,6 +6786,26 @@ bool CTerrainManager::IsZoneAlly(const AIFloat3& pos) const
 	return blockingMap.IsZoneAlly(x, z);
 }
 
+int CTerrainManager::CollectAllyFactories()
+{
+	MarkAllyBuildings();
+	allyFactories.clear();
+	for (const SStructure& building : markedAllies) {
+		if (building.cdef->IsBuilder()) {
+			allyFactories.push_back(building.pos);
+		}
+	}
+	return int(allyFactories.size());
+}
+
+AIFloat3 CTerrainManager::AllyFactoryPos(int i) const
+{
+	if ((i < 0) || (i >= int(allyFactories.size()))) {
+		return -RgtVector;
+	}
+	return allyFactories[i];
+}
+
 float CTerrainManager::SetAllyZoneRange(float range)
 {
 	allyZoneCells = circuit->IsAllyBaseAvoid() ? int(range * 2) / (GRID_RATIO_ALLY * BUILD_SQUARE_SIZE) : 0;

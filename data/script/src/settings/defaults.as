@@ -22,6 +22,7 @@
 #include "shared/lrpc_block.as"
 #include "shared/site_priority.as"
 #include "shared/site_safety.as"
+#include "shared/ally_core.as"
 #include "shared/rez_replenish.as"
 #include "shared/eco_recovery.as"
 #include "shared/t1_factory_lock.as"

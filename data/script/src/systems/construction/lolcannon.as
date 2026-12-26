@@ -9,6 +9,7 @@
 #include "lolcannon_clear.as"
 #include "../world/land_route.as"
 #include "site_safety.as"
+#include "ally_core.as"
 
 /******************************************************************************
 
@@ -1851,6 +1852,8 @@ namespace LolCannon {
         int skipPorc = 0, firstPorc = -1, skipBar = 0, skipIsland = 0;
         // owner 2026-12-15: never further forward than a site given up; our side, no live fight, a safe flight
         int skipForward = 0, skipUnsafe = 0;
+        int skipCore = 0, zoneN = 0;
+        AllyCore::Gather();
         string firstUnsafe = "";
         // owner 2026-11-18: candidates refused only for what stands on them (footprint not free, ground
         // score short, cannon not reserving, turrets short), nearest home first, for LolCannonClear
@@ -1866,7 +1869,9 @@ namespace LolCannon {
             if (!LandRoute::GroundReach(home, best[i], 200.0f)) { ++skipIsland; continue; }
             const int porcAt = PorcOver(best[i]);
             if (porcAt >= 0) { if (skipPorc++ == 0) firstPorc = porcAt; continue; }
-            if (aiTerrainMgr.IsZoneAlly(best[i])) continue;
+            // owner 2026-12-26: only the core of an ally's base is kept free of cannons
+            if (aiTerrainMgr.IsZoneAlly(best[i])) ++zoneN;
+            if (AllyCore::Blocks(best[i])) { ++skipCore; continue; }
             if (stepCap >= 0.0f && bestD[i] > stepCap * stepCap) { ++skipForward; continue; }
             {
                 const string unsafe = SiteSafety::Refuse(best[i], home, Global::SiteSafety::CannonAirRouteThreat);
@@ -1955,6 +1960,8 @@ namespace LolCannon {
                     + " (ground " + int(aiBattle.Height(site)) + " here, " + int(aiBattle.Height(siteTarget)) + " there; " + heightSkips + " ring spots out of reach skipped): " + targetWhy + backWhy
                     + (skipPorc > 0 ? "; " + skipPorc + " nearer candidate(s) under enemy porc (first: " + aiBattle.DescribeEnemy(firstPorc) + ")" : "")
                     + (skipBar > 0 ? "; " + skipBar + " nearer candidate(s) in an abandoned site's barred area" : "")
+                    + (aiTerrainMgr.IsZoneAlly(site) ? "; inside the wide ally zone" : "")
+                    + (skipCore > 0 ? "; " + skipCore + " nearer candidate(s) in an ally's core" : "")
                     + (skipUnsafe > 0 ? "; " + skipUnsafe + " nearer candidate(s) unsafe (first " + firstUnsafe + ")" : "")
                     + (stepCap >= 0.0f ? "; step-back cap " + int(stepCap) + " from home (" + skipForward + " further skipped)" : "")
                     + (gate ? "; covers " + siteArc + (skipCover > 0 ? "; " + skipCover + " nearer candidate(s) hit too little (first " + firstCover + ")" : "")
@@ -1989,7 +1996,7 @@ namespace LolCannon {
                 + " tried (cannon refused " + refusedGun + ", turrets short " + shortTurrets + ", best " + bestTurrets + "/"
                 + Global::LolCannon::MinTurrets + "); skipped: " + skipResource + " on metal/geo spots, " + skipLayout
                 + " on ally layouts, reservations or structures, " + skipFailed + " near a failed site, " + skipPorc + " under enemy porc, "
-                + skipBar + " in a barred area, " + skipIsland + " out of land reach, " + skipUnsafe + " unsafe"
+                + skipBar + " in a barred area, " + skipIsland + " out of land reach, " + AllyCore::Note(skipCore, zoneN) + ", " + skipUnsafe + " unsafe"
                 + (skipUnsafe > 0 ? " (first " + firstUnsafe + ")" : "")
                 + (stepCap >= 0.0f ? ", " + skipForward + " further from home than the step-back cap " + int(stepCap) : "")
                 + (gate ? ", " + skipHazard + " hazardous" + (skipHazard > 0 ? " (first " + firstHazard + ")" : "")

@@ -103,6 +103,10 @@ public:
 
 	const SBlockingMap& GetBlockingMap();
 	bool IsZoneAlly(const springai::AIFloat3& pos) const;
+	// The allied factories (structures with build options, own team excluded) that carry an ally zone:
+	// CollectAllyFactories refreshes the list and returns its size, AllyFactoryPos reads entry i.
+	int CollectAllyFactories();
+	springai::AIFloat3 AllyFactoryPos(int i) const;
 	void AddZoneOwn(const springai::AIFloat3& pos) { MarkZoneOwn(pos, true); }
 	void DelZoneOwn(const springai::AIFloat3& pos) { MarkZoneOwn(pos, false); }
 	float SetAllyZoneRange(float range);  // range/radius in elmos
@@ -560,6 +564,7 @@ private:
 	};
 	std::deque<SStructure> markedAllies;  // sorted by insertion
 	void MarkAllyBuildings();
+	std::vector<springai::AIFloat3> allyFactories;  // CollectAllyFactories
 
 	struct SSearchOffset {
 		int dx, dy;

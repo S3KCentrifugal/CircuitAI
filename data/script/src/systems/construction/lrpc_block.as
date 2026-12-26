@@ -6,6 +6,7 @@
 #include "../../helpers/units/unit_helpers.as"
 #include "../../helpers/math/lolcannon_math.as"
 #include "site_safety.as"
+#include "ally_core.as"
 #include "lolcannon_clear.as"
 
 /******************************************************************************
@@ -600,7 +601,8 @@ namespace LrpcBlock {
             GenericHelpers::LogUtil("[LrpcBlock] the profile's layout gate is closed; no site can be measured", 1);
             return false;
         }
-        int tried = 0, scored = 0, avoided = 0, forward = 0, unsafeN = 0;
+        int tried = 0, scored = 0, avoided = 0, forward = 0, unsafeN = 0, skipCore = 0, zoneN = 0;
+        AllyCore::Gather();
         string firstUnsafe = "";
         // owner 2026-12-15: candidates blocked only by what stands on them, nearest home first, for clearing
         const bool mayClear = MayClear();
@@ -608,7 +610,9 @@ namespace LrpcBlock {
         bool found = false, clearing = false, clearTried = false;   // one clearing pick per search (as the lolcannon)
         for (uint i = 0; i < best.length() && !found && !clearing && tried < probes; ++i) {
             if (NearFailed(best[i])) { ++avoided; continue; }
-            if (aiTerrainMgr.IsZoneAlly(best[i])) continue;
+            // owner 2026-12-26: only the core of an ally's base is kept free of blocks
+            if (aiTerrainMgr.IsZoneAlly(best[i])) ++zoneN;
+            if (AllyCore::Blocks(best[i])) { ++skipCore; continue; }
             if (stepCap >= 0.0f && bestD[i] > stepCap * stepCap) { ++forward; continue; }
             {
                 const string unsafe = SiteSafety::Refuse(best[i], home);
@@ -640,7 +644,8 @@ namespace LrpcBlock {
                     + int(site.x) + ", " + int(site.z) + "), facing " + facing + ", " + int(site.distance2D(anchor)) + " from the anchor ("
                     + int(range * Global::LrpcBlock::RangeNear) + ".." + int(range * Global::LrpcBlock::RangeFar) + "), "
                     + int(sqrt(bestD[i])) + " from home, ground " + int(score * 100.0f) + "%, " + pos[NANO].length() + " turret slots; anchor "
-                    + anchorWhat + " at (" + int(anchor.x) + ", " + int(anchor.z) + ")" + StepWhy(unsafeN, firstUnsafe, forward) + SepWhy(), 1);
+                    + anchorWhat + " at (" + int(anchor.x) + ", " + int(anchor.z) + ")"
+                    + (aiTerrainMgr.IsZoneAlly(site) ? "; inside the wide ally zone" : "") + StepWhy(unsafeN, firstUnsafe, forward) + SepWhy(), 1);
         }
         if (!found && !clearing && clr.length() > 0) {
             clearing = PickClear(gun, nano, clr, clrF, clrD, 1.0e30f);
@@ -650,7 +655,7 @@ namespace LrpcBlock {
         if (!found && (!quiet || clearing))
             GenericHelpers::LogUtil("[LrpcBlock] no " + (clearing ? "free " : "") + "site " + int(rMin) + ".." + int(rMax) + " from the anchor " + anchorWhat + " at (" + int(anchor.x)
                 + ", " + int(anchor.z) + "): " + best.length() + " candidates, " + scored + " scored, " + tried + " tried, " + avoided
-                + " near a failed site" + StepWhy(unsafeN, firstUnsafe, forward) + (clr.length() > 0 ? "; " + clr.length() + " blocked kept for clearing" : "")
+                + " near a failed site, " + AllyCore::Note(skipCore, zoneN) + StepWhy(unsafeN, firstUnsafe, forward) + (clr.length() > 0 ? "; " + clr.length() + " blocked kept for clearing" : "")
                 + (clearing ? "; clearing " + LolCannonClear::At(LolCannonClear::site) : "; retry in 30 s"), 1);
         return found;
     }
@@ -1306,7 +1311,7 @@ namespace LrpcBlock {
                 const AIFloat3 q(site.x + cos(ang) * r, 0.0f, site.z + sin(ang) * r);
                 if (q.x < margin || q.z < margin || q.x > w - margin || q.z > h - margin) continue;
                 const float da = q.distance2D(anchor);
-                if (da < rMin || da > rMax || NearDeadSpot(q) || aiTerrainMgr.IsZoneAlly(q)) continue;
+                if (da < rMin || da > rMax || NearDeadSpot(q) || AllyCore::Blocks(q)) continue;
                 if (!aiTerrainMgr.CanReserveBuilding(gun, q, facing)) continue;
                 id = aiTerrainMgr.ReserveBuilding(gun, q, facing);
                 if (id < 0) continue;
