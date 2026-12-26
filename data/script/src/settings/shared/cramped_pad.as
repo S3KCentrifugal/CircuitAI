@@ -24,6 +24,7 @@ namespace Global { namespace CrampedPad {
     int RetrySeconds = 15;
     int GiveUpSeconds = 150;         // then the role's old placement
     float AirPlantDistance = 800.0f; // AIR: the T2 air plant at most this far from the pad centre
+    int AirPlantMinTurrets = 10;     // AIR: turret sites the plant's ground must hold (T2HalfSupport builds 10 first)
     float AirPlantSeparation = 192.0f; // AIR: from an advanced fusion, instead of EcoFactorySeparation (384)
     float ReachElmos = 128.0f;       // TECH: a constructor must get this close to the pad centre
     float LabRadius = 640.0f;        // TECH: the T2 bot lab within this of the pad centre
