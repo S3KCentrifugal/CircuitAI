@@ -2,6 +2,8 @@
 #include "module/MilitaryManager.h"
 #include "setup/SetupManager.h"
 #include "spring/SpringUnit.h"
+#include "task/fighter/ArtilleryTask.h"
+#include "task/fighter/MissileTargetPolicy.h"
 #include "task/fighter/RangedWorld.h"
 #include "task/fighter/RouteTask.h"
 #include "terrain/BattleAnalysis.h"
@@ -2606,6 +2608,13 @@ bool CBattleSquads::FireStep(Squad& s, const BattleSquadTemplate& t, Member& m, 
     struct InReach { int tier; float d; int i; };
     InReach inReach[16]; int inReachCount = 0;
     const bool holdGround = t.fireHoldGround > 0.f && gun && !lineCheck;
+    // Owner 2026-12-25 (Scylla and Charybdis, AI 10, 32-35 min): squad Ambassadors stood with no order ~20 s
+    // because CmdSetTarget is a no-op for a hull with no target_min_cost and no standoff, and the AI keeps
+    // them on hold fire, so STOP + SET_TARGET left them idle. Such a gun gets ATTACK instead (below), and a
+    // slow launcher (Ambassador, Negotiator, Boreas, Tremor, Arbiter) picks only what its missiles can hit
+    // (MissileTargetAllowed, as its route micro does).
+    const bool setTargetNoop = def->GetTargetMinCost() <= 0.f && def->GetStandoff() <= 0.f;
+    const bool slowPick = IsSlowTargetLauncher(def->GetDef()->GetName());
     int full = -1; float fullD = 0.f;
     auto fullReachOf = [&](const CRangedWorld::Contact& c) {
         return (t.trueReach > 0.f ? TrueReach(def, here, c.pos) : range) + c.radius * .5f;
@@ -2617,6 +2626,7 @@ bool CBattleSquads::FireStep(Squad& s, const BattleSquadTemplate& t, Member& m, 
         // unreachable high ground). GroundReachable only filters where squads walk and what they chase.
         if (c.def == nullptr || c.ghost || c.def->IsAbleToFly() || c.pos.y < -20.f) continue;
         if ((def->GetTargetCategory() & c.def->GetCategory()) == 0) continue;
+        if (slowPick && !MissileTargetAllowed(def, ai->GetEnemyInfo(c.id))) continue;
         const float d = std::sqrt(here.SqDistance2D(c.pos));
         // the engine measures to the target's edge; a small inner margin keeps the order from sliding out of range
         // owner 2026-12-06 true_reach: range_fraction x the true reach from where it stands to the target, not the flat range
@@ -2702,7 +2712,10 @@ bool CBattleSquads::FireStep(Squad& s, const BattleSquadTemplate& t, Member& m, 
             // a MOVE to the clear stand, the target as priority fire so it shoots the moment the ray clears
             AIFloat3 goal = standPos;
             goal.y = ai->GetTerrainManager()->GetAreaData()->GetElevationAt(goal.x, goal.z);
-            TRY_UNIT(ai, unit, unit->CmdMoveTo(goal, 0, timeout); unit->CmdSetTarget(enemy);)
+            if (setTargetNoop) unit->Attack(goal, enemy, false, false, timeout);   // owner 2026-12-25: MOVE, then queued ATTACK
+            else { TRY_UNIT(ai, unit, unit->CmdMoveTo(goal, 0, timeout); unit->CmdSetTarget(enemy);) }
+        } else if (c.mobile && !walking && setTargetNoop) {
+            unit->Attack(enemy, false, timeout, false);   // owner 2026-12-25: SET_TARGET would be a no-op
         } else if (c.mobile && !walking) {
             // Owner 2026-12-16 fire_lock: priority fire without a STOP (the gun keeps its last move order).
             // Owner 2026-12-18 fire_hold_ground: a gun with a seen target in reach stops where it stands and fires.
@@ -2719,7 +2732,7 @@ bool CBattleSquads::FireStep(Squad& s, const BattleSquadTemplate& t, Member& m, 
             else
                 ai->LOG("SQUAD: fire squad=%i unit=%s %i rank=%s target=%i (%s) d=%.0f range=%.0f mode=%s frame=%i",
                     s.id, def->GetDef()->GetName(), m.id, squad_formation::Name(m.rank), c.id, c.def->GetDef()->GetName(),
-                    walking ? walkD : bestD, range, walking ? "approach" : (c.mobile ? "settarget" : "attack"), frame);
+                    walking ? walkD : bestD, range, walking ? "approach" : (c.mobile && !setTargetNoop ? "settarget" : "attack"), frame);
         }
         m.fireTarget = c.id; m.fireOrder = frame; m.fireApproach = walking;
         m.fireStandTarget = standTarget; if (standing) m.fireStand = standPos;
