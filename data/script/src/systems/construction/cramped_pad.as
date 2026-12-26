@@ -62,6 +62,39 @@ namespace CrampedPad {
         for (uint i = 0; i < allies.length(); ++i) if (MapHelpers::SqDist(p, allies[i]) < own) return true;
         return false;
     }
+    // A finished building levels its footprint, the edge it shares with the next bay included; the engine then refuses a
+    // reactor there when that edge is more than the unit's height tolerance (14.6 elmos) off the bay's own height. Played
+    // (10000,3872): 2 of 8 bays rose 22 elmos across, turned unbuildable at 22 to 24 min and AIR ended at 7 on the pad.
+    // The bays that touch a site of the pad more than SlopeLimit higher or lower. O(bays x sites), about 12 x 46 a plan.
+    int SteepBays(const string &in name, CCircuitDef@ nano, CCircuitDef@ afus, CCircuitDef@ conv)
+    {
+        array<AIFloat3> at;
+        array<float> half;
+        const array<string> kinds = {"reactor", "support", "converter"};
+        const array<CCircuitDef@> defs = {afus, nano, conv};
+        int bays = 0;
+        for (uint k = 0; k < kinds.length(); ++k) {
+            array<int> ids;
+            aiTerrainMgr.GetScopedReservationIds(0, Group(name, kinds[k]), defs[k], ids);
+            for (uint i = 0; i < ids.length(); ++i) {
+                at.insertLast(aiTerrainMgr.GetReservationPos(ids[i]));
+                half.insertLast(float(defs[k].GetFootprintX()) * float(SQUARE_SIZE));
+            }
+            if (k == 0) bays = int(at.length());
+        }
+        int steep = 0;
+        for (int i = 0; i < bays; ++i) {
+            const float own = aiTerrainMgr.GetOriginalElevation(at[i]);
+            for (uint j = 0; j < at.length(); ++j) {
+                const float touch = half[i] + half[j] + 1.0f;
+                if (int(j) == i || abs(at[i].x - at[j].x) > touch || abs(at[i].z - at[j].z) > touch
+                    || abs(aiTerrainMgr.GetOriginalElevation(at[j]) - own) <= Global::CrampedPad::SlopeLimit) continue;
+                ++steep;
+                break;
+            }
+        }
+        return steep;
+    }
     AIFloat3 Toward(int f)
     {
         return f == 0 ? AIFloat3(0.0f, 0.0f, 1.0f) : f == 1 ? AIFloat3(1.0f, 0.0f, 0.0f)
@@ -94,13 +127,17 @@ namespace CrampedPad {
             scores.insertLast(share * ground * AiMax(0.05f, 1.0f - Global::CrampedPad::DistanceWeight * d / radius
                 - Global::CrampedPad::ForwardWeight * forward / radius));
         }
+        // the first pad with all the bays asked for level; else, of the pads tried, the best score by its level bays
         int tried = 0;
-        for (; tried < Global::CrampedPad::Tries; ++tried) {
+        float mostLevel = -1.0f;
+        AIFloat3 levelSite(-1.0f, 0.0f, -1.0f);
+        for (bool last = false; !last; ++tried) {
             int best = -1;
             for (uint i = 0; i < scores.length(); ++i) if (scores[i] > 0.0f && (best < 0 || scores[i] > scores[best])) best = int(i);
-            if (best < 0) break;
-            const AIFloat3 c = sites[best];
-            const float score = scores[best];
+            last = best < 0 || tried >= Global::CrampedPad::Tries;
+            if (last && mostLevel < 0.0f) break;
+            const AIFloat3 c = last ? levelSite : sites[best];
+            const float score = last ? 0.0f : scores[best];
             // spread the tries: the native search already covers this origin's neighbours
             for (uint i = 0; i < sites.length(); ++i)
                 if (MapHelpers::SqDist(sites[i], c) < 1.1f * step * 1.1f * step) scores[i] = 0.0f;
@@ -108,10 +145,13 @@ namespace CrampedPad {
                 Global::CrampedPad::MinAfus + fusions, Global::CrampedPad::Converters, 200, Global::CrampedPad::SearchRadius,
                 Global::CrampedPad::NeighbourClearance, 0.0f, 99, 99)) continue;
             // native accepts 80% of the asked bays; MinAfus of them must remain, the fusions give way
-            if (Serves(name, 0)) {
+            const int level = Count(name, "reactor") - SteepBays(name, nano, afus, conv);
+            if (Serves(name, 0) && !last && level < Global::CrampedPad::MinAfus + fusions) {
+                if (score * float(level) > mostLevel) { mostLevel = score * float(level); levelSite = c; }
+            } else if (Serves(name, 0)) {
                 const AIFloat3 at = Centre(name);
                 GenericHelpers::LogUtil("[CrampedPad] " + name + " at " + int(at.x) + "," + int(at.z) + " " + int(FromStart(name)) + " from start, 4x"
-                    + aiTerrainMgr.GetLayoutInt(name + ".rows", 0) + " turrets=" + Count(name, "support") + " afusBays=" + Count(name, "reactor")
+                    + aiTerrainMgr.GetLayoutInt(name + ".rows", 0) + " turrets=" + Count(name, "support") + " afusBays=" + Count(name, "reactor") + " level=" + level
                     + " converterBays=" + Count(name, "converter") + " zones=" + aiTerrainMgr.GetLayoutInt(name + ".zones", 0) + " score=" + int(score * 100.0f)
                     + " try " + (tried + 1) + " of " + sites.length() + " origins", 1);
                 return true;
