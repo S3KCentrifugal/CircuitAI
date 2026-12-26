@@ -2,6 +2,7 @@
 #include "control/core/ControllerRegistry.h"
 #include "control/core/UnitController.h"
 #include "control/group/BattleGroupController.h"
+#include "control/group/BattleSquads.h"
 #include "control/kernel/ActionWhy.h"
 #include "module/MilitaryManager.h"
 #include "task/builder/BuilderTask.h"
@@ -172,6 +173,13 @@ std::string DescribeGroups(CCircuitAI* ai, int minTaskMembers)
 	}
 
 	CMilitaryManager* military = ai->GetMilitaryManager();
+	// Owner 2026-12-25: the named battlegroups (control/kernel/SquadRecord.h).
+	if (const CBattleSquads* squads = military->GetBattleSquads()) {
+		for (auto& view : squads->Snapshot(frame)) {
+			if (view.route != nullptr) view.record.taskId = TaskId(view.route);
+			out += squad_record::Format(view.record);
+		}
+	}
 	if (const CRangedWorld* world = military->PeekRangedWorld()) {
 		for (const auto& [key, plan] : world->Cohorts()) {
 			if (plan.members.empty()) continue;

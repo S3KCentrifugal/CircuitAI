@@ -127,7 +127,7 @@ namespace WidgetLink {
     }
 
     // Unit monitor (tools/widgets/gui_barb_unit_monitor.lua): this AI's groups
-    // (battle groups, cohorts, fighter tasks) and one focused unit's memberships, as the
+    // (battle groups, named battlegroups, cohorts, fighter tasks) and one focused unit's memberships, as the
     // state keys "groups" and "unitinfo". Diagnostics only, and only while the
     // widget renews its lease, like the layout overlay: a closed or removed
     // widget stops every serialization within MonitorLeaseSeconds.

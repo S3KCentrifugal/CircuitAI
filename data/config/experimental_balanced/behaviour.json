@@ -76,7 +76,11 @@
 		"dive_chance": 0.5,
 		// owner 2026-12-12 (Tartar Steppe AI 9: Mammoths stood at 585 elmos, beyond their 510 sight, from a wind
 		// turbine they never saw or shot): an unseen aim pulls the screen within sight - 60 elmos
-		"sight_standoff": 60
+		"sight_standoff": 60,
+		// owner 2026-12-25 (Delta Siege Dry AI 15: three diving Mammoths stood 9 minutes at a cliff foot under plateau
+		// economy no shot from below reaches): such an aim is skipped and the squad advances; an aim nobody fired on for
+		// 60 s is dropped for 90 s; stuck 20 s, it takes the ramp (engine path up to 3,500) to a firing stand up there
+		"blind_aim": 1, "no_shot_seconds": 60, "no_shot_ignore_seconds": 90, "climb_max": 3500, "climb_after_seconds": 20
 	},
     "commander_intercept": {
         "range_fraction": 0.98, "spacing": 64, "row_depth": 64,
@@ -431,7 +435,9 @@
 		"withdraw_screen_delay": 0, "order_min_seconds": 5,
 		"momentum_prior": 2000, "momentum_half_life": 180,
 		"break_size": 2, "size_max": 16, "merge_radius": 2000, "home_radius": 1500, "period": 1, "log": 1,
-		"dive_chance": 0.5
+		"dive_chance": 0.5,
+		// owner 2026-12-25: the same dive, the same cliff foot (t2_heavy)
+		"blind_aim": 1, "no_shot_seconds": 60, "no_shot_ignore_seconds": 90, "climb_max": 3500, "climb_after_seconds": 20
 	},
 	// mixed artillery: the heavy frontliner in front, utility trailing it, Vanguard / Catapult / Astraeus at the back
 	"t3_artillery": {
@@ -469,7 +475,9 @@
 		"withdraw_screen_delay": 0, "order_min_seconds": 5,
 		"momentum_prior": 2000, "momentum_half_life": 180,
 		"break_size": 3, "size_max": 18, "merge_radius": 2000, "home_radius": 1500, "period": 1, "log": 1,
-		"dive_chance": 0.5
+		"dive_chance": 0.5,
+		// owner 2026-12-25: the same dive, the same cliff foot (t2_heavy)
+		"blind_aim": 1, "no_shot_seconds": 60, "no_shot_ignore_seconds": 90, "climb_max": 3500, "climb_after_seconds": 20
 	}
 },
 // Terrain restore (owner 2026-10-31, RestoreControl): builders pull craters

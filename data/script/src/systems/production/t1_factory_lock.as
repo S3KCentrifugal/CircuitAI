@@ -36,6 +36,12 @@ The timer: Factory::AiUnitAdded / AiUnitRemoved keep the finish frame of every
 standing T2 factory; the lock holds while one of them has stood AfterT2Seconds.
 A lost T2 factory releases the lock if no other has stood that long.
 
+Early start (owner 2026-12-25, EarlyFromBackupFrame): a T2 bot lab ordered by
+FRONT's backup rule (front.as WatchOrder) starts the lock when its frame is
+begun. It is one lock from the frame through the finished lab, so the timer
+starts no second one and no new constructor budget. It lifts when that lab is
+lost, or while the frame gains no progress for EarlyIdleSeconds.
+
 T1 constructor cap (owner 2026-12-18, CapT1Constructors): while the lock holds,
 every T1 bot lab and T1 vehicle plant (exempt labs too) makes only FRONT's
 commander-group T1 constructor replacement (FrontConstructors' COMMANDER seat)
@@ -78,6 +84,67 @@ namespace T1FactoryLock {
     int conCapped = 0;         // T1 constructor recruits refused over the budget
     dictionary t1ConCache;     // def name -> bool (tier 1 constructor)
 
+    // Early start (owner 2026-12-25)
+    array<IUnitTask@> earlyOrders;   // live backup-rule T2 orders, dropped in OrderRemoved
+    int earlyId = -1;                // the lab one of them framed (by id only; -1 = none)
+    float earlyProgress = 0.f;       // its build progress at the last look
+    int earlyGainFrame = -1;         // when that last rose
+
+    // front.as: the backup rule ordered this T2 bot lab
+    void WatchOrder(IUnitTask@ t)
+    {
+        if (t is null || !Global::T1FactoryLock::EarlyFromBackupFrame) return;
+        for (uint i = 0; i < earlyOrders.length(); ++i) if (earlyOrders[i] is t) return;
+        earlyOrders.insertLast(t);
+    }
+
+    // Builder::AiTaskRemoved
+    void OrderRemoved(IUnitTask@ t)
+    {
+        for (uint i = 0; i < earlyOrders.length(); ++i)
+            if (earlyOrders[i] is t) { earlyOrders.removeAt(i); return; }
+    }
+
+    // The early lab, framed or finished; null (and forgotten) once it is gone or its id is another unit's.
+    CCircuitUnit@ _EarlyLab()
+    {
+        if (earlyId < 0) return null;
+        CCircuitUnit@ f = ai.GetTeamUnit(earlyId);
+        if (f !is null && f.circuitDef !is null && IsT2Factory(f.circuitDef.GetName())) return f;
+        GenericHelpers::LogUtil("[T1Lock] early lab " + earlyId + " lost min=" + (float(ai.frame) / MINUTE), 1);
+        earlyId = -1;
+        return null;
+    }
+
+    // Once a second: a watched order's new frame, and whether the frame still gains progress.
+    void _UpdateEarly()
+    {
+        CCircuitUnit@ f = _EarlyLab();
+        for (uint i = 0; f is null && i < earlyOrders.length(); ++i) {
+            if (earlyOrders[i] is null || earlyOrders[i].IsDead()) continue;
+            IBuilderTask@ b = cast<IBuilderTask>(earlyOrders[i]);
+            if (b is null || b.target is null) continue;
+            earlyId = b.target.id;
+            earlyProgress = 0.f;
+            earlyGainFrame = ai.frame;
+            @f = _EarlyLab();
+            if (f !is null) GenericHelpers::LogUtil("[T1Lock] early: backup-rule " + f.circuitDef.GetName() + " " + earlyId
+                + " begun min=" + (float(ai.frame) / MINUTE), 1);
+        }
+        if (f is null) return;
+        const float p = f.GetBuildProgress();
+        if (p > earlyProgress || p >= 1.f) earlyGainFrame = ai.frame;
+        earlyProgress = p;
+    }
+
+    bool _EarlyActive()
+    {
+        return Global::T1FactoryLock::EarlyFromBackupFrame && _EarlyLab() !is null
+            && ai.frame - earlyGainFrame < Global::T1FactoryLock::EarlyIdleSeconds * SECOND;
+    }
+
+    bool _NoT2() { return t2Since.getSize() == 0 && earlyId < 0; }
+
     bool IsT2Factory(const string &in n)
     {
         return UnitHelpers::IsT2BotLab(n) || UnitHelpers::IsT2VehicleLab(n)
@@ -100,12 +167,14 @@ namespace T1FactoryLock {
         if (u is null) return;
         const string key = "" + u.id;
         if (t2Since.exists(key)) t2Since.delete(key);
+        if (u.id == earlyId) earlyId = -1;
     }
 
     // O(standing T2 factories), a handful; asked per factory ask and once a second.
     bool Active()
     {
-        if (!Global::T1FactoryLock::Enabled || t2Since.getSize() == 0) { _Set(false, ""); return false; }
+        if (!Global::T1FactoryLock::Enabled || _NoT2()) { _Set(false, ""); return false; }
+        if (_EarlyActive()) { _Set(true, "" + earlyId); return true; }
         const int need = Global::T1FactoryLock::AfterT2Seconds * SECOND;
         array<string>@ keys = t2Since.getKeys();
         for (uint i = 0; i < keys.length(); ++i) {
@@ -127,10 +196,11 @@ namespace T1FactoryLock {
             conUsed = 0; conCommander = 0; conCapped = 0; conReleased = 0;
             CCircuitUnit@ f = ai.GetTeamUnit(int(parseInt(key)));
             GenericHelpers::LogUtil("[T1Lock] on min=" + (float(ai.frame) / MINUTE) + " t2="
-                + (f is null || f.circuitDef is null ? key : f.circuitDef.GetName() + " " + key), 1);
+                + (f is null || f.circuitDef is null ? key : f.circuitDef.GetName() + " " + key)
+                + (int(parseInt(key)) == earlyId ? " (early, progress " + int(f is null ? 0.f : f.GetBuildProgress() * 100.f) + "%)" : ""), 1);
         } else {
             GenericHelpers::LogUtil("[T1Lock] off min=" + (float(ai.frame) / MINUTE) + " (no T2 factory stood "
-                + Global::T1FactoryLock::AfterT2Seconds + " s; T1 constructor cap lifted after " + conUsed + "/"
+                + Global::T1FactoryLock::AfterT2Seconds + " s, no early lab at work; T1 constructor cap lifted after " + conUsed + "/"
                 + Global::T1FactoryLock::T1Constructors + " + " + conCommander + " commander replacement(s), "
                 + conCapped + " capped)", 1);
         }
@@ -175,7 +245,7 @@ namespace T1FactoryLock {
     // comes back. The commander seat's replacement always passes. O(charged) per T1 constructor recruit.
     IUnitTask@ GateConstructor(CCircuitUnit@ u, IUnitTask@ t, const string &in src)
     {
-        if (t is null || !Global::T1FactoryLock::CapT1Constructors || t2Since.getSize() == 0) return t;
+        if (t is null || !Global::T1FactoryLock::CapT1Constructors || _NoT2()) return t;
         if (u is null || u.circuitDef is null || !IsT1GroundLab(u.circuitDef.GetName())) return t;
         const CCircuitDef@ d = _RecruitDef(t);
         if (!IsT1Constructor(d) || t.IsDead() || !Active()) return t;
@@ -228,7 +298,7 @@ namespace T1FactoryLock {
 
     bool Locked(CCircuitUnit@ u)
     {
-        if (u is null || u.circuitDef is null || !on && t2Since.getSize() == 0) return false;
+        if (u is null || u.circuitDef is null || !on && _NoT2()) return false;
         if (!IsT1GroundLab(u.circuitDef.GetName())) return false;
         return Active() && !Exempt(u);
     }
@@ -337,6 +407,7 @@ namespace T1FactoryLock {
     // Main::AiUpdate (once a second): the timer and the stat line.
     void Update()
     {
+        _UpdateEarly();
         Active();
         if (!on || ai.frame - lastLogFrame < Global::T1FactoryLock::LogSeconds * SECOND) return;
         lastLogFrame = ai.frame;

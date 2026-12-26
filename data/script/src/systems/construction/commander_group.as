@@ -119,12 +119,12 @@ namespace CommanderGroup {
         for(uint i=0;i<members.length();++i)
             aiBuilderMgr.SetCommanderCombatOption("commander_group_member"+i,
                 float((FrontAgitatorCounter::Holds(members[i]) || FrontPorcClusterCounter::Holds(members[i])
-                    || FrontPorcClusterCounter::IsDedicated(members[i]))?-1:members[i]));   // owner 2026-11-23: cluster seat never takes native group work
+                    || FrontPorcClusterCounter::IsDedicated(members[i]) || LaneSiege::Holds(members[i]))?-1:members[i]));   // owner 2026-11-23: cluster seat never takes native group work
         // owner 2026-11-01: the group's T1 constructor also builds forward agitators (front_agitator.as GroupPull);
         // while it is on one, native group work must not take it back, so it is unpublished meanwhile
         FrontAgitator::HelpReclaim();   // owner 2026-12-06: construction turrets in reach help reclaim the furthest-back agitator
         CCircuitUnit@ con=ai.GetTeamUnit(FrontConstructors::seats[2]);
-        if(Eligible(con) && !FrontPorcClusterCounter::Holds(con.id)) {
+        if(Eligible(con) && !FrontPorcClusterCounter::Holds(con.id) && !LaneSiege::Holds(con.id)) {
             IUnitTask@ agit=FrontAgitator::GroupPull(con);
             if(agit !is null && con.task !is agit) aiBuilderMgr.AssignTask(con,agit);
         }
@@ -133,7 +133,7 @@ namespace CommanderGroup {
     }
     void PublishUnit(bool detached) {   // native resets its group state only when the value changes
         CCircuitUnit@ con=ai.GetTeamUnit(FrontConstructors::seats[2]);
-        const int id=(!detached && Eligible(con) && !FrontAgitator::OnOrder(con) && !FrontPorcClusterCounter::Holds(con.id))?FrontConstructors::seats[2]:-1;
+        const int id=(!detached && Eligible(con) && !FrontAgitator::OnOrder(con) && !FrontPorcClusterCounter::Holds(con.id) && !LaneSiege::Holds(con.id))?FrontConstructors::seats[2]:-1;
         aiBuilderMgr.SetCommanderCombatOption("commander_group_unit",float(id));
     }
     bool Owns(int id) {

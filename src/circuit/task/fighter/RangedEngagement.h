@@ -148,6 +148,13 @@ private:
     // frame: engine-refused shots and objectives with no firing site or path.
     std::vector<std::pair<int,int>> shunned;   // contact id, until frame
     int refusedTarget=-1, refusedCount=0;      // stalls on the current target
+    // Owner 2026-12-24 (Medusa, Capabilities::lineGated): a contact with no clear shot from any
+    // stand near us is no objective until the frame; it stays a target if a shot opens up.
+    std::vector<std::pair<int,int>> noStand;   // contact id, until frame
+    int standLogged=-1, noStandLogged=-1;
+    int facedTarget=-1;                        // the target of the last stall facing step
+    bool NoStand(int contact) const;
+    bool ClearStand(CCircuitUnit* unit,const springai::AIFloat3& pos,const CRangedWorld::Contact& c,springai::AIFloat3& out,bool& undecided);
     // Owner 2026-12-05 (Darkside, Catapult): stalls on any target in one pocket (within
     // REFUSED_POCKET of the last refused one) from one stand count together; a shunned pocket
     // is skipped as a shot from that stand until pocketUntil (moving off it lifts it).

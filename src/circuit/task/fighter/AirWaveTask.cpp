@@ -31,6 +31,7 @@
 #include "WeaponMount.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -514,9 +515,12 @@ bool CAirWaveTask::PickStrikeTarget(const AIFloat3& from, int preference, float 
 		}
 		const bool isStatic = !e.cdef->IsMobile();
         if (operationPolicy && completedTargets.count(e.id)) continue;
+        // Owner 2026-12-25: a packed solar block is an early-economy target exactly like a wind block;
+        // a loose solar is not.
+        const bool solarBlock = gridRank && IsSolarBlock(e.id);
         if (operationPolicy) {
             if (!air_geometry::OperationTargetClass(preference, !isStatic, e.cdef->IsAbleToFly(),
-                e.cdef->IsAttacker(), e.cdef->GetExtractsM() > 0.f || e.cdef->IsWind(),
+                e.cdef->IsAttacker(), e.cdef->GetExtractsM() > 0.f || e.cdef->IsWind() || solarBlock,
                 allowedStrikeDefs.count(e.cdef->GetId()) != 0, operationPreference, e.cdef->IsRoleComm()) || e.pos.y < -SQUARE_SIZE * 5) continue;
             // Remembered contacts can guide reconnaissance, but cannot hold a
             // committed wave in an attack/search cycle against a hidden unit.
@@ -535,7 +539,7 @@ bool CAirWaveTask::PickStrikeTarget(const AIFloat3& from, int preference, float 
 			continue;
 		}
 		float score;
-        const bool earlyEco = e.cdef->GetExtractsM() > 0.f || e.cdef->IsWind();
+        const bool earlyEco = e.cdef->GetExtractsM() > 0.f || e.cdef->IsWind() || solarBlock;
         const bool economic = !e.cdef->IsAttacker() && isStatic;
         if (missionPolicy && ((preference == 2 && !earlyEco)
             || (preference == 3 && (!isStatic || !e.cdef->IsAttacker()))
@@ -601,7 +605,7 @@ bool CAirWaveTask::PickStrikeTarget(const AIFloat3& from, int preference, float 
             }
             continue;
         }
-        const bool grid = gridRank && e.cdef->IsWind() && WindGridOf(e.id) != nullptr;
+        const bool grid = solarBlock || (gridRank && e.cdef->IsWind() && WindGridOf(e.id) != nullptr);
 		if ((grid != bestGrid && best != nullptr) ? grid
             : air_geometry::PreferDistrictTarget(district, local, bestLocal, score, bestScore)) {
 			bestScore = score;
@@ -631,9 +635,10 @@ bool CAirWaveTask::PickStrikeTarget(const AIFloat3& from, int preference, float 
 	strikeTargetId = best->id;
 	aim = best->pos;
     int gridWinds = 0;
+    const char* gridName = "none";
     if (const SWindGrid* grid = bestGrid ? WindGridOf(best->id) : nullptr) {
         // Aim at the grid's central wind so the bombs chain both ways.
-        gridWinds = grid->count;
+        gridWinds = grid->count; gridName = GridName(grid->group);
         CEnemyInfo* centre = circuit->GetEnemyInfo(grid->centreId);
         if (centre != nullptr && centre->GetUnit() != nullptr && !centre->IsHidden()
             && !completedTargets.count(grid->centreId)) {
@@ -642,9 +647,9 @@ bool CAirWaveTask::PickStrikeTarget(const AIFloat3& from, int preference, float 
         }
     }
 	position = aim;
-	circuit->LOG("WAVE: strike target %s(%i) cost %.0f at (%.0f, %.0f), preference %i, grid winds %i of %zu grids, unfinished %i",
+	circuit->LOG("WAVE: strike target %s(%i) cost %.0f at (%.0f, %.0f), preference %i, grid winds %i of %zu grids, unfinished %i, block %s",
 			best->cdef->GetDef()->GetName(), strikeTargetId, best->cost, aim.x, aim.z, preference, gridWinds, windGrids.size(),
-			int(best->isBeingBuilt));
+			int(best->isBeingBuilt), gridName);
 	return true;
 }
 
@@ -1065,10 +1070,15 @@ void CAirWaveTask::SetWindGridLength(int length)
     windGridFrame = -100000;
 }
 
-void CAirWaveTask::AddWindGridDef(CCircuitDef* def)
+void CAirWaveTask::AddWindGridDef(CCircuitDef* def, int group)
 {
-    if (def != nullptr && !def->IsMobile()) windGridDefs.insert(def->GetId());
+    if (def != nullptr && !def->IsMobile()) windGridDefs[def->GetId()] = std::clamp(group, 0, 7);
     windGridFrame = -100000;
+}
+
+const char* CAirWaveTask::GridName(int group)
+{
+    return group == 0 ? "wind" : group == 1 ? "solar" : group == 2 ? "advanced solar" : "other";
 }
 
 void CAirWaveTask::SetChainPolicy(float radius, int passLimit, float linkScale)
@@ -1277,7 +1287,8 @@ bool CAirWaveTask::TryChainStrike(CEnemyInfo* current, const char* reason)
 
 /*
  * Connected components of the known enemy winds, neighbours within
- * windGridLink. Cost: one pass over the AI's enemy contacts, then a flood fill
+ * windGridLink; listed solar defs likewise, per group and scaled to their
+ * footprint (owner 2026-12-25). Cost: one pass over the AI's enemy contacts, then a flood fill
  * over winds only through link-sized buckets (each wind checks 9 buckets), so
  * O(contacts + winds * local density). Rebuilt at most twice a second per
  * wave; nothing is kept across frames but ids, resolved again at use.
@@ -1291,22 +1302,31 @@ void CAirWaveTask::RefreshWindGrids()
     windGridFrame = frame;
     windGrids.clear(); windGridIndex.clear();
     std::vector<CEnemyInfo*> winds;
+    std::vector<int> kinds;       // group of each member
+    std::vector<float> pitches;   // footprint of each member, elmos
+    float maxLink = windGridLink;
+    const float linkScale = windGridLink / 48.f;
     for (const auto& entry : circuit->GetEnemyInfos()) {
         CEnemyInfo* enemy = entry.second;
         const auto* data = enemy->GetData();
-        const CCircuitDef* def = enemy->GetCircuitDef();
-        if (def == nullptr || !(def->IsWind() || windGridDefs.count(def->GetId())) || def->IsMobile() || data->IsFake() || data->IsDead()
+        CCircuitDef* def = enemy->GetCircuitDef();
+        if (def == nullptr) continue;
+        const auto listed = windGridDefs.find(def->GetId());
+        if (!(def->IsWind() || listed != windGridDefs.end()) || def->IsMobile() || data->IsFake() || data->IsDead()
             || data->IsDying() || enemy->IsHidden()) continue;
         winds.push_back(enemy);
+        const int kind = (def->IsWind() || listed == windGridDefs.end()) ? 0 : listed->second;
+        kinds.push_back(kind);
+        pitches.push_back(kind == 0 ? 48.f : ChainPitch(def));
+        maxLink = std::max(maxLink, pitches.back() * linkScale);
     }
     if (int(winds.size()) < windGridMinimum) return;
-    const auto cellKey = [this](const AIFloat3& p, int dx, int dz) {
-        return (static_cast<long long>(int(p.x / windGridLink) + dx) << 32)
-            ^ static_cast<long long>(static_cast<unsigned int>(int(p.z / windGridLink) + dz));
+    const auto cellKey = [maxLink](const AIFloat3& p, int dx, int dz) {
+        return (static_cast<long long>(int(p.x / maxLink) + dx) << 32)
+            ^ static_cast<long long>(static_cast<unsigned int>(int(p.z / maxLink) + dz));
     };
     std::unordered_map<long long, std::vector<int>> cells;
     for (int i = 0; i < int(winds.size()); ++i) cells[cellKey(winds[i]->GetPos(), 0, 0)].push_back(i);
-    const float linkSq = SQUARE(windGridLink);
     std::vector<int> component(winds.size(), -1);
     std::vector<int> members, open;
     for (int seed = 0; seed < int(winds.size()); ++seed) {
@@ -1319,7 +1339,8 @@ void CAirWaveTask::RefreshWindGrids()
             for (int dx = -1; dx <= 1; ++dx) for (int dz = -1; dz <= 1; ++dz) {
                 const auto cell = cells.find(cellKey(p, dx, dz));
                 if (cell == cells.end()) continue;
-                for (int j : cell->second) if (component[j] < 0 && p.SqDistance2D(winds[j]->GetPos()) <= linkSq) {
+                for (int j : cell->second) if (component[j] < 0 && kinds[j] == kinds[i]
+                    && p.SqDistance2D(winds[j]->GetPos()) <= SQUARE(std::max(pitches[i], pitches[j]) * linkScale)) {
                     component[j] = seed; open.push_back(j);
                 }
             }
@@ -1328,18 +1349,21 @@ void CAirWaveTask::RefreshWindGrids()
         float minX = std::numeric_limits<float>::max(), minZ = minX, maxX = -minX, maxZ = -minX;
         AIFloat3 sum;
         bool visible = false;
+        float pitch = pitches[seed];
         for (int i : members) {
+            pitch = std::min(pitch, pitches[i]);
             const AIFloat3& p = winds[i]->GetPos();
             minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
             minZ = std::min(minZ, p.z); maxZ = std::max(maxZ, p.z);
             sum += p;
             visible = visible || winds[i]->IsInLOS();
         }
-        if (!air_geometry::WindGridQualifies(int(members.size()), maxX - minX, maxZ - minZ, windGridMinimum, windGridDepth, windGridLength)) continue;
+        if (!air_geometry::WindGridQualifies(int(members.size()), maxX - minX, maxZ - minZ, windGridMinimum, windGridDepth, windGridLength, pitch)) continue;
         SWindGrid grid;
         grid.count = int(members.size());
         grid.centre = sum / float(members.size());
         grid.visible = visible;
+        grid.group = kinds[seed];
         float nearest = std::numeric_limits<float>::max();
         for (int i : members) {
             const float d = grid.centre.SqDistance2D(winds[i]->GetPos());
@@ -1357,8 +1381,16 @@ const CAirWaveTask::SWindGrid* CAirWaveTask::WindGridOf(int enemyId) const
     return it == windGridIndex.end() ? nullptr : &windGrids[it->second];
 }
 
-// A visible wind grid within reach interrupts any target ranked below
+bool CAirWaveTask::IsSolarBlock(int enemyId) const
+{
+    const SWindGrid* grid = WindGridOf(enemyId);
+    return grid != nullptr && grid->group > 0;
+}
+
+// A visible wind grid (or packed solar block, owner 2026-12-25) within reach interrupts any target ranked below
 // windGridPriority. Bombs on its central wind chain through the packed rows.
+// Among blocks of one group the biggest leads, then the nearest; between groups
+// the nearest does.
 bool CAirWaveTask::TryWindGridStrike(CEnemyInfo* current)
 {
     if (windGridMinimum <= 0 || windGridPriority <= 0.f) return false;
@@ -1378,6 +1410,8 @@ bool CAirWaveTask::TryWindGridStrike(CEnemyInfo* current)
     const AIFloat3 centre = OperationCentre();
     int bestIndex = -1;
     float bestDistance = 0.f;
+    std::array<std::pair<int, float>, 8> leaders;  // per group: grid index, squared distance
+    leaders.fill({-1, 0.f});
     for (int i = 0; i < int(windGrids.size()); ++i) {
         const SWindGrid& grid = windGrids[i];
         if (!grid.visible || completedTargets.count(grid.centreId)) continue;
@@ -1386,10 +1420,16 @@ bool CAirWaveTask::TryWindGridStrike(CEnemyInfo* current)
         if (std::any_of(excludedStrikeRegions.begin(), excludedStrikeRegions.end(), [&grid](const auto& region) {
             return grid.centre.SqDistance2D(region.first) <= SQUARE(region.second);
         })) continue;
-        const SWindGrid* best = bestIndex < 0 ? nullptr : &windGrids[bestIndex];
+        auto& lead = leaders[grid.group];
+        const SWindGrid* best = lead.first < 0 ? nullptr : &windGrids[lead.first];
         if (best == nullptr || grid.count > best->count || (grid.count == best->count
-            && (distance < bestDistance || (distance == bestDistance && grid.centreId < best->centreId)))) {
-            bestIndex = i; bestDistance = distance;
+            && (distance < lead.second || (distance == lead.second && grid.centreId < best->centreId)))) {
+            lead = {i, distance};
+        }
+    }
+    for (const auto& lead : leaders) {
+        if (lead.first >= 0 && (bestIndex < 0 || lead.second < bestDistance)) {
+            bestIndex = lead.first; bestDistance = lead.second;
         }
     }
     if (bestIndex < 0) return false;
@@ -1401,9 +1441,9 @@ bool CAirWaveTask::TryWindGridStrike(CEnemyInfo* current)
         && completedTargets.insert(previous).second) ++targetsDestroyed;
     strikeTargetId = grid.centreId; aim = target->GetPos();
     operationTargetHealth = 0.f;
-    if (!BeginOperationAttack("wind-grid")) return false;
-    circuit->LOG("WAVE: wind grid strike target=%i previous=%i winds=%i centre=(%.0f, %.0f) distance=%.0f",
-        strikeTargetId, previous, grid.count, grid.centre.x, grid.centre.z, std::sqrt(bestDistance));
+    if (!BeginOperationAttack(grid.group == 0 ? "wind-grid" : "solar-grid")) return false;
+    circuit->LOG("WAVE: %s grid strike target=%i previous=%i %s=%i centre=(%.0f, %.0f) distance=%.0f",
+        GridName(grid.group), strikeTargetId, previous, grid.group == 0 ? "winds" : "solars", grid.count, grid.centre.x, grid.centre.z, std::sqrt(bestDistance));
     return true;
 }
 

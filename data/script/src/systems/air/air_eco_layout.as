@@ -456,7 +456,7 @@ namespace AirEcoLayout {
     int blockPlanFrame = -100000;
     string BlockPrefix() { return aiEconomyMgr.IsMetalMap() ? "air.fieldBlock." : "air.block."; }
     CCircuitDef@ BlockNano() { return ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Global::AISettings::Side)); }
-    void LeaveBlocks() { blocks.resize(0); blockPositions.deleteAll(); blockNoRoom.deleteAll(); blockRetry = 0; blockPlanFrame = -100000; padRetry = 0; padGivenUp = false;
+    void LeaveBlocks() { blocks.resize(0); blockPositions.deleteAll(); blockNoRoom.deleteAll(); blockRetry = 0; blockPlanFrame = -100000; padRetry = 0; padGivenUp = false; padsLost = 0;
         padOrderTasks.resize(0); padOrderBays.resize(0); padBayFails.deleteAll(); padBaySkip.deleteAll(); LeaveTransit(); }
     void BlockSlots(Block@ b, array<int>& out ids)
     {
@@ -703,7 +703,9 @@ namespace AirEcoLayout {
             const AIFloat3 at(float(aiTerrainMgr.GetLayoutInt(PAD + ".x", int(c.x))), 0.0f, float(aiTerrainMgr.GetLayoutInt(PAD + ".z", int(c.z))));
             // v13: the native planner already holds the 80% fit, and holds bays only a few ahead, so these counts
             // say nothing about its size (2026-12-04: a 47/48-turret 12-AFUS plan was released on converterBays=4).
-            const bool small = !PadV13() && (turrets < Global::RoleSettings::Air::EcoPadSiteMinTurrets || reactors < Global::RoleSettings::Air::EcoPadSiteMinReactors
+            const int minReactors = CrampedPad::Enabled() ? AiMax(Global::RoleSettings::Air::EcoPadSiteMinReactors,
+                Global::CrampedPad::MinAfus + Global::RoleSettings::Air::EcoPadFusions) : Global::RoleSettings::Air::EcoPadSiteMinReactors;
+            const bool small = !PadV13() && (turrets < Global::RoleSettings::Air::EcoPadSiteMinTurrets || reactors < minReactors
                 || convs < Global::RoleSettings::Air::EcoPadSiteMinConverters);
             GenericHelpers::LogUtil("[AIR][PadSite] " + (small && t + 1 < tries ? "released" : "kept") + " plan at " + int(at.x) + "," + int(at.z)
                 + " from origin " + int(c.x) + "," + int(c.z) + " score " + int(s * 100.0f) + " flat " + int(flats[best] * 100.0f)
@@ -713,6 +715,39 @@ namespace AirEcoLayout {
             ReleasePadPlan();
         }
         return false;
+    }
+    // Owner 2026-12-25 (Coastlines Dry, baseline 3): AIR planned a pad at 1.1 min and never got one reactor on it; the
+    // advanced fusions went up 2,000 elmos away. While nothing stands or is ordered on the pad's reactor ground and fewer
+    // than MinAfus of its bays can still be built on, the pad is given up and a cramped one planned on ground that is
+    // free now. O(reactor bays) every 5 s, only until the first reactor; at most LostPadLimit times a game.
+    int padsLost = 0;
+    void DropLostPad()
+    {
+        if (!CrampedPad::Enabled() || PadV13() || blocks.length() != 1 || padsLost >= Global::CrampedPad::LostPadLimit) return;
+        Block@ b = Pad();
+        CCircuitDef@ afus = ai.GetCircuitDef(UnitHelpers::GetAdvFusionNameForSide(Global::AISettings::Side));
+        if (b is null || afus is null) return;
+        array<int> ids;
+        aiTerrainMgr.GetScopedReservationIds(b.zone, b.reactorGroup, afus, ids);
+        for (uint i = 0; i < b.fusionSlots.length(); ++i) ids.insertLast(b.fusionSlots[i]);
+        int open = 0, blocked = 0;
+        for (uint i = 0; i < ids.length(); ++i) {
+            const int state = aiTerrainMgr.GetReservationState(ids[i]);
+            if (state >= 1 && state <= 3) return;   // ordered or standing
+            if (state == 0 && aiTerrainMgr.IsReservationBuildable(ids[i])) ++open;
+            else ++blocked;
+        }
+        if (open >= Global::CrampedPad::MinAfus) return;
+        GenericHelpers::LogUtil("[CrampedPad] AIR gives up its pad at " + int(b.centre.x) + "," + int(b.centre.z) + ": " + open
+            + " reactor bays open, " + blocked + " blocked", 1);
+        for (uint i = 0; i < b.fusionSlots.length(); ++i) aiTerrainMgr.ReleaseReservation(b.fusionSlots[i]);
+        ReleasePadPlan();
+        blocks.resize(0);
+        aiTerrainMgr.SetLayoutInt(BlockPrefix() + "count", 0);
+        IndexBlocks();
+        ++padsLost;
+        padRetry = 0;
+        padGivenUp = false;
     }
     bool PlanPad()
     {
@@ -732,10 +767,28 @@ namespace AirEcoLayout {
             AirLayout::Offset(start, f, -640.0f, -200.0f), AirLayout::Offset(start, f, 640.0f, -200.0f),
             AirLayout::Offset(start, f, 0.0f, -900.0f)};
         bool planned = aiTerrainMgr.GetLayoutInt(PAD + ".zone", 0) > 0;
-        if (!planned && Global::RoleSettings::Air::EcoPadSiteSearch) planned = PlanPadSearch(nano, afus, conv, prefs);
-        for (uint i = 0; i < origins.length() && !planned; ++i) {
+        const bool skipNormal = CrampedPad::Enabled() && (Global::CrampedPad::SkipNormal || padsLost > 0);
+        if (!planned && !skipNormal && Global::RoleSettings::Air::EcoPadSiteSearch) planned = PlanPadSearch(nano, afus, conv, prefs);
+        for (uint i = 0; i < origins.length() && !planned && !skipNormal; ++i) {
             if (!AirLayout::Inside(origins[i], 64.0f)) continue;
             planned = PlanAt(origins[i], nano, afus, conv, prefs, Global::RoleSettings::Air::EcoPadSpineSearchRadius);
+        }
+        // Owner 2026-12-25 (Coastlines Dry): the search above keeps a pad with few advanced fusion bays (5 of 8 played)
+        // or none at all; the small cramped pad then takes its place.
+        int fusionBays = Global::RoleSettings::Air::EcoPadFusions;
+        bool cramped = false;
+        if (CrampedPad::Enabled() && !PadV13()) {
+            if (planned && !CrampedPad::Serves(PAD, fusionBays)) {
+                GenericHelpers::LogUtil("[AIR][Pad] normal pad gives way: afusBays=" + (CrampedPad::Count(PAD, "reactor") - fusionBays) + " "
+                    + int(CrampedPad::FromStart(PAD)) + " from start", 1);
+                ReleasePadPlan();
+                planned = false;
+            }
+            if (!planned) {
+                cramped = CrampedPad::Plan(PAD, nano, afus, conv, f, Global::CrampedPad::AirFusions, null);
+                planned = cramped;
+            }
+            if (cramped) fusionBays = AiMin(fusionBays, CrampedPad::Count(PAD, "reactor") - Global::CrampedPad::MinAfus);
         }
         if (!planned) {
             GenericHelpers::LogUtil("[AIR][Pad] no half pad site yet (TECH starts " + prefs.length() + ")", 1);
@@ -753,7 +806,7 @@ namespace AirEcoLayout {
             float(aiTerrainMgr.GetLayoutInt(PAD + ".z", int(start.z))));
         // TECH ReserveSpineFusion: free the reactor bay nearest the turrets and pack the
         // smaller fusion footprint there, once per pad fusion.
-        for (int k = 0; k < Global::RoleSettings::Air::EcoPadFusions; ++k) {
+        for (int k = 0; k < fusionBays; ++k) {
             const int bay = aiTerrainMgr.NextSlotAny(b.reactorGroup, b.centre);
             if (bay < 0) break;
             const AIFloat3 at = aiTerrainMgr.GetReservationPos(bay);
@@ -771,6 +824,8 @@ namespace AirEcoLayout {
             + " converterBays=" + aiTerrainMgr.GetGroupCount(b.convGroup, false) + " fusionSlots=" + b.fusionSlots.length()
             + " zone=" + b.zone + " techStarts=" + prefs.length() + " " + int(MapHelpers::SqDist(b.centre, start) > 0.0f
                 ? sqrt(MapHelpers::SqDist(b.centre, start)) : 0.0f) + " from start", 1);
+        // the T2 air plant beside the cramped pad, before the campus search spreads plants over the map
+        if (cramped) AirLayout::ReservePadPlant(b.centre);
         return true;
     }
     // Owner 2026-12-16 (Rock Jungle, AI 8 Cortex AIR): fusion 3 went to the same bay
@@ -1188,6 +1243,7 @@ namespace AirEcoLayout {
         // Owner 2026-11-30: the half pad is the first block, planned in the opening (after
         // TECH's spine and AIR's first campus search), before the winds spread.
         if (PadV13() && PadActive()) RestorePadV13();
+        DropLostPad();
         if (blocks.length() == 0 && PadEnabled() && !padGivenUp) {
             if (ai.frame >= Global::RoleSettings::Air::EcoPadSpineFirstSeconds * SECOND
                 && (AirLayout::bays.length() > 0 || ai.frame >= 30 * SECOND)) {

@@ -51,6 +51,12 @@ public:
         // cannon (highFixed) are tested on their own arcs, not passed as "high, always clear".
         weapon_reach::Pursuit pursuit;
         bool highFixed = false;
+        // Owner 2026-12-24 (Delta Siege: Medusas sat under a ridge, locked on a base they could not hit):
+        // a starburst slaved to a laser only fires at what that laser locks on, and the engine gives the
+        // laser a straight-ray line-of-fire test. lineGate: test that ray, not "starburst, always clear".
+        bool lineGate = false;
+        float gateSplash = 0.f;   // the laser's area of effect (ground this close to the target still counts)
+        float gateRise = 24.f;    // the laser's height over the ground: the hull's own height (Medusa 52, measured muzzle 60)
         Weapon(); ~Weapon();
         Weapon(Weapon&&) noexcept; Weapon& operator=(Weapon&&) noexcept;
     };
@@ -59,6 +65,7 @@ public:
         float turnRate = 1.f, acceleration = 0.f, speed = 0.f, blastRadius = 0.f;
         float radius = 16.f, cloakCost = 0.f, cloakMoving = 0.f;
         bool cloak = false;
+        bool lineGated = false;   // owner 2026-12-24: a weapon with Weapon::lineGate
         // Owner 2026-11-15: a BAR carrier weapon (customparams carried_unit, e.g. the
         // Myrmidon's drone_controller, damage 0) launches its drones on the unit's
         // weapon target; its range opens fire and picks drone-only targets.

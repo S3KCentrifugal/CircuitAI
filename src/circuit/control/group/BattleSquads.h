@@ -35,6 +35,7 @@
 #include "control/kernel/SquadFormation.h"
 #include "control/kernel/TradeMomentum.h"
 #include "control/kernel/DefensiveGroup.h"
+#include "control/kernel/SquadRecord.h"
 #include "AIFloat3.h"
 
 #include <map>
@@ -224,6 +225,16 @@ struct BattleSquadTemplate {
     //   detour_refresh    the squad's land distance field is rebuilt once its members moved this far (elmos), or
     //                     after 20 s. One Dijkstra on the 64-elmo lane grid per rebuild.
     float maxDetour = 1.75f, detourMinDistance = 600.f, detourRefresh = 256.f;  // on for every battlegroup (owner 12-16)
+    // Owner 2026-12-25 (Delta Siege Dry: a dive's three Mammoths stood 9 minutes at a cliff foot, "attacking" economy
+    // on the plateau above that no shot from below reaches). max_detour trusts every target within gun reach; these
+    // levers cover that zone (0: off).
+    //   blind_aim           1: a structure (a mobile: within gun reach) that no armed member can hit from the ground on
+    //                       its side (CBattleAnalysis::CanEverHit) is no aim; the squad advances.
+    //   no_shot_seconds     attacking for this long with no shot fired while the aim can be hit: aims within
+    //                       NO_SHOT_RADIUS of it are dropped for no_shot_ignore_seconds, or until such a shot.
+    //   climb_max           advancing but standing still for climb_after_seconds, the squad walks (engine path) to a
+    //                       firing stand beside the nearest skipped structure, when the engine's path is at most this long.
+    float blindAim = 0.f, noShotSeconds = 0.f, noShotIgnoreSeconds = 90.f, climbMax = 0.f, climbAfterSeconds = 20.f;
     // Owner 2026-12-16 retreat by land (Rock Jungle: a broken pair walked home at a cliff for 4.7 min):
     //   retreat_route     1: a withdrawal step, leg, walk home or pull out of shelling goes where the land route
     //                     home goes (the lane grid, least capable ground class; all-terrain squads skip it) when the
@@ -492,6 +503,12 @@ public:
     // The lane the reserve may advance down once it is clear (collapse_*): from the front porc toward the enemy, at
     // most 32 points. Empty: no advance. O(L).
     bool ReserveLane(int squad, std::vector<springai::AIFloat3>&& lane);
+    // Owner 2026-12-24 ("more circumspect about staying out of range until they attack beyond them"): enemy forts the
+    // lane siege script (systems/combat/lane_siege.as) keeps our defensive groups out of. While one is published, no
+    // slot of a reserve, Brush Guard or Commander Intercept stands inside a gun's true reach + margin: it
+    // slides back toward the gun's `back` point. Which forts, and when an overwhelming army may go in, is script policy.
+    struct FortGun { CCircuitDef* def; springai::AIFloat3 pos, back; };
+    void SetForts(std::vector<FortGun>&& guns, float margin) { forts = std::move(guns); fortMargin = margin; }
     // 0 hold at the post, 1 push, 2 snipe, 3 outnumbered (holds at the post and fires), 4 advance down a clear lane,
     // 5 withdraw to the post, -1 gone or not a reserve.
     int ReserveMode(int squad) const;
@@ -501,6 +518,12 @@ public:
     // route, 0 cannot tell. O(N log N) when the squad's field is stale, else O(M).
     float RouteLength(int squad, const springai::AIFloat3& point);
     float Detour(int squad, const springai::AIFloat3& point);
+
+    // The unit monitor's read-only view of every squad with a living member, in squad id order (GroupMonitor.cpp).
+    // `route` is the squad's route task, null before its first order. Copied on request only, O(S + M); nothing
+    // here runs per frame.
+    struct SquadView { squad_record::View record; const IUnitTask* route = nullptr; };
+    std::vector<SquadView> Snapshot(int frame) const;
 
     static constexpr int UPDATE_FRAMES = 15;
 
@@ -626,6 +649,16 @@ private:
         std::vector<float> landDist;
         springai::AIFloat3 landFrom = springai::AIFloat3(-1.f, 0.f, -1.f);
         int landFrame = -100000, landCls = -1, detourLog = -1;
+        // Owner 2026-12-25 blind_aim / no_shot_seconds / climb_max: the last frame a member fired (or the squad was
+        // still walking in), the released place and until when; where the centre stood and since when; the structure
+        // being climbed to, its stand and time limit, and when the next try may start.
+        int shotFrame = -1, releaseUntil = -1, blindLog = -1, stillFrame = -1;
+        springai::AIFloat3 shotPos = springai::AIFloat3(-1.f, 0.f, -1.f), releasePos = springai::AIFloat3(-1.f, 0.f, -1.f);
+        springai::AIFloat3 stillPos = springai::AIFloat3(-1.f, 0.f, -1.f), climbStand = springai::AIFloat3(-1.f, 0.f, -1.f);
+        springai::AIFloat3 climbPos = springai::AIFloat3(-1.f, 0.f, -1.f);
+        std::vector<int> blindIds;   // targets last found blind (at most 256), the verdict while a fresh test waits
+        int climbId = -1, climbFrame = -1, climbUntil = -1, climbNext = -1;
+        std::vector<std::pair<int, int>> climbSkips;   // structures refused or given up -> until frame
         float reachMax = 0.f;   // the longest ground reach among armed members at the last decision
         // Owner 2026-12-18 shelled_by_guns / gun_line_hold / join_radius: the longest gun and the guns' centre at the
         // last decision, a seen shooter inside the guns' reach to hit back at (and when), when the gun line last
@@ -676,11 +709,28 @@ private:
         ranged::Point dir, float length, int frame, const char** why = nullptr);
     bool Circuitous(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& p, float* routeOut = nullptr,
         float* straightOut = nullptr);
+    // Owner 2026-12-25 blind_aim: no armed member can hit `p` from its own ground (mobiles: within gun reach). O(M)
+    // cached lookups; at most 3 fresh ground floods per frame for the whole AI (CanEverHit's budget).
+    bool Blind(Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p);
+    // no_shot_seconds: polls the members' weapon reloads while the squad attacks; releases a dead aim. O(M x W).
+    void WatchShots(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& centre, int frame);
+    // Some (half: at least half the) armed members can hit `p` from where they stand. O(M) ray tests.
+    bool HitsNow(const Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p, int frame, bool half) const;
+    // climb_max: starts on structure `id` at `p` when id >= 0, else keeps the running climb. True while climbing (the
+    // members have their own moves and Place is skipped). O(M), plus one FindShotStand when it starts.
+    bool Climb(Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p, bool direct,
+        const springai::AIFloat3& centre, int frame);
     // Owner 2026-12-16 hunt: keeps or re-picks the squad's hunted enemy (s.huntId/huntPos). O(1) while held;
     // O(E) over the known enemies plus one reach check per nearer candidate when it picks.
     void Hunt(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& guns, float limit, int frame);
     // The place an advance walks to: the hunted enemy, else the script's goal, else the anchor.
     springai::AIFloat3 GoalOf(const Squad& s) const;
+    // The published fort gun covering a point for this hull, else null. O(G), G <= 48 guns.
+    const FortGun* FortOver(const Squad& s, const CCircuitUnit* unit, const springai::AIFloat3& p);
+    // Slides a slot out of every published fort's reach; true when it moved. O(steps x G), at most 24 steps.
+    bool FortStandOff(const Squad& s, const CCircuitUnit* unit, springai::AIFloat3& point);
+    std::vector<FortGun> forts;
+    float fortMargin = 0.f;
     // retarget: a new push target, sent at once past the correction_seconds gate (MaySend).
     void PlaceReservePush(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& target, bool retarget, int frame);
     // Collapse advance helpers: the lane is clear of armed enemies (O(K x L) over every contact and ghost, every

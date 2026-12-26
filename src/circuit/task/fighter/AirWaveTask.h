@@ -107,7 +107,10 @@ public:
     // Owner 2026-12-02: a grid also needs this many winds the long way (>= depth; 0 = depth),
     // and tidal generators (not IsWind) count as grid winds once listed here.
     void SetWindGridLength(int length);
-    void AddWindGridDef(CCircuitDef* def);
+    // Owner 2026-12-25: packed solar collectors (group 1) and advanced solar collectors (group 2) are
+    // blocks too, with the wind grid's counts and priority. Groups never mix in one block. Winds (always
+    // group 0) and tidal generators link within `link`; other groups within link/48 of their footprint.
+    void AddWindGridDef(CCircuitDef* def, int group = 0);
     /*
      * Chained attacks (owner 2026-12-02). Once an offensive wave has made its first attack, each
      * time its target dies or a pass on it is over the wave attacks the best target within
@@ -171,9 +174,12 @@ private:
         int centreId = -1;               // the member nearest the centroid: the bombing aim
         springai::AIFloat3 centre;
         bool visible = false;            // any member in LOS now
+        int group = 0;                   // 0 winds + tidal generators, 1 solar, 2 advanced solar
     };
+    static const char* GridName(int group);
     void RefreshWindGrids();
     const SWindGrid* WindGridOf(int enemyId) const;
+    bool IsSolarBlock(int enemyId) const;
     bool NextOperationTarget();
     bool IsOperationBomber(CCircuitUnit* unit) const;
     springai::AIFloat3 OperationCentre() const;
@@ -295,7 +301,7 @@ private:
     float windGridLink = 72.f;
     float windGridPriority = 0.f;
     int windGridLength = 0;
-    std::set<int> windGridDefs;                // extra grid members (tidal generators)
+    std::map<int, int> windGridDefs;           // extra grid members: def id -> group (0 tidal, 1 solar, 2 advanced solar)
     int windGridFrame = -100000;
     // Chained attacks (owner 2026-12-02); see SetChainPolicy.
     struct SChainDef { float priority = 0.f; int group = -1; };

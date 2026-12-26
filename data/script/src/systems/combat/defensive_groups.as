@@ -871,6 +871,7 @@ namespace DefensiveGroups {
         if (p[1]=="call" && (p.length()==9 || p.length()==10 || p.length()==11)) {
             const int kind=parseInt(p[3]);
             const AIFloat3 at(parseFloat(p[5]),0.0f,parseFloat(p[6]));
+            LaneSiege::Triggered(p[2],at);   // owner 2026-12-24: heard by every ally, responder or not
             const int lanes=p.length()==11 ? parseInt(p[10]) : 0;
             const array<int> fronts=Responders(at,kind==2,lanes);
             Team::Roster::Entry@ sender=Team::Roster::Get(from);
@@ -2165,6 +2166,10 @@ namespace DefensiveGroups {
                         +(coalition ? "; committed "+committedUnits+" units "+int(committedTotal)+" metal from "+teams+" team(s), "+LanesOf(op)+" lanes" : ""));
                 }
             }
+            // Owner 2026-12-24 ("staying out of range until they attack beyond them"): no launch at an enemy who stands
+            // under his fort's guns unless we overwhelm it (lane_siege.as).
+            if ((enough || timeout || shelled) && LaneSiege::HoldsLaunch(op.site, AiMax(total, committedTotal), op.enemyMetal, op.key))
+                enough = timeout = shelled = false;
             if (enough || timeout || shelled) {
                 Log(op.key+" musters "+units+" units, "+int(total)+" metal"
                     +" vs escort "+op.enemyCount+" units "+int(op.enemyMetal)+" metal"

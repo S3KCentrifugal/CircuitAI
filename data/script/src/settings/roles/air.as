@@ -492,6 +492,10 @@ int FusionsBeforeAfus = 2;
             int WindGridLength = 3;
             float WindGridLink = 72.0f;
             float WindGridPriority = 2.5f;
+            // Owner 2026-12-25: a tightly packed block of solar collectors or of advanced solar collectors
+            // (same WindGridMinimum / Length / Depth, spacing scaled to the footprint) is the same T1 raid
+            // override as a wind block: picked first at launch, interrupts the flight, leads the chain.
+            bool SolarGridOverride = true;
             // Chained attacks (owner 2026-12-02). After an offensive wave's first attack, each time its
             // target dies or a pass is over it attacks the best target within StrikeChainRadius of the
             // bombers (no minimum distance), one after another, and only when none is left does it

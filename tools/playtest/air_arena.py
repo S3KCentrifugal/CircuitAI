@@ -270,8 +270,9 @@ def prepare(args):
     if case.get('bomber_only', True):
         checked_replace(role_settings_path(staged / 'src', 'Air'), 'float BomberWaveFighterRatio = 1.0f;', 'float BomberWaveFighterRatio = 0.0f;')
         raid_file = staged / 'src/systems/air/air_raids.as'
-        escort_gate = ('AirOperations::AvailableFighters(true)' if 'AirOperations::AvailableFighters(true)' in raid_file.read_text()
-                       else 'AirScreen::HomeValue()') + ' < AirEconomy::EnemyAir()'
+        raid_text = raid_file.read_text()
+        escort_gate = next((g for g in ('AirOperations::AvailableFighters(true, true)', 'AirOperations::AvailableFighters(true)')
+                            if g in raid_text), 'AirScreen::HomeValue()') + ' < AirEconomy::EnemyAir()'
         checked_replace(raid_file, escort_gate, 'false /* bomber-only arena */')
         overrides.append('T1 home-air and T2 escort launch gates waived')
     for profile in ('experimental_balanced', 'experimental_hard', 'experimental_terrible'):

@@ -155,9 +155,10 @@ public:
 	// in to 40% of it, the stand nearest `from` within maxMove that the hull can stand on and get to
 	// (CanStandAt + CanMoveToPos of `area`) with a clear shot. False: none, or this frame's budget
 	// (4 fresh searches) is spent. Cached per def, 32-elmo target cell and 128-elmo shooter cell for 10 s.
-	// O(rings x bearings) candidates, at most 40 shot tests of distance/8 heightmap reads each.
+	// `undecided`: set when it was only the budget. O(rings x bearings) candidates, at most maxTests shot tests of distance/8 heightmap reads each.
 	bool FindShotStand(CCircuitDef* cdef, terrain::SArea* area, const springai::AIFloat3& from,
-		const springai::AIFloat3& target, float targetAim, float fraction, float maxMove, springai::AIFloat3& out);
+		const springai::AIFloat3& target, float targetAim, float fraction, float maxMove, springai::AIFloat3& out,
+		bool* undecided = nullptr, int maxTests = 40);
 
 	// --- routes and chokes
 	void ClearSources() { sources.clear(); }

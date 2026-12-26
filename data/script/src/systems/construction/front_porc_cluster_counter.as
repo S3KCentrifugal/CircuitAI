@@ -513,6 +513,7 @@ namespace FrontPorcClusterCounter {
         if (FrontAgitatorCounter::Holds(u.id) || FrontAgitatorCounter::Owns(u)) return false;
         if (FrontTactical::Owns(u) || FrontAgitator::OnOrder(u) || LolCannon::IsCrew(u.id)) return false;
         if (SiloAntiNukes::Owns(u)) return false;   // owner 2026-11-15: an antinuke builder
+        if (LaneSiege::Holds(u.id)) return false;   // owner 2026-12-24: the lane siege turret / gun
         return true;
     }
 

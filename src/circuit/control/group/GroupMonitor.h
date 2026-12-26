@@ -3,18 +3,20 @@
 // what one AI's groups are and what one unit belongs to, as compact text the
 // script publishes through the widget state file (systems/presentation/
 // widget_link.as, MonitorTick). Diagnostics only: it reads the battle group
-// controller, the ranged world's cohorts and the military manager's fighter
-// tasks and changes nothing.
+// controller, the battle squads, the ranged world's cohorts and the military
+// manager's fighter tasks and changes nothing.
 //
 // Cost: only while the widget holds a monitor lease, once per
-// WidgetLink::MonitorSeconds. DescribeGroups is O(L + C + T + M) for L battle groups,
-// C cohorts, T fighter tasks and M members listed, one string built; at most
+// WidgetLink::MonitorSeconds. DescribeGroups is O(L + S + C + T + M) for L battle groups,
+// S battle squads, C cohorts, T fighter tasks and M members listed, one string built; at most
 // MAX_TASK_RECORDS tasks are listed. DescribeUnit is O(C x members + L).
 //
 // Groups payload: "2;<frame>;" then one record per group, ';'-separated:
 //   G,<key>,<template>,<partner>,<order>,<script order>,<own order>,<screen stance>,<rear stance>,
 //     <spread>,<separation>,<facing x>,<facing z>,<facing set>,<scripted>,<stand firm>,
 //     <screens>,<rears>,<short>,<peer>,<long>,<static>,<commander>,<hostile metal>,<order age s>
+//   S,...  one named battlegroup (Brush Guard, Artillery Screen, a heavy squad...):
+//     control/kernel/SquadRecord.h. A format-2 reader skips record kinds it does not know.
 //   C,<key>,<mode>,<reason>,<x>,<z>,<radius>,<rear>,<partner>,<committed>,<supporting>,<rush>,
 //     <own value>,<hostile value>,<advantage>,<target>,<member>:<member>:...
 //   T,<id>,<fight type>,<leader>,<x>,<z>,<attack power>,<member>:<member>:...,
