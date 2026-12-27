@@ -11,6 +11,7 @@
 #include "../systems/production/rez_replenish.as"
 #include "../systems/production/heavy_wave.as"
 #include "../systems/production/lane_porc_arty.as"
+#include "../systems/combat/fort_launchers.as"
 #include "../systems/production/t1_factory_lock.as"
 
 namespace Factory {
@@ -152,6 +153,9 @@ namespace Factory {
         IUnitTask@ constructor = DefensiveGroups::CurtailConstructor(u,
             T1FactoryLock::GateConstructor(u, DefensiveGroups::ConstructorTask(u), "defgroups"), "defgroups");
         if (constructor !is null) return constructor;
+        // owner, 2026-12-27: 1 to 3 rocket artillery for the squad facing enemy static artillery, before its fighters (fort_launchers.as)
+        IUnitTask@ fortLauncher = FortLaunchers::Produce(u);
+        if (fortLauncher !is null) return fortLauncher;
         IUnitTask@ defensive = DefensiveGroups::FactoryTask(u);
         if (defensive !is null) return defensive;
 		// owner, 2026-12-01: a T2 factory stood 2 min -> T1 bot/vehicle labs build only constructors,

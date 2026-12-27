@@ -286,6 +286,7 @@ namespace DefensiveGroups {
     bool Eligible(CCircuitUnit@ u,bool allowAir) {
         if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || u.circuitDef.IsAbleToFly()
             || u.circuitDef.GetBuildSpeed()>0.0f || u.GetBuildProgress()<1.0f) return false;
+        if (FortLaunchers::Owns(u.id)) return false;   // owner 2026-12-27: rocket artillery on an entrenched position
         // owner 2026-12-07: air emergency squads are battlegroups; Intercept may still take their members
         const bool air=AirEmergencyDefense::Owns(u);
         if ((aiMilitaryMgr.BattleSquadOf(u.id)>=0 && !(allowAir && air)) || CommanderGroup::Owns(u.id) || HeavyLaneGroup::Owns(u.id)
@@ -2170,6 +2171,8 @@ namespace DefensiveGroups {
             // under his fort's guns unless we overwhelm it (lane_siege.as).
             if ((enough || timeout || shelled) && LaneSiege::HoldsLaunch(op.site, AiMax(total, committedTotal), op.enemyMetal, op.key))
                 enough = timeout = shelled = false;
+            // Owner 2026-12-27: under enemy static artillery it waits (bounded) for its first rocket artillery on order.
+            if ((enough || timeout) && FortLaunchers::SquadWaits(op.site, op.key)) enough = timeout = false;
             if (enough || timeout || shelled) {
                 Log(op.key+" musters "+units+" units, "+int(total)+" metal"
                     +" vs escort "+op.enemyCount+" units "+int(op.enemyMetal)+" metal"

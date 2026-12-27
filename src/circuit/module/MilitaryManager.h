@@ -829,10 +829,55 @@ public:
 		std::unordered_map<int, int> ghostDone;
 		std::unordered_map<int, std::pair<int, int>> ghostCount;
 		int ghostPruneFrame = -1;  // artyfield: the ghost ledgers' live/gone entries are pruned every 10 s (was on each full scan)
+		// Owner 2026-12-27 fort launcher duty (ArtyFortStep).
+		int fortTarget = -1, fortOrderUntil = -1;
+		int fortMode = 0;         // 0 none, 1 walk to a safe stand, 2 wait outside the guns' reach, 3 going in / firing, 4 firing from a safe stand
+		int fortSpotFor = -1, fortSpotFrame = -1;
+		bool fortExposed = false; // the stand is inside a gun's true reach
+		springai::AIFloat3 fortStand, fortWait;
+		int fortWaitSince = -1, fortGo = -1, fortInUntil = -1, fortWaves = 0;
+		bool fortReady = false;   // at the wait spot and loaded
+		float fortHealth = 0.f;   // at the last step
+		int fortHitUntil = -1;    // hit at a spot called safe: it counts as in reach until then
+		bool fortHurt = false;    // below hurt_health: stays out of the guns' reach
+		bool fortFire = false;    // fire state set to hold by the duty (restore on release)
 		springai::AIFloat3 spot;
 		std::unordered_map<int, int> skipUntil;  // enemy id -> frame (done prep targets, sniped threats)
 	};
 	const SArtySnipeInfo& GetArtySnipeInfo() const { return artySnipeInfo; }
+	/*
+	 * Owner 2026-12-27 (fort launchers, script systems/combat/fort_launchers.as): rocket artillery the script put on
+	 * an entrenched enemy position (one with static artillery). While a unit is on duty its overriding target is the
+	 * enemy static artillery there, then static anti-ground defences, before commanders, heavies and everything else
+	 * (ArtyFortStep). Config "fort_launchers". Duties live until the script clears them.
+	 */
+	struct SFortInfo {
+		bool isEnabled = false;
+		float standFraction = 0.98f;   // of the launcher's true reach
+		float outMargin = 20.f;        // a stand this far outside every gun's true reach is safe
+		float waitMargin = 90.f;       // the wait spot before going into a gun's reach: this far outside
+		int gatherWaitFrames = 45 * 30;  // go in without the missing launchers after this long
+		int inMaxFrames = 8 * 30;      // no shot this long after the walk in: back out and try again
+		float hurtHealth = 0.35f;      // below this part of its health a launcher does not go into a gun's reach
+		float hitMargin = 150.f;       // hit within this of a gun's true reach: the gun reaches it after all
+		int hitFrames = FRAMES_PER_SEC * 20;
+		int leaveFrames = 20;          // after its shot, back out of a gun's reach (one-rocket launchers)
+		std::unordered_map<CCircuitDef::Id, int> leaveByDef;   // salvo launchers need longer
+		std::unordered_map<CCircuitDef::Id, int> ghostVolleys; // blind volleys per unit at a static that went dark
+	};
+	struct SFortDuty {
+		springai::AIFloat3 site;
+		float radius = 1000.f;
+		int gather = 1;                // launchers that go in together when the stand is inside a gun's reach
+	};
+	const SFortInfo& GetFortInfo() const { return fortInfo; }
+	const std::unordered_map<int, SFortDuty>& GetFortDuties() const { return fortDuties; }
+	const SFortDuty* GetFortDuty(int unitId) const {
+		auto it = fortDuties.find(unitId);
+		return (fortInfo.isEnabled && (it != fortDuties.end())) ? &it->second : nullptr;
+	}
+	void SetFortDuty(int unitId, const SFortDuty& duty) { fortDuties[unitId] = duty; }
+	void ClearFortDuty(int unitId) { fortDuties.erase(unitId); }
 	SArtySnipeState& GetArtySnipeState(int unitId, int frame);
 	const std::unordered_map<int, SArtySnipeState>& GetArtySnipeStates() const { return artySnipeStates; }
 	// Double-heavy shares per (aimed, other) heavy pair: value, frame computed.
@@ -1161,6 +1206,8 @@ private:
 	std::unordered_map<CCircuitDef::Id, float> syncDelayBias;
 	void UpdateSyncOrders();
 	SArtySnipeInfo artySnipeInfo;
+	SFortInfo fortInfo;
+	std::unordered_map<int, SFortDuty> fortDuties;  // unit id -> duty, at most a few per AI
 	std::unordered_map<int, SArtySnipeState> artySnipeStates;
 	std::unordered_map<uint64_t, std::pair<float, int>> artySnipeOverlaps;
 	int artySnipePrune = 0;

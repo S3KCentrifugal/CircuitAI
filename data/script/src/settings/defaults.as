@@ -38,6 +38,7 @@
 #include "shared/lane_siege.as"
 #include "shared/heavy_lane_group.as"
 #include "shared/lane_porc_arty.as"
+#include "shared/fort_launchers.as"
 #include "shared/t3_shift.as"
 #include "roles/tech.as"
 #include "roles/air.as"

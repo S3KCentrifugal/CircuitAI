@@ -1059,6 +1059,25 @@
 			"sync_settle_seconds": 9,   // a member aimed or fired this recently is still open and waits: it would launch far sooner than the table
 			"sync_pending_max_seconds": 20
 		},
+		// Owner 2026-12-27: rocket artillery the script puts on an entrenched enemy position (one with static artillery;
+		// systems/combat/fort_launchers.as): static artillery there first, then static anti-ground defences, before
+		// commanders, heavies and everything else. A stand no enemy gun truly reaches is used when there is one; else
+		// the launchers wait outside the guns' reach, go in together, fire and back out while they reload. DLL feature.
+		"fort_launchers": {
+			"enabled": true,
+			"stand_fraction": 0.98,       // of the launcher's true (height-aware) reach
+			"out_margin": 20,             // a stand this far outside every gun's true reach is safe
+			"wait_margin": 90,            // the wait spot is this far outside
+			"gather_wait_seconds": 45,    // go in without missing launchers after this long at the wait spot
+			"in_max_seconds": 8,          // no shot this long after the walk in: back out
+			"hurt_health": 0.5,           // below this (one trip in costs a Thanatos up to 40%) a launcher waits outside the guns' reach until repaired
+			"hit_margin": 150,            // hit at a spot called safe, this near a gun's true reach: in and out from there ...
+			"hit_seconds": 20,            // ... for this long after the last hit
+			"leave_seconds": 0.7,         // back out this long after the shot
+			"leave_seconds_by_unit": {"leghrk": 1.8},   // Thanatos: six rockets over 1.5 s
+			// blind volleys per launcher at a static that went out of sight (at least; Gauntlet 3050 health)
+			"ghost_volleys": {"corhrk": 4, "leghrk": 4, "corvroc": 2, "armmerl": 2, "legavroc": 2}
+		},
 		// Owner 2026-11-03: Thanatos, Arbiter, Boreas, Negotiator and Ambassador were being lost to Persecutors,
 		// Rattlesnakes and Eviscerators (reach 1380-1390, theirs 1200-1310). Before going into the reach of one of
 		// these "threats" (seen, radar dot or ghost image), the unit 1) attacks seen / radar "porc" near it that can be

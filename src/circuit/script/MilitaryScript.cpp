@@ -360,6 +360,24 @@ static void CMilitaryManager_BattleSquadForts(CMilitaryManager* mgr, const CScri
 	}
 	squads->SetForts(std::move(guns), margin);
 }
+// Owner 2026-12-27 fort launchers (systems/combat/fort_launchers.as): rocket artillery on an entrenched position.
+static void CMilitaryManager_FortLauncher(CMilitaryManager* mgr, int unitId, const AIFloat3& site, float radius, int gather)
+{
+	if (!std::isfinite(site.x) || !std::isfinite(site.z) || mgr->GetCircuit()->GetTeamUnit(unitId) == nullptr) return;
+	CMilitaryManager::SFortDuty duty;
+	duty.site = site;
+	duty.radius = std::max(100.f, radius);
+	duty.gather = std::max(1, gather);
+	mgr->SetFortDuty(unitId, duty);
+}
+static void CMilitaryManager_FortLauncherClear(CMilitaryManager* mgr, int unitId) { mgr->ClearFortDuty(unitId); }
+// 0 none, 1 walks to a safe stand, 2 waits outside the guns' reach, 3 going in / firing inside it, 4 fires from a safe stand.
+static int CMilitaryManager_FortLauncherMode(CMilitaryManager* mgr, int unitId)
+{
+	const auto& states = mgr->GetArtySnipeStates();
+	auto it = states.find(unitId);
+	return ((mgr->GetFortDuty(unitId) != nullptr) && (it != states.end())) ? it->second.fortMode : 0;
+}
 static int CMilitaryManager_BattleSquadReserveMode(CMilitaryManager* mgr, int squad)
 {
 	CBattleSquads* squads = mgr->GetBattleSquads();
@@ -480,6 +498,9 @@ CMilitaryScript::CMilitaryScript(CScriptManager* scr, CMilitaryManager* mgr)
 	r = engine->RegisterObjectMethod("CMilitaryManager", "bool BattleSquadReserve(int, const AIFloat3& in, const array<AIFloat3>& in, float)", asFUNCTION(CMilitaryManager_BattleSquadReserve), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "bool BattleSquadReserveLane(int, const array<AIFloat3>& in)", asFUNCTION(CMilitaryManager_BattleSquadReserveLane), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "void BattleSquadForts(const array<float>@+, float)", asFUNCTION(CMilitaryManager_BattleSquadForts), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CMilitaryManager", "void FortLauncher(int, const AIFloat3& in, float, int)", asFUNCTION(CMilitaryManager_FortLauncher), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CMilitaryManager", "void FortLauncherClear(int)", asFUNCTION(CMilitaryManager_FortLauncherClear), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CMilitaryManager", "int FortLauncherMode(int)", asFUNCTION(CMilitaryManager_FortLauncherMode), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "int BattleSquadReserveMode(int)", asFUNCTION(CMilitaryManager_BattleSquadReserveMode), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "float JammerRadius(const CCircuitDef@)", asFUNCTION(CMilitaryManager_JammerRadius), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "void DefaultMakeDefence(int, const AIFloat3& in)", asMETHOD(CMilitaryManager, DefaultMakeDefence), asCALL_THISCALL); ASSERT(r >= 0);

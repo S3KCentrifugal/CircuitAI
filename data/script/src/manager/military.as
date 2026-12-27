@@ -23,6 +23,7 @@
 #include "../systems/production/fatboy_group.as"
 #include "../systems/combat/lane_reserve.as"
 #include "../systems/combat/lane_siege.as"   // owner 2026-12-24: forward turret + artillery against a commander's porc push
+#include "../systems/combat/fort_launchers.as"   // owner 2026-12-27: rocket artillery against enemy static artillery
 #include "../systems/combat/heavy_lane_group.as"   // owner 2026-12-18: TECH heavy rush gifts walk down the nearest lane
 #include "../systems/production/t3_shift.as"   // owner 2026-12-06: T2 -> T3 once Brush Guard / lane reserve is stocked
 
@@ -142,6 +143,8 @@ namespace Military {
             IUnitTask@ tacticalMuster=TacticalMuster::MilitaryTask(u);
             if(tacticalMuster !is null) return tacticalMuster;
         }
+        IUnitTask@ fortLauncher = FortLaunchers::MilitaryTask(u);   // owner 2026-12-27: before any squad can take it
+        if (fortLauncher !is null) return fortLauncher;
         IUnitTask@ reservedDefense=DefensiveGroups::RecruitTask(u);
         if (reservedDefense !is null) return reservedDefense;
         if(u !is null && CommanderGroup::Owns(u.id)) return CommanderGroup::Work(u);
@@ -249,6 +252,10 @@ namespace Military {
         LaneSiege::UnitAdded(unit);   // owner 2026-12-24: index only (the army hold), before any group takes the unit
         CommanderKeepOut::UnitAdded(unit);   // 2026-12-20: index only, before any group takes the unit
         if (HeavyLaneGroup::UnitAdded(unit)) return;   // owner 2026-12-18: announced TECH heavy gift, before any other owner
+        if (FortLaunchers::UnitAdded(unit)) {   // owner 2026-12-27: our order for an entrenched position; escorts still see it
+            RocketArtyEscort::UnitAdded(unit);
+            return;
+        }
         if (DefensiveGroups::RecruitTask(unit) !is null) return;
         // an artillery group's own radar/jammer recruit stays with that group (owner 2026-12-07)
         if(!FatboyGroup::Wants(unit) && !RocketArtyEscort::Wants(unit) && CommanderGroup::OnAdded(unit)) return;
@@ -285,6 +292,7 @@ namespace Military {
         HeavyWave::UnitRemoved(unit);
         T1VehArtyGroup::UnitRemoved(unit);
         RocketArtyEscort::UnitRemoved(unit);
+        FortLaunchers::UnitRemoved(unit);
         FatboyGroup::UnitRemoved(unit);
         TechRushSquad::UnitRemoved(unit);
         TechCapitalRush::Removed(unit);
@@ -317,6 +325,7 @@ namespace Military {
         BattleSquads::Load(); // owner 2026-11-24: native squads keep their last lane goal
         T1VehArtyGroup::Load();
         RocketArtyEscort::Load();
+        FortLaunchers::LoadGame();
         FatboyGroup::Load();
         LaneReserve::Load();   // owner 2026-12-06: a new reserve opens with the next recruit
         HeavyLaneGroup::Load();

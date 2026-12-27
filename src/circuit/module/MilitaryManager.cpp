@@ -900,6 +900,28 @@ void CMilitaryManager::ReadConfig()
 	 * Artillery snipe: see SArtySnipeInfo. Def names; distances in elmos,
 	 * times in seconds.
 	 */
+	const Json::Value& fortCfg = root["fort_launchers"];  // owner 2026-12-27, see SFortInfo
+	fortInfo = SFortInfo();
+	if (!fortCfg.isNull() && fortCfg.get("enabled", true).asBool()) {
+		fortInfo.isEnabled = true;
+		auto frames = [&](const char* key, float def) { return int(std::max(0.f, fortCfg.get(key, def).asFloat()) * FRAMES_PER_SEC); };
+		fortInfo.standFraction = utils::clamp(fortCfg.get("stand_fraction", 0.98f).asFloat(), 0.5f, 1.f);
+		fortInfo.outMargin = std::max(0.f, fortCfg.get("out_margin", 20.f).asFloat());
+		fortInfo.waitMargin = std::max(fortInfo.outMargin, fortCfg.get("wait_margin", 90.f).asFloat());
+		fortInfo.gatherWaitFrames = frames("gather_wait_seconds", 45.f);
+		fortInfo.inMaxFrames = frames("in_max_seconds", 8.f);
+		fortInfo.hurtHealth = utils::clamp(fortCfg.get("hurt_health", 0.35f).asFloat(), 0.f, 1.f);
+		fortInfo.hitMargin = std::max(0.f, fortCfg.get("hit_margin", 150.f).asFloat());
+		fortInfo.hitFrames = frames("hit_seconds", 20.f);
+		fortInfo.leaveFrames = frames("leave_seconds", 0.7f);
+		const Json::Value& leave = fortCfg["leave_seconds_by_unit"];
+		const Json::Value& ghosts = fortCfg["ghost_volleys"];
+		for (CCircuitDef& d : circuit->GetCircuitDefs()) {
+			const char* name = d.GetDef()->GetName();
+			if (leave.isObject() && leave.isMember(name)) fortInfo.leaveByDef[d.GetId()] = int(std::max(0.f, leave[name].asFloat()) * FRAMES_PER_SEC);
+			if (ghosts.isObject() && ghosts.isMember(name)) fortInfo.ghostVolleys[d.GetId()] = std::max(1, ghosts[name].asInt());
+		}
+	}
 	const Json::Value& snipeArtyCfg = root["artillery_snipe"];
 	artySnipeInfo = SArtySnipeInfo();
 	if (!snipeArtyCfg.isNull() && snipeArtyCfg.get("enabled", true).asBool()) {

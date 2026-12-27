@@ -1704,6 +1704,9 @@ void ArtySpamRetreatDamaged(CCircuitAI* circuit, CCircuitUnit* unit, CEnemyInfo*
 	}
 	const int frame = circuit->GetLastFrame();
 	CMilitaryManager::SArtySnipeState& st = military->GetArtySnipeState(unit->GetId(), frame);
+	// Owner 2026-12-27: a fort launcher going in on a static expects its shells (often from a gun out of sight, so an
+	// unknown attacker); ArtyFortStep takes it back out after its shot.
+	if ((adef == nullptr) && (st.fortMode == 3) && (military->GetFortDuty(unit->GetId()) != nullptr)) return;
 	st.retreatDamage = frame;
 	if (st.retreating && (frame - st.retreatAimed < FRAMES_PER_SEC)) return;
 	const AIFloat3 pos = unit->GetPos(frame);
@@ -2371,6 +2374,391 @@ bool ArtyPriorityStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMilit
 }
 }  // namespace
 
+/*
+ * Owner 2026-12-27 (Nuclear Winter Bar, three high-ground Gauntlets): rocket artillery on duty at an entrenched enemy
+ * position ("fort launchers", script systems/combat/fort_launchers.as). "Their overriding target should be enemy static
+ * artillery and static anti-ground defenses": this step runs before every other pick (commanders, heavies, radar dots,
+ * synced snipes) and returns true while it has such a target.
+ *
+ *  pick   in true (height-aware) reach: static artillery (the six), then listed anti-ground porc; the target of the
+ *         other launchers on this position first, then the nearest; kept while it stands. A structure that went dark
+ *         gets ghost_volleys blind volleys per unit, then is left until seen again.
+ *  stand  else the nearest static artillery of the position (then its porc): the stand at stand_fraction of our true
+ *         reach, on the bearing with the fewest enemy guns whose true reach holds it.
+ *  safe   no gun reaches the stand: walk there and shoot until dead.
+ *  in/out a gun reaches it (an Arbiter against a Gauntlet, or any launcher below a high one): wait wait_margin outside
+ *         every gun's reach until `gather` launchers are there and loaded, go in together, fire, back out while
+ *         reloading. Never one by one, unless gather_wait_seconds pass.
+ *
+ * Cost, per launcher on duty and Execute: O(S) for the S known statics near the position and the launcher; the stand
+ * search, 17 bearings x (H guns + ground test), at most every 3 s. Orders: one per 2 s while nothing changes.
+ */
+namespace {
+struct FortGunAt { AIFloat3 pos; const CCircuitDef* def; float y; };
+}
+static float FortGroundY(CCircuitAI* circuit, const AIFloat3& p)
+{
+	return std::max(0.f, circuit->GetMap()->GetElevationAt(p.x, p.z));
+}
+// Guns whose true reach + margin holds p.
+static int FortCover(CCircuitAI* circuit, const std::vector<FortGunAt>& guns, const AIFloat3& p, float margin)
+{
+	const float y = FortGroundY(circuit, p);
+	int n = 0;
+	for (const FortGunAt& g : guns) {
+		const float r = circuit->GetBattle()->ReachAt(g.def, g.y, y);
+		if (p.SqDistance2D(g.pos) < SQUARE(((r > 0.f) ? r : g.def->GetMaxRange(CCircuitDef::RangeType::LAND)) + margin)) ++n;
+	}
+	return n;
+}
+
+static void ArtyFortRelease(CCircuitUnit* unit, CMilitaryManager::SArtySnipeState& st)
+{
+	if (st.fortFire) {
+		st.fortFire = false;
+		unit->TrySetFireState(unit->GetCircuitDef()->GetFireState());
+	}
+	st.fortTarget = -1;
+	st.fortMode = 0;
+	st.fortSpotFor = -1;
+	st.fortWaitSince = -1;
+	st.fortGo = -1;
+	st.fortWaves = 0;
+	st.fortReady = false;
+	st.fortHurt = false;
+	st.fortHitUntil = -1;
+}
+
+static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMilitaryManager::SArtySnipeState& st,
+		const AIFloat3& pos, float range)
+{
+	CMilitaryManager* military = circuit->GetMilitaryManager();
+	const CMilitaryManager::SFortDuty* duty = military->GetFortDuty(unit->GetId());
+	if (duty == nullptr) {
+		if ((st.fortMode != 0) || st.fortFire) ArtyFortRelease(unit, st);
+		return false;
+	}
+	const CMilitaryManager::SFortInfo& info = military->GetFortInfo();
+	const CMilitaryManager::SArtySnipeInfo& snipe = military->GetArtySnipeInfo();
+	const CCircuitDef* cdef = unit->GetCircuitDef();
+	CTerrainManager* terrainMgr = circuit->GetTerrainManager();
+	const int canTargetCat = cdef->GetTargetCategory();
+	st.approachSkip.erase(std::remove_if(st.approachSkip.begin(), st.approachSkip.end(),
+			[frame](const std::pair<int, int>& e) { return e.second < frame; }), st.approachSkip.end());
+
+	// The other launchers on this position (this AI's; the script gives them the same site).
+	std::vector<CMilitaryManager::SArtySnipeState*> group;
+	std::set<int> groupTargets;
+	for (const auto& kv : military->GetFortDuties()) {
+		if ((kv.first == unit->GetId()) || (kv.second.site.SqDistance2D(duty->site) > 1.f)) continue;
+		if (circuit->GetTeamUnit(kv.first) == nullptr) continue;
+		CMilitaryManager::SArtySnipeState& o = military->GetArtySnipeState(kv.first, frame);  // node-based map: refs stay valid
+		if (frame - o.lastCall > FRAMES_PER_SEC * 10) continue;   // in a retreat or another task
+		group.push_back(&o);
+		if (o.fortTarget >= 0) groupTargets.insert(o.fortTarget);
+	}
+
+	// Targets and guns: the known statics near the position and near the launcher.
+	std::vector<int> ids, more;
+	{
+		const CArtyField& field = ArtyFieldNow(circuit);
+		field.Near(duty->site.x, duty->site.z, duty->radius + 1600.f, CArtyField::STATIC, ids);
+		field.Near(pos.x, pos.z, ArtyReachBound(circuit, cdef, range) + 400.f, CArtyField::STATIC, more);
+		ids.insert(ids.end(), more.begin(), more.end());
+		std::sort(ids.begin(), ids.end());
+		ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+	}
+	std::vector<FortGunAt> guns;
+	struct Pick { CEnemyInfo* e = nullptr; int tier = 9; bool shared = false; float sq = 1e30f; };
+	Pick here, distant;
+	auto better = [](const Pick& a, const Pick& b) {
+		if (a.tier != b.tier) return a.tier < b.tier;
+		if (a.shared != b.shared) return a.shared;
+		return a.sq < b.sq;
+	};
+	for (int id : ids) {
+		CEnemyInfo* e = circuit->GetEnemyInfo(id);
+		const CCircuitDef* d = (e != nullptr) ? e->GetCircuitDef() : nullptr;
+		if ((d == nullptr) || d->IsMobile() || e->IsHidden() || e->GetData()->IsDead() || e->GetData()->IsDying()) continue;
+		const bool arti = IsStaticArtyDef(d);
+		if (!d->HasSurfToLand() || (d->GetMaxRange(CCircuitDef::RangeType::LAND) <= 0.f) || (!arti && !IsListedPorc(circuit, d))) continue;
+		const bool live = e->IsInRadarOrLOS();
+		if (!live && GhostGone(circuit, id)) continue;
+		const AIFloat3& ep = e->GetPos();
+		if (!e->IsBeingBuilt()) guns.push_back({ep, d, FortGroundY(circuit, ep)});
+		// a target?
+		if (((d->GetCategory() & canTargetCat) == 0) || (!cdef->HasSurfToWater() && (ep.y < -SQUARE_SIZE * 5))) continue;
+		if (live ? (e->GetUnit() == nullptr) : GhostDoneHas(st, e->GetData())) continue;
+		Pick p;
+		p.e = e;
+		p.tier = arti ? 0 : 1;
+		p.shared = (groupTargets.count(id) > 0) || (id == st.fortTarget);
+		p.sq = pos.SqDistance2D(ep);
+		if (p.sq < SQUARE(ArtyReachTo(circuit, cdef, pos, ep, range) - 2.f)) {
+			if (id == st.fortTarget) p.sq = 0.f;   // keeps its target
+			if (better(p, here)) here = p;
+		} else if (ep.SqDistance2D(duty->site) <= SQUARE(duty->radius)) {
+			bool skip = false;
+			for (const auto& s : st.approachSkip) skip = skip || (s.first == id);
+			if (!skip && better(p, distant)) distant = p;
+		}
+	}
+	// Going in for a target that is not in reach yet: a lesser one in reach does not stop it.
+	if ((st.fortMode == 3) && (st.fortGo >= 0) && (here.e != nullptr) && (here.tier > 0) && (distant.e != nullptr)
+		&& (distant.e->GetId() == st.fortTarget) && (frame < st.fortInUntil)) here = Pick();
+	CEnemyInfo* target = (here.e != nullptr) ? here.e : distant.e;
+	if (target == nullptr) {
+		if (st.fortMode != 0) {
+			circuit->LOG("FORT: %s %i has no static left at (%.0f, %.0f)", cdef->GetDef()->GetName(), unit->GetId(), duty->site.x, duty->site.z);
+			ArtyFortRelease(unit, st);
+		}
+		return false;
+	}
+
+	// The duty owns the launcher: no snipe group, live pick or lock keeps an order of its own.
+	if (st.stage != 0) {
+		st.stage = 0;
+		st.go = false;
+		st.syncWait = false;
+		st.atHold = false;
+		st.holding = false;
+		st.recruited = false;
+	}
+	st.missileTarget = -1;
+	st.lockId = -1;
+	st.dotId = -1;
+	st.fireHeld = false;
+	if (!st.fortFire) st.fortFire = true;
+	unit->TrySetFireState(CCircuitDef::FireType::HOLD);   // attack orders still fire; nothing else spends the reload
+
+	const int tid = target->GetId();
+	const CCircuitDef* tdef = target->GetCircuitDef();
+	const AIFloat3 tp = target->GetPos();
+	if (st.fortTarget != tid) {
+		circuit->LOG("FORT: %s %i takes %s %i at (%.0f, %.0f), %s, %.0f away, true reach %.0f", cdef->GetDef()->GetName(), unit->GetId(),
+				tdef->GetDef()->GetName(), tid, tp.x, tp.z, target->IsInLOS() ? "seen" : (target->IsInRadarOrLOS() ? "radar" : "ghost"),
+				pos.distance2D(tp), ArtyReachTo(circuit, cdef, pos, tp, range));
+		st.fortTarget = tid;
+		st.fortOrderUntil = -1;
+		if (st.ghostAim != tid) st.ghostAim = -1;
+	}
+
+	// Stand and wait spot.
+	auto along = [&](float angle, float r) {
+		AIFloat3 p(tp.x + std::cos(angle) * r, 0.f, tp.z + std::sin(angle) * r);
+		CTerrainManager::CorrectPosition(p);
+		return p;
+	};
+	if ((st.fortSpotFor != tid) || (frame - st.fortSpotFrame >= FRAMES_PER_SEC * 3)) {
+		const bool keep = (st.fortSpotFor == tid);
+		const AIFloat3 old = st.fortStand;
+		st.fortSpotFor = tid;
+		st.fortSpotFrame = frame;
+		const float base = std::atan2(pos.z - tp.z, pos.x - tp.x);
+		float bestCost = 1e30f;
+		int bestCover = 0;
+		const float oldAngle = std::atan2(old.z - tp.z, old.x - tp.x);
+		const AIFloat3& home = circuit->GetSetupManager()->GetBasePos();
+		const float homeAngle = std::atan2(home.z - tp.z, home.x - tp.x);
+		for (int k = keep ? -1 : 0; k <= 32; ++k) {
+			const int stepK = (k < 0) ? 0 : (k + 1) / 2 * ((k % 2) ? 1 : -1);   // 0, +1, -1, ... x 7.5 degrees, up to 120
+			const float a = (k < 0) ? oldAngle : base + stepK * 0.1309f;   // -1: the stand it has
+			const AIFloat3 stand = ArtyTrueStand(circuit, cdef, tp, a, info.standFraction, range);
+			if (stand.SqDistance2D(tp) > SQUARE(ArtyReachTo(circuit, cdef, stand, tp, range))) continue;
+			const int cover = FortCover(circuit, guns, stand, info.outMargin);
+			AIFloat3 wait = stand;
+			if (cover > 0) {
+				bool out = false;
+				const float r0 = stand.distance2D(tp);
+				for (float r = r0 + 40.f; !out && (r <= r0 + 720.f); r += 40.f) {
+					wait = along(a, r);
+					out = FortCover(circuit, guns, wait, info.waitMargin) == 0;
+				}
+				if (!out) continue;
+			}
+			// distance walked inside guns' reach on the straight way there
+			const float len = pos.distance2D(wait);
+			int hot = 0;
+			for (float s = 150.f; s < len; s += 150.f) {
+				const AIFloat3 q(pos.x + (wait.x - pos.x) * s / len, 0.f, pos.z + (wait.z - pos.z) * s / len);
+				if (FortCover(circuit, guns, q, 0.f) > 0) ++hot;
+			}
+			// The edge of a gun's reach is worth less than a long way round to a flank without our army.
+			const int deep = (cover > 0) ? FortCover(circuit, guns, stand, -60.f) : 0;
+			// Our side of the position; the launchers of the group beside each other, not on one spot.
+			const float turn = std::fabs(std::remainder(a - homeAngle, 6.2831853f));
+			int crowd = 0;
+			for (const auto* o : group) if ((o->fortSpotFor == tid) && (o->fortStand.SqDistance2D(stand) < SQUARE(110.f))) ++crowd;
+			const float cost = deep * 600.f + (cover - deep) * 200.f + hot * 200.f + len * 0.35f + std::abs(stepK) * 22.f
+					+ std::max(0.f, turn - 0.6f) * 800.f + crowd * 300.f - ((k < 0) ? 350.f : 0.f);
+			if (cost >= bestCost) continue;
+			if ((terrainMgr->CheckGroundReach(unit, pos, wait) != CTerrainManager::GroundReach::OK)
+				|| ((cover > 0) && (terrainMgr->CheckGroundReach(unit, pos, stand) != CTerrainManager::GroundReach::OK))) continue;
+			bestCost = cost;
+			bestCover = cover;
+			st.fortStand = stand;
+			st.fortWait = wait;
+		}
+		if (bestCost > 1e29f) {
+			if (here.e == nullptr) {
+				st.fortSpotFor = -1;
+				st.approachSkip.emplace_back(tid, frame + FRAMES_PER_SEC * 45);
+				circuit->LOG("FORT: %s %i finds no stand for %s %i, skips it 45 s", cdef->GetDef()->GetName(), unit->GetId(), tdef->GetDef()->GetName(), tid);
+				return true;
+			}
+			st.fortStand = st.fortWait = pos;   // in reach already: shoots from here
+			bestCover = 0;
+		}
+		const bool exposed = bestCover > 0;
+		if (!keep || (exposed != st.fortExposed)) {
+			circuit->LOG("FORT: %s %i stand (%.0f, %.0f) %.0f from %s %i, %i gun(s) reach it%s, wait (%.0f, %.0f)", cdef->GetDef()->GetName(), unit->GetId(),
+					st.fortStand.x, st.fortStand.z, st.fortStand.distance2D(tp), tdef->GetDef()->GetName(), tid, bestCover,
+					exposed ? ": in and out together" : "", st.fortWait.x, st.fortWait.z);
+		}
+		st.fortExposed = exposed;
+	}
+
+	// Hit while shooting from a spot the reach estimate called safe (splash, a shell at a neighbour, a gun a little higher):
+	// for hit_seconds that spot counts as in reach, so it backs out between shots. Two Thanatos stood 11-24 s and died there.
+	const float health = unit->GetHealthPercent();
+	if ((st.fortMode == 4) && (health < st.fortHealth - 0.04f) && (FortCover(circuit, guns, pos, info.hitMargin) > 0)) {
+		if (frame >= st.fortHitUntil) {
+			circuit->LOG("FORT: %s %i is hit at (%.0f, %.0f), health %.0f%%: in and out from here on", cdef->GetDef()->GetName(), unit->GetId(),
+					pos.x, pos.z, health * 100.f);
+		}
+		st.fortHitUntil = frame + info.hitFrames;
+	}
+	st.fortHealth = health;
+	const bool hit = frame < st.fortHitUntil;
+	const bool exposedNow = st.fortExposed || hit;
+	if (hit && (st.fortWait.SqDistance2D(st.fortStand) < SQUARE(info.hitMargin))) {
+		st.fortWait = along(std::atan2(st.fortStand.z - tp.z, st.fortStand.x - tp.x), st.fortStand.distance2D(tp) + info.hitMargin + 100.f);
+	}
+	const bool hotHere = hit || (FortCover(circuit, guns, pos, info.outMargin) > 0);
+	auto move = [&](const AIFloat3& to, int mode) {
+		if ((st.fortMode != mode) || (frame >= st.fortOrderUntil)) {
+			st.fortOrderUntil = frame + FRAMES_PER_SEC * 2;
+			if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();
+			TRY_UNIT(circuit, unit,
+				unit->ClearPriorityTarget();
+				unit->CmdMoveTo(to, 0, frame + FRAMES_PER_SEC * 8);
+			)
+		}
+		st.fortMode = mode;
+		return true;
+	};
+	auto fire = [&](int mode) {
+		if ((st.fortMode != mode) || (frame >= st.fortOrderUntil) || (st.fortOrderUntil < 0)) {
+			st.fortOrderUntil = frame + FRAMES_PER_SEC * 2;
+			if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();
+			const int timeout = frame + FRAMES_PER_SEC * 4;
+			if (target->IsInRadarOrLOS()) {
+				st.ghostAim = -1;
+				GhostSeen(st, tid);
+				TRY_UNIT(circuit, unit,
+					unit->ClearPriorityTarget();
+					unit->GetUnit()->Attack(target->GetUnit(), UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
+				)
+			} else {
+				// counted per volley at the top of ArtySnipeStep
+				if (st.ghostAim != tid) {
+					st.ghostAim = tid;
+					st.ghostHeavy = (snipe.threats.count(tdef->GetId()) > 0) || (snipe.directThreats.count(tdef->GetId()) > 0);
+					auto g = info.ghostVolleys.find(cdef->GetId());
+					st.ghostNeed = std::max(GhostNeedFor(snipe, tdef, cdef), (g != info.ghostVolleys.end()) ? g->second : 1);
+					st.ghostShots = GhostCountRef(st, target->GetData());
+				}
+				TRY_UNIT(circuit, unit,
+					unit->ClearPriorityTarget();
+					unit->CmdAttackGround(tp, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, timeout);
+				)
+			}
+		}
+		st.fortMode = mode;
+		return true;
+	};
+
+	springai::Weapon* weapon = unit->GetMainWeapon();
+	const int reloadAt = (weapon != nullptr) ? weapon->GetReloadFrame() : frame;
+	const bool loaded = reloadAt <= frame + 15;
+	// Badly hurt: it does not go in (again) until repaired; a safe stand is fine.
+	st.fortHurt = health < info.hurtHealth;
+	// Safe: from here, or from the safe stand. On the way to one, loaded and in reach, it shoots first
+	// (Negotiators walked 1500 elmos past their target under fire without a shot).
+	if ((here.e != nullptr) && (!hotHere || (!exposedNow && loaded && !st.fortHurt))) {
+		st.fortGo = -1;
+		st.fortReady = false;
+		return fire(4);
+	}
+	if (!exposedNow && ((here.e == nullptr) || (pos.SqDistance2D(st.fortStand) > SQUARE(48.f)))) {
+		st.fortGo = -1;
+		st.fortReady = false;
+		if ((here.e == nullptr) && (pos.SqDistance2D(st.fortStand) <= SQUARE(48.f))) {
+			// at the stand and still short of its reach: a step in
+			AIFloat3 q = tp - pos;
+			q.y = 0.f;
+			q.Normalize2D();
+			AIFloat3 goal(pos.x + q.x * 40.f, pos.y, pos.z + q.z * 40.f);
+			CTerrainManager::CorrectPosition(goal);
+			return move(goal, 1);
+		}
+		return move(st.fortStand, 1);
+	}
+
+	// In and out together.
+	// In reach under a gun already, and loaded: it shoots before it backs out, instead of walking off unfired.
+	if ((st.fortGo < 0) && (here.e != nullptr) && loaded && !st.fortHurt) {
+		st.fortGo = frame;
+		st.fortInUntil = -1;
+		st.fortOrderUntil = -1;
+	}
+	if (st.fortGo >= 0) {
+		auto l = info.leaveByDef.find(cdef->GetId());
+		const int leave = (l != info.leaveByDef.end()) ? l->second : info.leaveFrames;
+		const bool fired = st.lastVolley >= st.fortGo;
+		if (st.fortInUntil < 0) {   // the walk in, then in_max_seconds to aim and fire
+			const float speed = std::max(10.f, cdef->GetSpeed());
+			st.fortInUntil = st.fortGo + int(pos.distance2D(st.fortStand) / speed * FRAMES_PER_SEC) + info.inMaxFrames;
+		}
+		if ((!fired && (frame < st.fortInUntil)) || (fired && (frame - st.lastVolley < leave))) {
+			if (here.e != nullptr) return fire(3);
+			return move((pos.SqDistance2D(st.fortStand) > SQUARE(72.f)) ? st.fortStand : along(std::atan2(pos.z - tp.z, pos.x - tp.x),
+					std::max(100.f, pos.distance2D(tp) - 40.f)), 3);
+		}
+		circuit->LOG("FORT: %s %i %s, backs out to (%.0f, %.0f), health %.0f%%", cdef->GetDef()->GetName(), unit->GetId(),
+				fired ? "fired" : "got no shot", st.fortWait.x, st.fortWait.z, unit->GetHealthPercent() * 100.f);
+		st.fortGo = -1;
+		st.fortInUntil = -1;
+		st.fortReady = false;
+		st.fortWaitSince = -1;
+		++st.fortWaves;
+	}
+	if (pos.SqDistance2D(st.fortWait) > SQUARE(72.f)) {
+		st.fortReady = false;
+		return move(st.fortWait, 2);
+	}
+	if (st.fortMode != 2) st.fortOrderUntil = -1;
+	st.fortMode = 2;
+	if (st.fortWaitSince < 0) st.fortWaitSince = frame;
+	st.fortReady = !st.fortHurt && (reloadAt <= frame + FRAMES_PER_SEC);
+	int ready = st.fortReady ? 1 : 0;
+	for (const auto* o : group) if (o->fortReady && (o->fortMode == 2)) ++ready;
+	// The first wave waits for the launchers on order too; later ones for those alive.
+	// Launchers that shoot from a safe stand need no company and give none; hurt ones stay out.
+	int safe = 0;
+	for (const auto* o : group) if ((o->fortMode == 1) || (o->fortMode == 4) || o->fortHurt) ++safe;
+	const int need = std::max(1, ((st.fortWaves == 0) ? duty->gather : std::min(duty->gather, int(group.size()) + 1)) - safe);
+	if (st.fortReady && ((ready >= need) || (frame - st.fortWaitSince >= info.gatherWaitFrames))) {
+		circuit->LOG("FORT: %i of %i launcher(s) go in on %s %i, led by %s %i", ready, need, tdef->GetDef()->GetName(), tid,
+				cdef->GetDef()->GetName(), unit->GetId());
+		st.fortGo = frame;
+		st.fortInUntil = -1;
+		for (auto* o : group) if (o->fortReady && (o->fortMode == 2)) { o->fortGo = frame; o->fortInUntil = -1; o->fortOrderUntil = -1; }
+		return (here.e != nullptr) ? fire(3) : move(st.fortStand, 3);
+	}
+	return true;
+}
+
 bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 {
 	artyprof::Scope profTotal(artyprof::TOTAL_SNIPE_STEP);  // artyfield profiler: the whole snipe step
@@ -2481,6 +2869,10 @@ bool ArtySnipeStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame)
 		TRY_UNIT(circuit, unit,
 			unit->CmdStop();
 		)
+	}
+	// Owner 2026-12-27: rocket artillery on an entrenched position: its static artillery and anti-ground porc first.
+	if (ArtyFortStep(circuit, unit, frame, st, pos, range)) {
+		return true;
 	}
 	// Owner 2026-11-19: a launcher in a double-heavy group (stage 2+) keeps the
 	// group's target: no slow-launcher live pick, no commander / heavy priority.
