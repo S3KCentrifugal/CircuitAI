@@ -1287,7 +1287,7 @@ void CMilitaryManager::AirAttackHit(CCircuitUnit* unit, CEnemyInfo* attacker)
 	if ((udef == nullptr) || (adef == nullptr)
 		|| (airAtkVictimDefs.count(udef->GetId()) == 0) || (airAtkAttackerDefs.count(adef->GetId()) == 0)) return;
 	const int frame = circuit->GetLastFrame();
-	auto& hits = airAtkHits[unit->GetId()];
+	auto& hits = airAtkHits[unit->GetId()][adef->GetId()];
 	for (auto it = hits.begin(); it != hits.end();) {
 		it = (frame - it->second > 60 * FRAMES_PER_SEC) ? hits.erase(it) : std::next(it);
 	}
@@ -1295,23 +1295,29 @@ void CMilitaryManager::AirAttackHit(CCircuitUnit* unit, CEnemyInfo* attacker)
 	hits[attacker->GetId()] = frame;
 }
 
-int CMilitaryManager::AirAttackers(ICoreUnit::Id unitId, int sinceFrame) const
+int CMilitaryManager::AirAttackers(ICoreUnit::Id unitId, CCircuitDef* attacker, int sinceFrame) const
 {
+	if (attacker == nullptr) return 0;
 	auto it = airAtkHits.find(unitId);
 	if (it == airAtkHits.end()) return 0;
+	auto hits = it->second.find(attacker->GetId());
+	if (hits == it->second.end()) return 0;
 	int count = 0;
-	for (const auto& kv : it->second) {
+	for (const auto& kv : hits->second) {
 		if (kv.second >= sinceFrame) ++count;
 	}
 	return count;
 }
 
-int CMilitaryManager::AirAttackLast(ICoreUnit::Id unitId) const
+int CMilitaryManager::AirAttackLast(ICoreUnit::Id unitId, CCircuitDef* attacker) const
 {
+	if (attacker == nullptr) return -1;
 	auto it = airAtkHits.find(unitId);
 	if (it == airAtkHits.end()) return -1;
+	auto hits = it->second.find(attacker->GetId());
+	if (hits == it->second.end()) return -1;
 	int last = -1;
-	for (const auto& kv : it->second) {
+	for (const auto& kv : hits->second) {
 		last = std::max(last, kv.second);
 	}
 	return last;

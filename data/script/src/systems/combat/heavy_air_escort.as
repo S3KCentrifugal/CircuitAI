@@ -2,12 +2,14 @@
 //
 // When one of our T3 heavies (Titan armbanth, Juggernaut corkorg, Sol Invictus
 // legeheatraymech) is hit by at least MinAttackers distinct capital aircraft
-// (Dragon corcrwh, Tyrannus legfort, Liche armliche, any mix) within
+// (Dragon corcrwh, Tyrannus legfort, Liche armliche, any mix), or by at least
+// MinGunships Hornets (armblade), or by at least MinGunships Wasps (corape)
+// (owner, 2026-12-27; each gunship type is counted on its own), within
 // AttackWindowSeconds, its owner asks the nearest allied AIR for fighters:
 //
 //     t3esc|call|<heavyId>   (to one AIR team; the sender's team id is the heavy's team)
 //     t3esc|keep|<heavyId>   (every KeepSeconds while the call stands)
-//     t3esc|end|<heavyId>|<why> (no capital hit for ReleaseSeconds, or the heavy is gone)
+//     t3esc|end|<heavyId>|<why> (no hit for ReleaseSeconds from a group that met its count, or the heavy is gone)
 //     t3esc|nack|<heavyId>   (AIR -> caller: cooldown, no wall fighters; the caller tries the next AIR)
 //
 // AIR side: at most one detachment per CooldownSeconds (owner: once per
@@ -35,8 +37,9 @@ namespace HeavyAirEscort {
     // Settings (owner 2026-11-30 defaults)
     bool Enabled = true;
     int MinAttackers = 2;            // distinct Dragons / Tyrannus / Liches hitting the heavy...
+    int MinGunships = 6;             // or distinct Hornets, or distinct Wasps, hitting it...
     int AttackWindowSeconds = 10;    // ...within this window
-    int ReleaseSeconds = 30;         // fighters go home after this long with no capital hit
+    int ReleaseSeconds = 30;         // fighters go home after this long with no hit from the attack that called them
     int CooldownSeconds = 60;        // AIR: one detachment per minute
     int CallerCooldownSeconds = 60;  // caller: a new call (not a refresh) at most once per minute
     int EscortFighters = 20;
@@ -48,19 +51,52 @@ namespace HeavyAirEscort {
 
     const array<string> HeavyNames = { "armbanth", "corkorg", "legeheatraymech" };
     const array<string> CapitalNames = { "corcrwh", "legfort", "armliche" };
+    const array<string> HornetNames = { "armblade" };
+    const array<string> WaspNames = { "corape" };
+
+    // One trigger: attackers of these types are counted together against need.
+    class Group {
+        string label;
+        array<CCircuitDef@> defs;
+        int need = 1;
+        Group() {}
+        Group(const string &in l, const array<string> &in names, int n)
+        {
+            label = l; need = AiMax(1, n);
+            for (uint i = 0; i < names.length(); ++i) {
+                CCircuitDef@ d = ai.GetCircuitDef(names[i]);
+                if (d !is null) defs.insertLast(d);
+            }
+        }
+        int Attackers(int heavyId) const
+        {
+            int n = 0;
+            for (uint i = 0; i < defs.length(); ++i)
+                n += aiMilitaryMgr.AirAttackers(heavyId, defs[i], ai.frame - AttackWindowSeconds * SECOND);
+            return n;
+        }
+        int Last(int heavyId) const
+        {
+            int last = -1;
+            for (uint i = 0; i < defs.length(); ++i) last = AiMax(last, aiMilitaryMgr.AirAttackLast(heavyId, defs[i]));
+            return last;
+        }
+    }
+    array<Group@> groups;   // filled by Watch(), so never empty while a heavy is tracked
 
     bool watched = false;
     void Watch()
     {
         if (watched) return;
         watched = true;
+        groups.insertLast(Group("capital", CapitalNames, MinAttackers));
+        groups.insertLast(Group("Hornet", HornetNames, MinGunships));
+        groups.insertLast(Group("Wasp", WaspNames, MinGunships));
         for (uint v = 0; v < HeavyNames.length(); ++v) {
             CCircuitDef@ victim = ai.GetCircuitDef(HeavyNames[v]);
             if (victim is null) continue;
-            for (uint a = 0; a < CapitalNames.length(); ++a) {
-                CCircuitDef@ attacker = ai.GetCircuitDef(CapitalNames[a]);
-                if (attacker !is null) aiMilitaryMgr.AirAttackWatch(victim, attacker);
-            }
+            for (uint g = 0; g < groups.length(); ++g)
+                for (uint a = 0; a < groups[g].defs.length(); ++a) aiMilitaryMgr.AirAttackWatch(victim, groups[g].defs[a]);
         }
     }
     bool IsHeavy(const CCircuitDef@ d) { return d !is null && HeavyNames.find(d.GetName()) >= 0; }
@@ -75,6 +111,7 @@ namespace HeavyAirEscort {
         int callFrame = -100000;
         int keepFrame = -100000;
         array<int> tried;   // AIR teams that said no to this call
+        int met = 0;        // bit per group that reached its count during this call: only their hits keep it alive
     }
     dictionary heavies;     // heavy id -> Call@
     int lastNewCall = -100000;
@@ -112,6 +149,12 @@ namespace HeavyAirEscort {
         }
         return best;
     }
+    string Counts(int heavyId)
+    {
+        string s;
+        for (uint g = 0; g < groups.length(); ++g) s += " " + groups[g].label + "=" + groups[g].Attackers(heavyId) + "/" + groups[g].need;
+        return s;
+    }
     bool Send(Call@ c, CCircuitUnit@ u, const string &in why)
     {
         if (c is null || u is null) return false;
@@ -120,7 +163,7 @@ namespace HeavyAirEscort {
         c.airTeam = air; c.active = true; c.callFrame = ai.frame; c.keepFrame = ai.frame;
         AiSendMessage(MSG + "|call|" + c.heavyId, air);
         GenericHelpers::LogUtil("[T3Escort] call AIR team " + air + " for " + u.circuitDef.GetName() + " " + c.heavyId
-            + " (" + why + ") capital attackers=" + aiMilitaryMgr.AirAttackers(c.heavyId, ai.frame - AttackWindowSeconds * SECOND), 1);
+            + " (" + why + ") attackers" + Counts(c.heavyId), 1);
         return true;
     }
     void End(Call@ c, const string &in why)
@@ -128,7 +171,7 @@ namespace HeavyAirEscort {
         if (c is null || !c.active) return;
         if (c.airTeam >= 0) AiSendMessage(MSG + "|end|" + c.heavyId + "|" + why, c.airTeam);
         GenericHelpers::LogUtil("[T3Escort] end heavy " + c.heavyId + " AIR team " + c.airTeam + ": " + why, 1);
-        c.active = false; c.airTeam = -1; c.tried.resize(0);
+        c.active = false; c.airTeam = -1; c.met = 0; c.tried.resize(0);
     }
     void CallerTick()
     {
@@ -140,20 +183,23 @@ namespace HeavyAirEscort {
             if (u is null) { End(c, "heavy lost"); heavies.delete(keys[i]); continue; }
             if (!Enabled) { End(c, "disabled"); continue; }
             if (u.GetBuildProgress() < 1.0f) continue;
-            const int last = aiMilitaryMgr.AirAttackLast(c.heavyId);
-            const int attackers = aiMilitaryMgr.AirAttackers(c.heavyId, ai.frame - AttackWindowSeconds * SECOND);
+            int now = 0;   // groups at their count right now
+            for (uint g = 0; g < groups.length(); ++g) if (groups[g].Attackers(c.heavyId) >= groups[g].need) now |= 1 << g;
             if (c.active) {
-                if (last < 0 || ai.frame - last >= ReleaseSeconds * SECOND) { End(c, "no capital hit for " + ReleaseSeconds + " s"); continue; }
+                c.met |= now;
+                int last = -1;
+                for (uint g = 0; g < groups.length(); ++g) if ((c.met & (1 << g)) != 0) last = AiMax(last, groups[g].Last(c.heavyId));
+                if (last < 0 || ai.frame - last >= ReleaseSeconds * SECOND) { End(c, "no hit from the attackers for " + ReleaseSeconds + " s"); continue; }
                 // Still under attack a minute after the call: ask again (AIR refreshes, or detaches if it can).
-                if (attackers >= MinAttackers && ai.frame - c.callFrame >= CallerCooldownSeconds * SECOND) {
+                if (now != 0 && ai.frame - c.callFrame >= CallerCooldownSeconds * SECOND) {
                     c.tried.resize(0); Send(c, u, "still attacked");
                 } else if (ai.frame - c.keepFrame >= KeepSeconds * SECOND) {
                     c.keepFrame = ai.frame; AiSendMessage(MSG + "|keep|" + c.heavyId, c.airTeam);
                 }
                 continue;
             }
-            if (attackers < MinAttackers || ai.frame - lastNewCall < CallerCooldownSeconds * SECOND) continue;
-            c.tried.resize(0);
+            if (now == 0 || ai.frame - lastNewCall < CallerCooldownSeconds * SECOND) continue;
+            c.tried.resize(0); c.met = now;
             if (Send(c, u, "attacked")) lastNewCall = ai.frame;
         }
     }

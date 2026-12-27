@@ -79,7 +79,7 @@ namespace Team {
         if (EdgeLanes::HandleMessage(msg, fromTeamId)) return;    // owner, 2026-11-01: an edge-lane FRONT judged dead
         if (ScoutRaid::HandleMessage(msg, fromTeamId)) return;    // owner, 2026-11-07: allied scout pile-up pins and rush calls
         if (AirEmergencyDefense::HandleMessage(msg, fromTeamId)) return;   // owner, 2026-11-12: AIR base emergency -> nearest FRONTs
-        if (HeavyAirEscort::HandleMessage(msg, fromTeamId)) return;   // owner, 2026-11-30: T3 heavy under capital air attack -> AIR fighter escort
+        if (HeavyAirEscort::HandleMessage(msg, fromTeamId)) return;   // owner, 2026-11-30: T3 heavy under capital air or mass gunship attack -> AIR fighter escort
         if (AirArtillery::HandleMessage(msg, fromTeamId)) return;   // owner, 2026-12-01: high-ground artillery by AIR air constructors
         if (CatalystTrade::HandleMessage(msg, fromTeamId)) return;   // owner, 2026-11-13: Legion FRONT asks a Cortex FRONT for a T2 constructor
         if (MobileAntiNuke::HandleMessage(msg, fromTeamId)) return;   // owner, 2026-11-24: FRONT without the lab asks for a mobile antinuke
