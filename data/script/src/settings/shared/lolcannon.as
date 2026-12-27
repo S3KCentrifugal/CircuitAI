@@ -55,6 +55,10 @@ namespace LolCannon {
     int SiteProbes = 96;            // candidates whose footprint is actually tried, nearest our base first, out of the
                                     // 4 x SiteProbes nearest; ones whose cannon footprint sits on a metal/geo spot or
                                     // an ally layout, reservation or structure are skipped before they count
+    // owner 2026-12-27: a search with no site hands the next one the candidates further from home (one per
+    // SiteStepGrid x SiteStepGrid cell), step by step until no spot in reach is left, then from home again
+    bool SiteStepOut = true;
+    float SiteStepGrid = 128.0f;
     float SiteMinScore = 0.7f;
     // enemy porc (owner 2026-11-15, Kolmogorov: Agitators on a hilltop out-ranged their
     // flat range onto the site): no site, nor its turret block, within the height-aware
