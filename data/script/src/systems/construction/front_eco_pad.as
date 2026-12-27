@@ -684,10 +684,53 @@ namespace FrontEcoPad {
         }
         return null;
     }
-    IUnitTask@ Drive(CCircuitUnit@ u, bool fusionOnly = false)
+    // Front::FirstFusionAhead (Hades Ponds 2026-12-27, AI 15): no fusion of this FRONT stands yet
+    bool FusionPending()
+    {
+        return Global::RoleSettings::Front::FirstFusionAhead && Global::AISettings::Role == AiRole::FRONT && FinishedFusions() == 0;
+    }
+    // u builds (or walks to) the first fusion: no other rung takes it off (manager/builder.as, FrontFactoryNanos::Takeable)
+    bool OnFirstFusion(CCircuitUnit@ u) { return Builder::IsOnFusion(u) && FusionPending(); }
+    int claimLog = -100000;
+    // manager/builder.as, ahead of the local mex upgrade, edge porc, forward radar and the role handler: a T2
+    // constructor that is free, or walking to a build not framed yet, takes the first fusion. The pad's bay first;
+    // with no pad or no bay in its reach, a queued fusion nobody builds, else an ordinary site near our start.
+    // One fusion at a time: null while a fusion is framed or an order for one has a builder.
+    IUnitTask@ ClaimFirst(CCircuitUnit@ u)
+    {
+        if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || !Team::IsT2Constructor(u.circuitDef) || !FusionPending()) return null;
+        if (ai.frame < Global::RoleSettings::Front::EcoPadDriveFusionMinute * 60 * SECOND) return null;
+        CCircuitDef@ fusion = FusionDef();
+        if (fusion is null || !u.circuitDef.CanBuild(fusion) || !Afford(fusion)) return null;
+        if (FrontEcoLadder::OwnFusionsTotal() > 0) {   // framed (geothermals do not count): only a frame nobody works on
+            IUnitTask@ left = FrontFactoryNanos::Free(u) ? Builder::UnstaffedFusionTask(u) : null;
+            return (left is null || left.GetUnits().length() > 0) ? null : left;
+        }
+        if (!FrontFactoryNanos::Free(u) && !FrontFactoryNanos::Takeable(u)) return null;
+        if (Builder::FusionBuildTask !is null && !Builder::FusionBuildTask.IsDead() && Builder::FusionBuildTask.GetUnits().length() > 0) return null;
+        IUnitTask@ t = Drive(u, true, true);
+        string how = "pad";
+        if (t is null) {
+            if (afusTasks.length() > 0) return null;   // the pad's order has its builder
+            @t = Builder::UnstaffedFusionTask(u);
+            if (t !is null && t.GetUnits().length() > 0) return null;
+            how = "queued order with nobody on it";
+        }
+        if (t is null) {
+            @t = Builder::EnqueueFUS(UnitHelpers::GetSideForUnitName(u.circuitDef.GetName()), Global::Map::StartPos, SQUARE_SIZE * 32, 300 * SECOND, Task::Priority::HIGH);
+            how = "no pad bay in reach, near our start";
+        }
+        if (t !is null || ai.frame - claimLog >= 60 * SECOND) {
+            claimLog = ai.frame;
+            GenericHelpers::LogUtil("[FRONT][Pad] first fusion " + (t is null ? "refused" : "taken") + " by " + u.circuitDef.GetName() + " " + u.id
+                + (t is null ? "" : " (" + how + ")") + " | M +" + int(Economy::GetMinMetalIncomeLast10s()) + " bank " + int(aiEconomyMgr.metal.current), 1);
+        }
+        return t;
+    }
+    IUnitTask@ Drive(CCircuitUnit@ u, bool fusionOnly = false, bool takeWalking = false)
     {
         if (!Global::RoleSettings::Front::EcoPadDrive || !Active() || u is null || u.circuitDef is null
-            || !Team::IsT2Constructor(u.circuitDef) || !FrontFactoryNanos::Free(u)) return null;
+            || !Team::IsT2Constructor(u.circuitDef) || !(FrontFactoryNanos::Free(u) || (takeWalking && FrontFactoryNanos::Takeable(u)))) return null;
         Prune(afusTasks, afusSlots);
         if (afusTasks.length() > 0) {
             for (uint i = 0; i < afusTasks.length(); ++i) {

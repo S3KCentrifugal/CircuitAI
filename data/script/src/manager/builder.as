@@ -2080,6 +2080,8 @@ namespace Builder {
 		// FRONT's T2 constructors never reached them and recruits were taken back.
 		{ IUnitTask@ an = SiloAntiNukes::Keep(u); if (an !is null) return an; }
 		if (Global::AISettings::Role == AiRole::FRONT) { IUnitTask@ an = SiloAntiNukes::FrontWork(u); if (an !is null) return an; }
+		// Front::FirstFusionAhead: a FRONT constructor on its first fusion keeps it; no rung below takes it off
+		if (Global::AISettings::Role == AiRole::FRONT && FrontEcoPad::OnFirstFusion(u)) return u.task;
 		// owner, 2026-11-13: the dedicated T2 mex upgraders work only on our T1 mexes (early_mex_upgraders.as)
 		EarlyMexUpgraders::Tick();
 		// owner, 2026-12-03: AIR's eco pad keeps one T2 constructor of its own (air_pad_crew.as)
@@ -2159,6 +2161,9 @@ namespace Builder {
                 && !IsOnFusion(u) && !FrontTactical::Owns(u) && !FrontAgitator::OnOrder(u) && !SiloAntiNukes::Owns(u)
                 && (u.task is null || (!u.task.IsExternalControlled() && !u.task.IsEnemyReclaim()
                     && u.task.GetType() != int(Task::Type::PLAYER) && u.task.GetType() != int(Task::Type::RETREAT)))) {
+                // Front::FirstFusionAhead: the first fusion before local mexes, edge porc, forward radar and lab porc
+                IUnitTask@ firstFusion = FrontEcoPad::ClaimFirst(u);
+                if (firstFusion !is null) return firstFusion;
                 IUnitTask@ upgrade = aiEconomyMgr.EnqueueLocalMexUpgrade(u, Global::RoleSettings::Front::LocalMexUpgradeRadius);
                 if (upgrade !is null) return upgrade;
             }

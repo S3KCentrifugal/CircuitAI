@@ -368,6 +368,12 @@ namespace Front {
             // 2 commander-group seats, fusion ordered 30:12 by the 5th): until the first fusion stands, 1 dedicated mex
             // upgrader and no commander-group T2 seat, so the next T2 constructor reaches FrontEcoPad::FirstFusion
             bool FusionBeforeT2Programs = true;
+            // Hades Ponds 12-27, AI 15: no fusion in 36 min on a 7.7k metal bank. Edge porc and forward radar were asked
+            // before FirstFusion and took every free T2 constructor, lab porc took the one fusion order's builder 7 s
+            // after it was given, and the mex upgrader stayed on allied mexes. Until the first fusion stands: a T2
+            // constructor (free, or walking to a build not framed yet) takes it ahead of those, keeps it, and the
+            // dedicated mex upgrader takes no allied mex (front_eco_pad.as FusionPending)
+            bool FirstFusionAhead = true;
             int MexUpgradersAllied = 1;   // owner 12-04: at most this many dedicated T2 mex upgraders do allied mexes; the rest go to the eco pad
             float EcoPadDriveBankShare = 0.3f;     // ... when the bank holds this share of the reactor's metal cost
             float EcoPadDriveMetalIncome = 40.0f;  // ... or metal income reaches this

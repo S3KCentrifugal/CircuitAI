@@ -251,6 +251,7 @@ namespace EarlyMexUpgraders {
         // Owner 2026-12-02 (Hera v1): AIR's one upgrader spent 15.5-21.5 min on allied mexes while the
         // pad's first fusion waited for a T2 constructor until 22.5. Released, it builds AIR's economy.
         if (Global::AISettings::Role == AiRole::AIR && !Global::RoleSettings::Air::MexUpgradersHelpAllies) return best;
+        if (FrontEcoPad::FusionPending()) return best;   // Front::FirstFusionAhead: the first fusion comes before allied mexes
         if (AlliedBarred(u)) return best;
         ScanAllied();
         const AIFloat3 from = u.GetPos(ai.frame);
@@ -347,6 +348,9 @@ namespace EarlyMexUpgraders {
             GenericHelpers::LogUtil("[MexUpT2] " + name + " " + id + " assists a mex upgrade", 1);
             return help;
         }
+        // Front::FirstFusionAhead: ours done and no fusion yet: normal duty (the fusion) without ending the phase;
+        // allied mexes come back once it stands
+        if (FrontEcoPad::FusionPending()) { idleSince = -1; return null; }
         // FRONT: ours done, allied mexes are another upgrader's job: off to the eco pad now (AlliedBarred)
         if (AlliedBarred(u)) { Release(id, "ours done, allied mexes left to the first upgrader (FRONT eco pad)"); return null; }
         // nothing safe to upgrade: normal duty meanwhile; for good after the release delay
