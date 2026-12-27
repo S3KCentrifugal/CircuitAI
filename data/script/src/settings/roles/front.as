@@ -374,6 +374,10 @@ namespace Front {
             // constructor (free, or walking to a build not framed yet) takes it ahead of those, keeps it, and the
             // dedicated mex upgrader takes no allied mex (front_eco_pad.as FusionPending)
             bool FirstFusionAhead = true;
+            // ... except seat 0 once the metal bank holds this share of its storage (Hades Ponds 12-27, AI 15: 7.7k of 8.5k
+            // banked for minutes, no T2 constructor in the group, so its artillery stayed T1). Only the constructor
+            // recruited for the seat gets it; others still go to the fusion. 0 = off
+            float FusionSeatBankShare = 0.8f;
             int MexUpgradersAllied = 1;   // owner 12-04: at most this many dedicated T2 mex upgraders do allied mexes; the rest go to the eco pad
             float EcoPadDriveBankShare = 0.3f;     // ... when the bank holds this share of the reactor's metal cost
             float EcoPadDriveMetalIncome = 40.0f;  // ... or metal income reaches this

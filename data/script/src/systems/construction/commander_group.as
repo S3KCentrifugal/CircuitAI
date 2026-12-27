@@ -17,9 +17,18 @@ namespace CommanderGroup {
     float firstM=50,firstE=1000,secondM=120,secondE=2500,thirdM=240,thirdE=5000;
     // Owner 2026-12-07 (live Cells, AI 14): seats 0-2 (T2 constructors) wait for the first fusion
     // (Front::FusionBeforeT2Programs); radar, jammer and decoy seats are unchanged. O(reactor names).
-    bool HoldT2() {
+    // Front::FusionSeatBankShare: seat 0 still recruits while metal is nearly full. Its recruit keeps the claim until
+    // it is admitted (bankSeat), whatever the bank does meanwhile; a constructor made for something else does not get it.
+    bool bankSeat=false;
+    int bankSeatEnded=-1;
+    bool NoFusion() {
         return Global::RoleSettings::Front::FusionBeforeT2Programs && FrontEcoPad::FinishedFusions()==0;
     }
+    bool BankFull() {
+        const float share=Global::RoleSettings::Front::FusionSeatBankShare;
+        return share>0 && aiEconomyMgr.metal.storage>0 && aiEconomyMgr.metal.current>=share*aiEconomyMgr.metal.storage;
+    }
+    bool HoldT2() { return NoFusion() && !(members[0]<0 && (bankSeat || BankFull())); }
     bool Eligible(CCircuitUnit@ unit) {
         return unit !is null && !unit.circuitDef.IsAbleToFly()
             && !Team::Ferry::IsGift(unit.id) && !Team::Recovery::IsGift(unit.id);
@@ -151,7 +160,7 @@ namespace CommanderGroup {
         if(t2.find(name)>=0) {
             seat=CommanderGroupMath::Admission(ai.GetTeamUnit(economy)!is null,members,desired);
             if(seat==-2) {economy=unit.id;aiTerrainMgr.SetLayoutInt("front.group.economy",economy);return false;}
-            if(seat>=0 && HoldT2()) {
+            if(seat>=0 && NoFusion() && !(seat==0 && bankSeat)) {
                 GenericHelpers::LogUtil("[CommanderGroup] T2 "+name+" "+unit.id+" not admitted to seat "+seat+": no fusion stands yet",1);
                 return false;
             }
@@ -159,6 +168,7 @@ namespace CommanderGroup {
         else if(jammers.find(name)>=0 && members[4]<0) seat=4;
         else if(decoys.find(name)>=0 && members[5]<0) seat=5;
         if(seat<0) return false;
+        if(seat==0) {bankSeat=false;bankSeatEnded=-1;}
         members[seat]=unit.id;Save(seat);unit.DelAttribute(Unit::Attr::BASE.type);
         aiBuilderMgr.SetCommanderCombatOption("commander_group_member"+seat,float(unit.id));
         GenericHelpers::LogUtil("[CommanderGroup] admitted seat="+seat+" unit="+unit.id,1);
@@ -174,7 +184,13 @@ namespace CommanderGroup {
     IUnitTask@ RecruitSeat(CCircuitUnit@ factory,int seat,const array<string>& in names) {
         if(members[seat]>=0) return null;
         if(recruits[seat]!is null && !recruits[seat].IsDead()) return null;
+        if(seat==0 && bankSeat) { // its recruit ended: 10 s for the admission, then the claim lapses
+            if(bankSeatEnded<0) bankSeatEnded=ai.frame;
+            if(ai.frame-bankSeatEnded<10*SECOND) return null;
+            bankSeat=false;bankSeatEnded=-1;
+        }
         if(seat<3 && HoldT2()) return null;
+        if(seat>0 && seat<3 && NoFusion()) return null;
         @recruits[seat]=null;
         // One T2 admission at a time: the first completion can refill economy.
         if(seat<3) for(uint i=0;i<3;++i) if(recruits[i]!is null && !recruits[i].IsDead()) return null;
@@ -196,7 +212,9 @@ namespace CommanderGroup {
             IUnitTask@ task=aiFactoryMgr.Enqueue(TaskS::Recruit(seat<3?Task::RecruitType::BUILDPOWER:Task::RecruitType::FIREPOWER,
                 seat==5?Task::Priority::NORMAL:Task::Priority::HIGH,def,factory.GetPos(ai.frame),64.f));
             @recruits[seat]=task;
-            if(task !is null) GenericHelpers::LogUtil("[CommanderGroup] recruit seat="+seat+" def="+def.GetName(),1);
+            if(task !is null && seat==0 && NoFusion()) {bankSeat=true;bankSeatEnded=-1;}
+            if(task !is null) GenericHelpers::LogUtil("[CommanderGroup] recruit seat="+seat+" def="+def.GetName()
+                +(seat==0 && bankSeat?" (no fusion yet, metal "+int(aiEconomyMgr.metal.current)+" of "+int(aiEconomyMgr.metal.storage)+")":""),1);
             return task;
         }
         return null;
