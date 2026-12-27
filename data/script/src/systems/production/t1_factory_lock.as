@@ -53,10 +53,9 @@ that dies frees its place. GateConstructor is applied to each provider's answer
 in the locked chain, to DefensiveGroups::ConstructorTask and to
 Factory::AiMakeTask's final answer; an over-cap recruit nobody holds yet is
 aborted. A recruit let through once is kept (deduplicated by handle) and
-forgotten by Factory::AiTaskRemoved. While the metal bank is at
-CapReleaseMetalShare (90%) of storage (owner 2026-12-18 17:37) the cap is
-released: the normal routine makes T1 constructors for build power again; below
-it the cap is back, and those constructors count while they live.
+forgotten by Factory::AiTaskRemoved. Owner 2026-12-26: a full metal bank no
+longer releases the cap (it was 90% of storage); a full bank only sets off the
+usual team metal sharing (TeamEconomy::ShareOverflow, every role).
 
 Cost: one dictionary lookup per factory ask while unlocked; locked asks run a
 handful of providers that already ran for these labs. No scans, no commands.
@@ -201,7 +200,7 @@ namespace T1FactoryLock {
         if (now) {
             onFrame = ai.frame;
             charged.resize(0); chargedCommander.resize(0);   // a new lock: a new T1 constructor budget
-            conUsed = 0; conCommander = 0; conCapped = 0; conReleased = 0;
+            conUsed = 0; conCommander = 0; conCapped = 0;
             CCircuitUnit@ f = ai.GetTeamUnit(int(parseInt(key)));
             GenericHelpers::LogUtil("[T1Lock] on min=" + (float(ai.frame) / MINUTE) + " t2="
                 + (f is null || f.circuitDef is null ? key : f.circuitDef.GetName() + " " + key)
@@ -225,22 +224,6 @@ namespace T1FactoryLock {
         ok = UnitHelpers::GetConstructorTier(d) == 1;
         t1ConCache.set(n, ok);
         return ok;
-    }
-
-    // Owner 2026-12-18 17:37: the metal bank at CapReleaseMetalShare (90%) of storage releases the cap.
-    int conReleased = 0;       // T1 constructor recruits let through uncharged by a full metal bank
-    bool releaseLogged = false;
-    bool MetalReleases()
-    {
-        const float storage = aiEconomyMgr.metal.storage;
-        const bool full = storage > 0.f && aiEconomyMgr.metal.current >= storage * Global::T1FactoryLock::CapReleaseMetalShare;
-        if (full != releaseLogged) {
-            releaseLogged = full;
-            GenericHelpers::LogUtil("[T1Lock] con cap " + (full ? "released" : "back") + ": metal " + int(aiEconomyMgr.metal.current)
-                + "/" + int(storage) + " (release at " + int(Global::T1FactoryLock::CapReleaseMetalShare * 100.f) + "%) min="
-                + (float(ai.frame) / MINUTE), 1);
-        }
-        return full;
     }
 
     // FRONT's commander-group T1 constructor: the seat's unit, or its replacement while it is ordered or in its frame.
@@ -276,7 +259,7 @@ namespace T1FactoryLock {
     // Room for one more non-commander T1 constructor under the cap (or no cap now).
     bool ConstructorRoom()
     {
-        return !Global::T1FactoryLock::CapT1Constructors || !Active() || MetalReleases()
+        return !Global::T1FactoryLock::CapT1Constructors || !Active()
             || LivingT1Constructors() < Global::T1FactoryLock::T1Constructors;
     }
 
@@ -292,7 +275,6 @@ namespace T1FactoryLock {
         for (uint i = 0; i < charged.length(); ++i) if (charged[i] is t) return t;   // charged already
         if (t.GetUnits().length() > 0) return t;   // a recruit already under way finishes
         const bool commander = Global::AISettings::Role == AiRole::FRONT && FrontConstructors::IsCommanderSeatRecruit(t);
-        if (!commander && MetalReleases()) { ++conReleased; return t; }   // a 90% full metal bank: normal routine
         // Owner 2026-12-26: t is itself an unframed order, so it is in the count: over the cap with it, refused
         const int alive = commander ? 0 : LivingT1Constructors();
         if (!commander && alive > Global::T1FactoryLock::T1Constructors) {
@@ -464,6 +446,6 @@ namespace T1FactoryLock {
             + (float(ai.frame - onFrame) / MINUTE) + " blocked=" + blockedTotal + " orders:" + (built.length() == 0 ? " none" : built)
             + " | T1 cons alive " + LivingT1Constructors() + "/" + Global::T1FactoryLock::T1Constructors
             + " let-through=" + conUsed + " cmdr=" + conCommander
-            + " capped=" + conCapped + " metal-released=" + conReleased, 1);
+            + " capped=" + conCapped, 1);
     }
 }

@@ -22,9 +22,9 @@ namespace T1FactoryLock {
         // Owner 2026-12-26: the ones alive when the lock starts count; a constructor that dies frees its place.
         bool CapT1Constructors = true;
         int T1Constructors = 5;
-        // Owner 2026-12-18 17:37: "When metal reaches 90% of total, this blockage is released and the normal
-        // routine can take over (for build power, etc)": while the metal bank is at or above this share of
-        // storage the cap does not apply and the T1 constructors made then are not charged to the budget.
+        // Owner 2026-12-26: a full metal bank no longer releases the T1 constructor cap (it was this share,
+        // owner 2026-12-18); it only sets off the usual team metal sharing. Only the Lane Curtail
+        // (DefensiveGroups::CurtailConstructor) still reads this share, to let a recruit past its own curtail.
         float CapReleaseMetalShare = 0.9f;
 }
 }
