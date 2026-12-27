@@ -181,6 +181,27 @@ namespace CommanderGroup {
         if(economy==unit.id) {economy=-1;aiTerrainMgr.SetLayoutInt("front.group.economy",-1);}
         next=0;
     }
+    // A T2 seat is being recruited, or is vacant, open and a T2 lab stands to fill it (front_porc_cluster_counter.as)
+    string t2Why=""; // what the last T2Coming saw (log)
+    bool T2Coming() {
+        t2Why="";
+        if(!enabled) return false;
+        for(uint i=0;i<3;++i) if(recruits[i]!is null && !recruits[i].IsDead()) {t2Why="seat "+i+" recruit under way";return true;}
+        if(desired<1 || members[0]>=0 || HoldT2()) return false;
+        array<string> labs=UnitHelpers::GetAllT2BotLabs();
+        const array<string> veh=UnitHelpers::GetAllT2VehicleLabs();
+        for(uint i=0;i<veh.length();++i) labs.insertLast(veh[i]);
+        // finished labs only: an abandoned frame is in the def count but not in GetUnfinishedCount
+        array<string>@ keys=Factory::allFactories.getKeys();
+        for(uint i=0;i<keys.length();++i) {
+            CCircuitUnit@ f=null;
+            if(!Factory::allFactories.get(keys[i],@f) || f is null || f.circuitDef is null || f.GetBuildProgress()<1.f) continue;
+            if(labs.find(f.circuitDef.GetName())<0) continue;
+            t2Why="seat 0 open, "+f.circuitDef.GetName()+" "+f.id+" stands";
+            return true;
+        }
+        return false;
+    }
     IUnitTask@ RecruitSeat(CCircuitUnit@ factory,int seat,const array<string>& in names) {
         if(members[seat]>=0) return null;
         if(recruits[seat]!is null && !recruits[seat].IsDead()) return null;

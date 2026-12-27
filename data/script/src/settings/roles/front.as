@@ -906,6 +906,9 @@ namespace Front {
             int PorcClusterSeatGuardSeconds = 20;         // guard order timeout between jobs
             float PorcClusterFlagRadius = 300.0f;         // fallback when the built gun's id was not seen: ours this near the site
             int PorcClusterT2WaitSeconds = 60;           // T2 seat on its way: the T1 waits this long, then builds
+            // no T2 seat in the group yet, but one is recruited or can be (a T2 lab stands, the seat is open): the T1
+            // constructor waits this long for it before it builds a T1 gun (Hades Ponds 12-27, AI 15). 0 = off
+            int PorcClusterT2RecruitWaitSeconds = 120;
             float PorcClusterShake = 32.0f;
             float PorcClusterReach = 3000.0f;             // the builder must be this near the forward turret
             int PorcClusterMax = 6;                       // covered clusters at most

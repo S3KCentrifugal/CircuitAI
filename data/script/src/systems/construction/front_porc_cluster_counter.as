@@ -931,6 +931,12 @@ namespace FrontPorcClusterCounter {
                     int64 since = -1;
                     if (!waits.get(c.key, since)) { since = ai.frame; waits.set(c.key, since); Log("cluster " + c.key + ": waiting up to " + Global::RoleSettings::Front::PorcClusterT2WaitSeconds + " s for a T2 seat to reach the group"); }
                     if (int64(ai.frame) - since < int64(Global::RoleSettings::Front::PorcClusterT2WaitSeconds * SECOND)) continue;
+                } else if (Global::RoleSettings::Front::PorcClusterT2RecruitWaitSeconds > 0 && CommanderGroup::T2Coming()) {
+                    // its own clock: the wait above starts afresh once the seat stands
+                    const string rk = "recruit:" + c.key;
+                    int64 since = -1;
+                    if (!waits.get(rk, since)) { since = ai.frame; waits.set(rk, since); Log("cluster " + c.key + ": waiting up to " + Global::RoleSettings::Front::PorcClusterT2RecruitWaitSeconds + " s for the group's T2 constructor to be recruited (" + CommanderGroup::t2Why + ")"); }
+                    if (int64(ai.frame) - since < int64(Global::RoleSettings::Front::PorcClusterT2RecruitWaitSeconds * SECOND)) continue;
                 }
             }
             // owner 2026-11-30 (Mescaline, AI 12: 5 Agitators for 3 neighbouring clusters, each counted only its
