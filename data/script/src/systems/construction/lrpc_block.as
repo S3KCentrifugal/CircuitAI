@@ -195,6 +195,14 @@ namespace LrpcBlock {
         return !(phase == DONE && (blocksDone == 0 || secondBegun) && !ExtraPending());
     }
     bool Underway() { return phase == BUILD || phase == COVER || phase == CLEAR; }
+    // In BUILD with no cannon ordered, framed or standing yet. O(our units).
+    bool GunsNotBegun()
+    {
+        if (phase != BUILD || Flying(GUN) > 0) return false;
+        int done, all;
+        Count(GUN, done, all);
+        return all == 0;
+    }
     bool IncomeOpen()
     {
         return Economy::IncomeWindowReady() && Economy::GetMinMetalIncomeLast10s() >= Global::LrpcBlock::MetalIncomeGate
@@ -1107,11 +1115,15 @@ namespace LrpcBlock {
         array<CCircuitUnit@> cand; array<float> cd;
         int total = 0;
         crewCount = 0;
+        CCircuitDef@ gun = Def(GUN);
+        int gunners = 0, gunnersAll = 0;   // T2 constructors able to build the cannon: in the crew, and all of ours
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
             if (u is null || u.circuitDef is null || Tier(u.circuitDef) == 0 || u.GetBuildProgress() < 1.0f) continue;
             ++total;
-            if (crew.exists(Key(u.id))) { ++crewCount; continue; }
+            const bool gunner = Gunner(u, gun);
+            if (gunner) ++gunnersAll;
+            if (crew.exists(Key(u.id))) { ++crewCount; if (gunner) ++gunners; continue; }
             if (!Free(u)) continue;
             // owner 2026-12-07: by travel time, not distance: air constructors join before far bots
             const float d = Eta(u, site);
@@ -1121,7 +1133,15 @@ namespace LrpcBlock {
         }
         const int want = int(float(total) * Global::LrpcBlock::CrewShare + 0.5f);
         int taken = 0;
-        for (uint i = 0; i < cand.length() && crewCount < want; ++i) {
+        // owner 2026-12-27 (headless Nuclear Winter Bar: the share filled up with 83 constructors, none started a
+        // cannon, and the block stood at 0 of 6 for 18 min without a log line): the quickest free T2 constructors
+        // join first, up to CrewMinGunners, over the share if it is full
+        const int needGunners = AiMax(0, Global::LrpcBlock::CrewMinGunners);
+        for (int pass = 0; pass < 2; ++pass)
+        for (uint i = 0; i < cand.length() && (pass == 0 ? gunners < needGunners : crewCount < want); ++i) {
+            const bool gunner = Gunner(cand[i], gun);
+            if (pass == 0 ? !gunner : crew.exists(Key(cand[i].id))) continue;
+            if (gunner) ++gunners;
             crew.set(Key(cand[i].id), true);
             ++crewCount; ++taken;
             IUnitTask@ t = BuilderTask(cand[i]);
@@ -1129,7 +1149,18 @@ namespace LrpcBlock {
         }
         if (taken > 0)
             GenericHelpers::LogUtil("[LrpcBlock] " + taken + " constructors taken for the crew: " + crewCount + " of " + total
-                + " T1/T2 constructors (" + int(Global::LrpcBlock::CrewShare * 100.0f) + "% wanted)", 1);
+                + " T1/T2 constructors (" + int(Global::LrpcBlock::CrewShare * 100.0f) + "% wanted), " + gunners + " able to build the cannons", 1);
+        if (gunners == 0 && ai.frame >= nextNoGunnerLog) {
+            nextNoGunnerLog = ai.frame + 60 * SECOND;
+            GenericHelpers::LogUtil("[LrpcBlock] no crew member can build the cannons: " + gunnersAll
+                + " T2 constructor(s) of ours can, none free for the crew", 1);
+        }
+    }
+    int nextNoGunnerLog = 0;
+    // A T2 constructor able to build the block's cannon
+    bool Gunner(CCircuitUnit@ u, CCircuitDef@ gun)
+    {
+        return gun !is null && u !is null && u.circuitDef !is null && Tier(u.circuitDef) == 2 && u.circuitDef.CanBuild(gun);
     }
 
     void ReleaseCrew(const string &in why)

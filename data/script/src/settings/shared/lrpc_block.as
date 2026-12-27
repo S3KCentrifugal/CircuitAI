@@ -97,6 +97,7 @@ namespace LrpcBlock {
     // commanders, not the lolcannon's crews), nearest the site first, re-counted
     // every CrewOrderSeconds while the program runs
     float CrewShare = 0.75f;
+    int CrewMinGunners = 2;          // owner 2026-12-27: of them at least this many T2 constructors (only they build the cannons), over the share if need be
     int CrewOrderSeconds = 20;
     // the cover once the cannons stand (as the lolcannon's): Shields of the side's
     // shield just ahead of the block, HeavyPorc of its heavy porc PorcAhead further

@@ -41,10 +41,10 @@ opened at 24:33 it held ground for a third one, ahead of the first LRPC
 search (one gantry standing and 500 metal/s) and the lolcannon's (600)): the LRPC blocks and the
 first lolcannon come first. While one of them is still to come (Holding), TechFactories::PlanAhead
 holds ground for at most ThirdGantryAfter (2) gantries in all, and TechGantryScale neither orders
-nor prebuilds a further one. A program that finds no site for ThirdGantrySearchSeconds stops
-holding, and the whole hold ends ThirdGantryMaxHoldSeconds past the third gantry's own income
-gate, so a map with no site for them still gets the gantry. A third gantry already started is
-never stopped.
+nor prebuilds a further one. A program that finds no site for ThirdGantrySearchSeconds (or a block
+that starts no cannon for as long) stops holding, and the whole hold ends ThirdGantryMaxHoldSeconds
+past the third gantry's own income gate, so a map with no site for them still gets the gantry. A
+third gantry already started is never stopped.
 
 Log [SitePriority]: on / off (with why), every yield, the keep-out list emptied.
 
@@ -169,6 +169,7 @@ namespace SitePriority {
 
     array<int> searched = { 0, 0 };      // seconds without a site since its gate opened, per beneficiary
     array<bool> gaveWay = { false, false };
+    array<bool> wasUnder = { false, false };
     int thirdHeld = 0;                   // seconds the third gantry was held past its own income gate
     bool thirdExpired = false;
     string thirdWhy = "";                // what holds it, "" nothing
@@ -221,19 +222,22 @@ namespace SitePriority {
         for (int who = LRPC; who >= LOL; --who) {
             if (!Coming(who)) continue;
             string how;
-            if (Underway(who)) {
-                searched[who] = 0; gaveWay[who] = false;
-                how = "under way";
-            } else {
-                if (due || IncomeOpen(who)) ++searched[who];
+            const bool under = Underway(who);
+            // a block whose cannons do not start (no T2 constructor, unsafe site) does not hold for ever either
+            const bool stuck = under && who == LRPC && LrpcBlock::GunsNotBegun();
+            if (under && (!stuck || !wasUnder[who])) { searched[who] = 0; gaveWay[who] = false; }
+            wasUnder[who] = under;
+            if (under && !stuck) how = "under way";
+            else {
+                if (due || under || IncomeOpen(who)) ++searched[who];
                 if (searched[who] >= Global::SitePriority::ThirdGantrySearchSeconds) {
                     if (!gaveWay[who]) {
                         gaveWay[who] = true;
-                        Log("third gantry: " + ThirdName(who) + " found no site in " + searched[who] + " s and no longer holds it");
+                        Log("third gantry: " + ThirdName(who) + " " + (under ? "started no cannon in " : "found no site in ") + searched[who] + " s and no longer holds it");
                     }
                     continue;
                 }
-                how = searched[who] > 0 ? "no site yet" : "waiting for income";
+                how = under ? "its cannons not started" : (searched[who] > 0 ? "no site yet" : "waiting for income");
             }
             why += (why.length() > 0 ? " and " : "") + ThirdName(who) + ", " + how;
         }
