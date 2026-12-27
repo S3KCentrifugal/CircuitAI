@@ -149,6 +149,16 @@ namespace EdgePorc {
         return AIFloat3(c.centre.x + fx * along + ox * side, 0.0f, c.centre.z + fz * along + oz * side);
     }
 
+    // front_agitator.as: a gun within EdgePorcRadius of one of our edge clusters belongs to that cluster (Update counts
+    // it there), so the agitator cap does not reclaim it. Two distance tests.
+    bool IsClusterGun(const AIFloat3 &in p)
+    {
+        if (!Enabled() || !planned) return false;
+        const float r2 = Global::Spam::EdgePorcRadius * Global::Spam::EdgePorcRadius;
+        for (uint j = 0; j < clusters.length(); ++j) if (MapHelpers::SqDist(p, clusters[j].centre) <= r2) return true;
+        return false;
+    }
+
     // Main::AiUpdate (via Spam::Update), every 30 frames: count what stands
     void Update()
     {
