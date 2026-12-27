@@ -432,6 +432,8 @@ namespace LolCannon {
     // Public (owner 2026-12-27, SitePriority's third-gantry hold): a cannon program runs (its site found or
     // being cleared), and the next cannon's income gates are open.
     bool Underway() { return phase != IDLE; }
+    // ... and has no frame of its cannon yet. O(1).
+    bool GunNotBegun() { return phase != IDLE && ProjectGun() is null; }
     bool IncomeOpen() { string why; return Gates(why); }
     // Public (owner 2026-12-14, for the LRPC block): n cannons stand and the program that built the
     // last of them (storages and cover included) has ended; the program is idle.

@@ -41,8 +41,8 @@ opened at 24:33 it held ground for a third one, ahead of the first LRPC
 search (one gantry standing and 500 metal/s) and the lolcannon's (600)): the LRPC blocks and the
 first lolcannon come first. While one of them is still to come (Holding), TechFactories::PlanAhead
 holds ground for at most ThirdGantryAfter (2) gantries in all, and TechGantryScale neither orders
-nor prebuilds a further one. A program that finds no site for ThirdGantrySearchSeconds (or a block
-that starts no cannon for as long) stops holding, and the whole hold ends ThirdGantryMaxHoldSeconds
+nor prebuilds a further one. A program that finds no site for ThirdGantrySearchSeconds (or one that
+has a site and starts no cannon for as long) stops holding, and the whole hold ends ThirdGantryMaxHoldSeconds
 past the third gantry's own income gate, so a map with no site for them still gets the gantry. A
 third gantry already started is never stopped.
 
@@ -223,8 +223,9 @@ namespace SitePriority {
             if (!Coming(who)) continue;
             string how;
             const bool under = Underway(who);
-            // a block whose cannons do not start (no T2 constructor, unsafe site) does not hold for ever either
-            const bool stuck = under && who == LRPC && LrpcBlock::GunsNotBegun();
+            // a program whose cannon does not start (no T2 constructor, crews held at home by enemy air) does not
+            // hold for ever either
+            const bool stuck = under && (who == LOL ? LolCannon::GunNotBegun() : LrpcBlock::GunsNotBegun());
             if (under && (!stuck || !wasUnder[who])) { searched[who] = 0; gaveWay[who] = false; }
             wasUnder[who] = under;
             if (under && !stuck) how = "under way";
@@ -237,7 +238,7 @@ namespace SitePriority {
                     }
                     continue;
                 }
-                how = under ? "its cannons not started" : (searched[who] > 0 ? "no site yet" : "waiting for income");
+                how = under ? (who == LOL ? "its cannon not started" : "its cannons not started") : (searched[who] > 0 ? "no site yet" : "waiting for income");
             }
             why += (why.length() > 0 ? " and " : "") + ThirdName(who) + ", " + how;
         }
