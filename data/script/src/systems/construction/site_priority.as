@@ -35,6 +35,17 @@ TechFactories::Plan steps a gantry candidate around it (KeptOut), so the plan
 does not return before the clearing lease takes the ground. The list empties for
 a beneficiary that stands, and KeepOutLingerSeconds after its gate went off.
 
+Owner 2026-12-27, the third gantry (played Nuclear Winter Bar, TECH AI 8: PlanAhead keeps
+PlannedFactoryClustersPerTier (2) future gantry sites, so the moment the first gantry's cluster
+opened at 24:33 it held ground for a third one, ahead of the first LRPC
+search (one gantry standing and 500 metal/s) and the lolcannon's (600)): the LRPC blocks and the
+first lolcannon come first. While one of them is still to come (Holding), TechFactories::PlanAhead
+holds ground for at most ThirdGantryAfter (2) gantries in all, and TechGantryScale neither orders
+nor prebuilds a further one. A program that finds no site for ThirdGantrySearchSeconds stops
+holding, and the whole hold ends ThirdGantryMaxHoldSeconds past the third gantry's own income
+gate, so a map with no site for them still gets the gantry. A third gantry already started is
+never stopped.
+
 Log [SitePriority]: on / off (with why), every yield, the keep-out list emptied.
 
 Cost: Tick O(1) a second plus O(factories) every 5 s; Yield O(clusters) per
@@ -137,6 +148,7 @@ namespace SitePriority {
     {
         if (!Global::SitePriority::Enabled || !Tech() || ai.frame < nextTick) return;
         nextTick = ai.frame + SECOND;
+        TickThird();
         for (int who = LOL; who <= LRPC; ++who) {
             const string why = Why(who);
             const bool on = why.length() == 0;
@@ -150,6 +162,95 @@ namespace SitePriority {
             if (Done(who)) DropKeepOut(who, NAMES[who] + " stands");
             else if (!on && offSince[who] >= 0 && ai.frame - offSince[who] >= Global::SitePriority::KeepOutLingerSeconds * SECOND)
                 DropKeepOut(who, "the gate is off " + Global::SitePriority::KeepOutLingerSeconds + " s (" + why + ")");
+        }
+    }
+
+    // ---------------------------------------------------------------- the third gantry (owner 2026-12-27)
+
+    array<int> searched = { 0, 0 };      // seconds without a site since its gate opened, per beneficiary
+    array<bool> gaveWay = { false, false };
+    int thirdHeld = 0;                   // seconds the third gantry was held past its own income gate
+    bool thirdExpired = false;
+    string thirdWhy = "";                // what holds it, "" nothing
+    string thirdLogged = "";
+    int nextThirdLog = 0;
+
+    bool Coming(int who)
+    {
+        if (who == LOL) return LolCannon::Enabled() && LolCannon::RoleMay() && LolCannon::Built() < 1 && LolCannon::Gun() !is null;
+        return LrpcBlock::StillWanted();
+    }
+    bool Underway(int who) { return who == LOL ? LolCannon::Underway() : LrpcBlock::Underway(); }
+    bool IncomeOpen(int who) { return who == LOL ? LolCannon::IncomeOpen() : (Gantries() >= 1 && LrpcBlock::IncomeOpen()); }
+    string ThirdName(int who)
+    {
+        return who == LOL ? "the lolcannon" : "the LRPC blocks (" + LrpcBlock::blocksDone + " of " + LrpcBlock::BlocksWanted() + " stand)";
+    }
+
+    // Public: the LRPC blocks or the lolcannon still come before a third gantry
+    bool Holding() { return thirdWhy.length() > 0; }
+    // Public (TechGantryScale): with `have` gantries standing or ordered the next one waits. A third cluster
+    // that is already open (its turrets or gantry started) goes on. O(clusters).
+    bool HoldsNext(int have)
+    {
+        return Holding() && have >= Global::SitePriority::ThirdGantryAfter && OpenClusters() <= Global::SitePriority::ThirdGantryAfter;
+    }
+    // Public (TechFactories::PlanAhead): no ground for a further gantry. O(clusters).
+    bool HoldsGround()
+    {
+        if (!Holding()) return false;
+        int planned = 0;
+        for (uint i = 0; i < TechFactories::clusters.length(); ++i)
+            if (TechFactories::clusters[i].tier >= 3 && TechFactories::clusters[i].ahead && TechFactories::clusters[i].labRes >= 0) ++planned;
+        return AiMax(OpenClusters(), TechGantryScale::have) + planned >= Global::SitePriority::ThirdGantryAfter;
+    }
+    int OpenClusters()
+    {
+        int n = 0;
+        for (uint i = 0; i < TechFactories::clusters.length(); ++i)
+            if (TechFactories::clusters[i].tier >= 3 && !TechFactories::clusters[i].ahead && TechFactories::clusters[i].labRes >= 0) ++n;
+        return n;
+    }
+
+    // Once a second (Tick): O(1) but for the cached gantry count
+    void TickThird()
+    {
+        if (!Global::SitePriority::ThirdGantryHold) { thirdWhy = ""; return; }
+        const bool due = TechGantryScale::NextWouldBeDue() && TechGantryScale::have >= Global::SitePriority::ThirdGantryAfter;
+        string why = "";
+        for (int who = LRPC; who >= LOL; --who) {
+            if (!Coming(who)) continue;
+            string how;
+            if (Underway(who)) {
+                searched[who] = 0; gaveWay[who] = false;
+                how = "under way";
+            } else {
+                if (due || IncomeOpen(who)) ++searched[who];
+                if (searched[who] >= Global::SitePriority::ThirdGantrySearchSeconds) {
+                    if (!gaveWay[who]) {
+                        gaveWay[who] = true;
+                        Log("third gantry: " + ThirdName(who) + " found no site in " + searched[who] + " s and no longer holds it");
+                    }
+                    continue;
+                }
+                how = searched[who] > 0 ? "no site yet" : "waiting for income";
+            }
+            why += (why.length() > 0 ? " and " : "") + ThirdName(who) + ", " + how;
+        }
+        if (due && why.length() > 0 && !thirdExpired) {
+            ++thirdHeld;
+            if (Global::SitePriority::ThirdGantryMaxHoldSeconds > 0 && thirdHeld >= Global::SitePriority::ThirdGantryMaxHoldSeconds) {
+                thirdExpired = true;
+                Log("third gantry: held " + thirdHeld + " s past its income gate, the hold ends (" + why + ")");
+            }
+        }
+        if (thirdExpired) why = "";
+        thirdWhy = why;
+        if (why != thirdLogged || (due && why.length() > 0 && ai.frame >= nextThirdLog)) {
+            thirdLogged = why;
+            nextThirdLog = ai.frame + 60 * SECOND;
+            if (why.length() == 0) Log("third gantry: nothing holds it" + (thirdHeld > 0 ? " (it waited " + thirdHeld + " s)" : ""));
+            else Log("third gantry waits for " + why + (due ? "; due, held " + thirdHeld + " s" : ""));
         }
     }
 

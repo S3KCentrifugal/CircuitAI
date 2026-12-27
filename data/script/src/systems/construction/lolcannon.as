@@ -426,6 +426,10 @@ namespace LolCannon {
     // program, and the enemy starts they were sited against.
     int Built() { return built; }
     bool TargetedStart(const AIFloat3 &in p) { return Targeted(p); }
+    // Public (owner 2026-12-27, SitePriority's third-gantry hold): a cannon program runs (its site found or
+    // being cleared), and the next cannon's income gates are open.
+    bool Underway() { return phase != IDLE; }
+    bool IncomeOpen() { string why; return Gates(why); }
     // Public (owner 2026-12-14, for the LRPC block): n cannons stand and the program that built the
     // last of them (storages and cover included) has ended; the program is idle.
     bool ProgramOverAfter(int n) { return n > 0 && built >= n && lastProgramEnd >= 0 && phase == IDLE; }

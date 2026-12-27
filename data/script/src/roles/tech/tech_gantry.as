@@ -833,6 +833,9 @@ namespace TechGantryScale {
     }
     bool Due() { return Enabled() && due; }
     bool PrebuildDue() { return Enabled() && prebuild && !due; }
+    // Public (owner 2026-12-27, SitePriority's third-gantry hold): the next gantry passes every gate of Tick's but that hold
+    bool openButHeld = false;
+    bool NextWouldBeDue() { return Enabled() && (due || openButHeld); }
 
     // The first gantry's income: GantryScaleFirstMetal, or on the t3rush plan
     // GantryScaleFirstMetalT3Rush (owner, 2026-10-22) (0 = the base), never
@@ -895,6 +898,7 @@ namespace TechGantryScale {
 
     // 1 Hz from Tech_EconomyUpdate. O(clusters) + O(1) economy reads.
     void Tick() {
+        openButHeld = false;
         if (!Enabled()) { due = false; return; }
         Load();
         if (landDef is null || !Economy::IncomeWindowReady()) { due = false; return; }
@@ -923,14 +927,18 @@ namespace TechGantryScale {
         const bool blocked = TechChain::NukeRush() || TechChain::nukeFundingSilo >= 0;
         // Owner 2026-11-19: the next order needs its gate right now (no drop share); the
         // high-water target only keeps the cap from falling, it never cancels work.
-        const bool newDue = have < ceiling && energyOk && !blocked && mi >= GateFor(have);
+        const bool open = have < ceiling && energyOk && !blocked && mi >= GateFor(have);
+        // owner 2026-12-27: the LRPC blocks and the lolcannon come before the third gantry
+        const bool held = SitePriority::HoldsNext(have);
+        openButHeld = open && held;
+        const bool newDue = open && !held;
         if (newDue && !due) { dueSince = ai.frame; progressFrame = ai.frame; }
         due = newDue;
         // GantryNanoPrebuildShare: the next step's turret block opens from this share of its income
         const float share = Global::RoleSettings::Tech::GantryNanoPrebuildShare;
         // (the t3rush plan's first gantry at GantryScaleFirstMetalT3Rush too: played, its order comes from
         // gantry.scale at +175 before the chain's earlygantry step asks)
-        const bool newPrebuild = share > 0.0f && !due && !blocked && energyOk && have < ceiling;
+        const bool newPrebuild = share > 0.0f && !due && !held && !blocked && energyOk && have < ceiling;
         const float prebuildAt = share * GateFor(have);
         if (newPrebuild && mi >= prebuildAt && !prebuild)
             GenericHelpers::LogUtil("[TECH][GantryScale] prebuild due: mi=" + int(mi) + " >= " + int(prebuildAt) + " (have=" + have + ")", 1);

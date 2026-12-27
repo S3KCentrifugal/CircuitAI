@@ -185,6 +185,22 @@ namespace LrpcBlock {
     bool ExtraOn() { return Global::LolCannon::Enabled && Global::LrpcBlock::BeforeLolCannon >= 2 && Global::AISettings::Role == AiRole::TECH; }
     bool On() { return BaseOn() || ExtraOn(); }
 
+    // Public (owner 2026-12-27, SitePriority's third-gantry hold): the blocks the gantry rule builds, whether
+    // they are still to come (false once they stand or no further try is made), whether one is going up or its
+    // site is being cleared, and whether the block's income gate is open.
+    int BlocksWanted() { return Global::LrpcBlock::SecondWhileGantry ? 2 : 1; }
+    bool StillWanted()
+    {
+        if (!BaseOn() || blocksDone >= BlocksWanted()) return false;
+        return !(phase == DONE && (blocksDone == 0 || secondBegun) && !ExtraPending());
+    }
+    bool Underway() { return phase == BUILD || phase == COVER || phase == CLEAR; }
+    bool IncomeOpen()
+    {
+        return Economy::IncomeWindowReady() && Economy::GetMinMetalIncomeLast10s() >= Global::LrpcBlock::MetalIncomeGate
+            && Economy::GetMinEnergyIncomeLast10s() >= Global::LrpcBlock::MinEnergyIncome;
+    }
+
     // the further block (owner 2026-12-14)
     int blocksDone = 0;
     array<AIFloat3> doneSites;       // every block that stood (the next keeps SiteAvoidRadius away)

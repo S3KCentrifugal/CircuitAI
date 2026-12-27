@@ -17,4 +17,15 @@ namespace Global { namespace SitePriority {
     // 10 s minimum energy income less its output stays this far above that AI's lolcannon
     // MinEnergyIncome gate (owner 2026-12-18; our own fusions in our own rounds have no such guard)
     float FusionEnergyMargin = 500.0f;
+    // Owner 2026-12-27 (Nuclear Winter Bar: TECH held ground for a third gantry at 24:35, 2 s after its first
+    // gantry's cluster opened, before any LRPC block or lolcannon had searched): the LRPC blocks (two, or one
+    // with LrpcBlock::SecondWhileGantry off) and the first lolcannon come before the third gantry. Until they
+    // stand no ground is held for a third gantry and none is ordered or prebuilt.
+    bool ThirdGantryHold = true;
+    int ThirdGantryAfter = 2;             // gantries (standing, ordered, or planned ground) allowed meanwhile
+    // a block or lolcannon that found no site for this long with its own income gate open (or with the third
+    // gantry otherwise due) stops holding; it holds again if a site turns up before the third gantry starts
+    int ThirdGantrySearchSeconds = 300;
+    // ... and in all the third gantry waits at most this long past its own income gate (0: no limit)
+    int ThirdGantryMaxHoldSeconds = 1200;
 } }

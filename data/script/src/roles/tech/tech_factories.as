@@ -1132,6 +1132,8 @@ namespace TechFactories {
                         Invariants::Violation("INV-087", names[n], "future factory reservation acquired active construction work");
                 }
             if (held) continue;
+            // owner 2026-12-27: no ground for a third gantry before the LRPC blocks and the lolcannon
+            if (n == 2 && SitePriority::HoldsGround()) continue;
             CCircuitDef@ d = ai.GetCircuitDef(names[n]);
             if (d is null) continue;
             const int saved = aiTerrainMgr.GetLayoutInt(key + ".slot", -1);
