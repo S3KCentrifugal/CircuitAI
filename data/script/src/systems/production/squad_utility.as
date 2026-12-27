@@ -271,6 +271,11 @@ namespace SquadUtility {
         Order@ o = orders[i];
         return o.state == 3 || o.admitted >= o.wanted || ai.frame >= o.readyBy;
     }
+    // owner 2026-12-26: the utility is asked of, or being built by, an ally (not our lab). O(orders).
+    bool FromAlly(int squad) {
+        const int i = FindSquad(squad);
+        return i >= 0 && (orders[i].state == 1 || orders[i].state == 2);
+    }
     // Utility units still expected (for the hold log).
     int Waiting(int squad) {
         const int i = FindSquad(squad);

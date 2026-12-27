@@ -67,6 +67,7 @@ namespace HeavyWave {
     int admitted = 0;
     int started = -1;
     int deadline = -1;
+    int allOut = -1;          // owner 2026-12-26: frame the last held unit came out (-1: not yet)
     float unitPower = 0.0f;
     AIFloat3 rally;
     IUnitTask@ gather;
@@ -159,8 +160,15 @@ namespace HeavyWave {
     void Update() {
         if (!active || squad < 0) return;
         // owner 2026-11-29: complete = every T3 unit out and its radar, jammer and flak in (or their wait over)
-        if (Alive() > 0 && ((Alive() >= expected && SquadUtility::Ready(squad)) || ai.frame >= deadline)) {
-            if (LaunchSquad(ai.frame >= deadline ? "deadline" : "complete, " + aiMilitaryMgr.BattleSquadSize(squad) + " in the squad, "
+        const bool allIn = Alive() > 0 && Alive() >= expected;
+        if (!allIn) allOut = -1;
+        else if (allOut < 0) allOut = ai.frame;
+        // owner 2026-12-26: escorts an ally builds get AllyEscortWaitSeconds after the last unit is out; late ones join after launch
+        const bool allyLate = allIn && SquadUtility::FromAlly(squad)
+            && ai.frame >= allOut + Global::HeavyWave::AllyEscortWaitSeconds * SECOND;
+        if (Alive() > 0 && ((allIn && (SquadUtility::Ready(squad) || allyLate)) || ai.frame >= deadline)) {
+            if (LaunchSquad(ai.frame >= deadline ? "deadline" : (SquadUtility::Ready(squad) ? "complete, " : "ally escort wait over, ")
+                + aiMilitaryMgr.BattleSquadSize(squad) + " in the squad, "
                 + SquadUtility::Waiting(squad) + " still coming")) Close("launched");
         } else if (admitted == 0 && ai.frame >= deadline) {
             Close("deadline with no unit out");
@@ -178,7 +186,7 @@ namespace HeavyWave {
         active = false;
         @gather = null;
         recruits.resize(0); members.resize(0); departed.resize(0);
-        gantryId = -1; plan.resize(0); need.resize(0); size = 0; ordered = 0; expected = 0; admitted = 0;
+        gantryId = -1; plan.resize(0); need.resize(0); size = 0; ordered = 0; expected = 0; admitted = 0; allOut = -1;
     }
 
     AIFloat3 RallyFor(CCircuitUnit@ g) {
