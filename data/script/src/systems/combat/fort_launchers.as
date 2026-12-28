@@ -145,6 +145,12 @@ namespace FortLaunchers {
                 if (sq <= nearSq) { nearSq = sq; near = int(i); }
             }
             if (near >= 0) { best = near; bestGuns = n; bestKey = key; }
+            else {
+                // Its guns are gone: closed after GoneSeconds, and only then the next position (never seeded from the old site).
+                if (ai.frame - seen < Global::FortLaunchers::GoneSeconds * SECOND) return;
+                Log("the static artillery at " + At(site) + " is gone: " + duty.length() + " launcher(s) released");
+                Close();
+            }
         }
         if (best < 0) {
             array<AIFloat3>@ lane = null;
@@ -168,13 +174,7 @@ namespace FortLaunchers {
                 best = int(i); bestGuns = n; bestSq = sq; bestKey = by;
             }
         }
-        if (best < 0) {
-            if (active && ai.frame - seen >= Global::FortLaunchers::GoneSeconds * SECOND) {
-                Log("the static artillery at " + At(site) + " is gone: " + duty.length() + " launcher(s) released");
-                Close();
-            }
-            return;
-        }
+        if (best < 0) return;
         // centre and guns
         const AIFloat3 seed = active ? site : pos[best];
         gunPos.resize(0); gunDef.resize(0);
@@ -186,6 +186,7 @@ namespace FortLaunchers {
             c.x += pos[i].x; c.z += pos[i].z;
             if (gunPos.length() <= 6) names += (names == "" ? "" : ",") + def[i].GetName();
         }
+        if (gunPos.length() == 0) return;
         c.x = float(int(c.x / float(gunPos.length()))); c.z = float(int(c.z / float(gunPos.length())));
         const int was = quota;
         guns = int(gunPos.length());
