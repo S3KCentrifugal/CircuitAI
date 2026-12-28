@@ -2638,6 +2638,7 @@ namespace Builder {
 
 		if (Team::Recovery::OnUnitAdded(unit)) return;
 		Team::TrappedLift::BuilderAdded(unit);   // owner 2026-12-06: watched for getting penned in
+		LrpcBlock::UnitAdded(unit);   // owner 2026-12-27: the T2 air constructor ordered for the LRPC block
 		LolCannon::UnitAdded(unit);   // owner, 2026-10-21: the lolcannon crew is claimed as it comes out
 		SeaConSafety::Added(unit);    // owner 2026-12-12: naval constructors keep out of seen ships' reach
 

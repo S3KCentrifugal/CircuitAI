@@ -98,6 +98,15 @@ namespace LrpcBlock {
     // every CrewOrderSeconds while the program runs
     float CrewShare = 0.75f;
     int CrewMinGunners = 2;          // owner 2026-12-27: of them at least this many T2 constructors (only they build the cannons), over the share if need be
+    // owner 2026-12-27 (Cells: 60 T1 air constructors parked round the finished turrets, no T2 constructor in the crew)
+    int GunnerWalkSeconds = 60;      // the crew's nearest T2 constructor further than this: the plant makes a T2 air constructor for the block
+    int GunnerRecruits = 2;          // at most this many per block, one at a time; 0: off
+    int CrewLendEta = 40;            // turrets up, no cannon begun and no T2 constructor within this many seconds (or the site held as unsafe): the T1 crew works elsewhere till then; 0: off
+    bool RouseCrew = true;           // crew members waiting at the block get new work the same second instead of at native's next ask
+    int TakeOverSeconds = 15;        // a T2 constructor whose own cannon frame stands starts a cannon whose builder is this much farther off; 0: off
+    int CrewTraceSeconds = 0;        // diagnostics: the crew's tasks logged this often; 0: off
+    int SlotRetrySeconds = 10;       // a turret or cover slot whose order ended with nothing standing is ordered again this long after it
+    int TurretMisses = 6;            // such orders before a turret slot is given up
     int CrewOrderSeconds = 20;
     // the cover once the cannons stand (as the lolcannon's): Shields of the side's
     // shield just ahead of the block, HeavyPorc of its heavy porc PorcAhead further

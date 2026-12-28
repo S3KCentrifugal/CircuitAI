@@ -784,6 +784,7 @@ namespace LolCannon {
         GenericHelpers::LogUtil("[LolCannon] crews released (" + crewCount[STARTER] + " starter, " + crewCount[AIR] + " air, "
             + crewCount[STORE] + " storage, " + crewCount[GROUND] + " T1 ground): " + why, 1);
         crewOf.deleteAll();
+        waitingAt.deleteAll();
         for (uint k = 0; k < crewCount.length(); ++k) crewCount[k] = 0;
         recruitsT2.resize(0);
         recruitsAir.resize(0);
@@ -3243,10 +3244,79 @@ namespace LolCannon {
             IUnitTask@ c = LolCannonClear::CrewTask(u);
             return (c is null) ? Wait(3) : c;
         }
-        if (phase == EXTRAS) {
-            IUnitTask@ w = ExtraWork(u);
-            return (w is null) ? Wait(3) : w;   // the phase ends in FinishExtras
+        if (hold.Active() && phase == BUILD && ProjectGun() is null) {
+            // owner 2026-12-15: the site is not safe yet - wait at home (StageTick flies the crew there)
+            IUnitTask@ hw = Spare(u);
+            if (hw !is null) return hw;
+            @hw = Wait(3);
+            if (hw !is null) stageWait.set(Key(u.id), @hw);
+            return hw;
         }
+        IUnitTask@ t = Work(u, kind);
+        if (t is null) @t = Spare(u);
+        if (t !is null) return t;
+        // the phases STORES and EXTRAS end in FinishStores / FinishExtras, not on one crew member's empty hand.
+        // owner 2026-12-05: nothing to build here yet - wait, and StageTick flies a crew member
+        // that is far from the site (or on unsafe ground) to the site's home side
+        IUnitTask@ w = Wait(3);
+        if (w !is null && phase == BUILD) stageWait.set(Key(u.id), @w);
+        return w;
+    }
+
+    // Owner 2026-12-27 (headless Cells: 45 T1 air constructors of this crew idle while the cannon waited for
+    // its storages, and the LRPC block at 0 of 6 found none free): a T1 crew member with nothing to build here
+    // works on the block meanwhile. It stays in this crew; its next ask comes here first.
+    IUnitTask@ Spare(CCircuitUnit@ u)
+    {
+        if (!Global::LolCannon::SpareCrewHelps || UnitHelpers::GetConstructorTier(u.circuitDef) != 1) return null;
+        return LrpcBlock::HelperTask(u);
+    }
+
+    // Owner 2026-12-27: native asks an idle builder again only every 8 s or so (LrpcBlock::Rouse), so the turret
+    // crew stood by after each frame. Once a second: a turret crew member waiting since the last tick gets the
+    // work there is at once. O(crew), at most three asks a second while there is nothing to do.
+    dictionary waitingAt;
+    int nextRouseLog = 0;
+    void Rouse()
+    {
+        if (!Global::LolCannon::RouseCrew || (phase != BUILD && phase != STORES && phase != EXTRAS)) return;
+        const bool held = hold.Active() && phase == BUILD && ProjectGun() is null;
+        array<string>@ keys = crewOf.getKeys();
+        if (keys is null) return;
+        int none = 0, sent = 0;
+        for (uint i = 0; i < keys.length() && none < 3; ++i) {
+            const int id = parseInt(keys[i]);
+            const int kind = CrewKind(id);
+            if (kind != AIR && kind != GROUND) continue;
+            CCircuitUnit@ u = ai.GetTeamUnit(id);
+            if (u is null || u.circuitDef is null || u.task is null) continue;
+            const int type = u.task.GetType();
+            if (type != int(Task::Type::IDLE) && type != int(Task::Type::WAIT)) {
+                if (waitingAt.exists(keys[i])) waitingAt.delete(keys[i]);
+                continue;
+            }
+            // not in its first second idle: the engine's idle event of its last order may still come
+            int since = 0;
+            if (!waitingAt.get(keys[i], since)) { waitingAt.set(keys[i], ai.frame); continue; }
+            if (ai.frame - since < 25) continue;
+            IUnitTask@ t = null;
+            if (!held) @t = Work(u, kind);
+            if (t is null) @t = Spare(u);
+            if (t is null) { ++none; continue; }
+            aiBuilderMgr.AssignTask(u, t);
+            waitingAt.delete(keys[i]);
+            ++sent;
+        }
+        if (sent >= 10 && ai.frame >= nextRouseLog) {
+            nextRouseLog = ai.frame + 20 * SECOND;
+            GenericHelpers::LogUtil("[LolCannon] " + sent + " waiting crew members sent to work", 1);
+        }
+    }
+
+    // A crew member's work at the cannon's site now (not in CLEAR); null: nothing.
+    IUnitTask@ Work(CCircuitUnit@ u, int kind)
+    {
+        if (phase == EXTRAS) return ExtraWork(u);
         if (phase == STORES) {
             // owner 2026-11-12: the cover goes up at once beside the strip. T2 crew (starter,
             // storage) build the cover first, then the storages; the turret crews finish the
@@ -3268,13 +3338,7 @@ namespace LolCannon {
                 if (w is null) @w = StoreWork(u);
                 if (w is null) @w = TurretWork(u);
             }
-            return (w is null) ? Wait(3) : w;   // the phase ends in FinishStores, not on one crew member's empty hand
-        }
-        if (hold.Active() && ProjectGun() is null) {
-            // owner 2026-12-15: the site is not safe yet - wait at home (StageTick flies the crew there)
-            IUnitTask@ hw = Wait(3);
-            if (hw !is null) stageWait.set(Key(u.id), @hw);
-            return hw;
+            return w;
         }
         IUnitTask@ t = null;
         // the starter keeps its cannon order when native asks again (Swirly Rock: a
@@ -3287,12 +3351,7 @@ namespace LolCannon {
         // build them helps (SlotWork: only one that can build the storage)
         if (t is null && kind != STORE && StoresShort()) @t = StoreWork(u);
         if (t is null) @t = CannonWork(u, crewCount[STARTER] == 0 || MayTakeOverCannon(u));
-        if (t !is null) return t;
-        // owner 2026-12-05: nothing to build here yet - wait, and StageTick flies a crew member
-        // that is far from the site (or on unsafe ground) to the site's home side
-        IUnitTask@ w = Wait(3);
-        if (w !is null) stageWait.set(Key(u.id), @w);
-        return w;
+        return t;
     }
 
     // owner 2026-12-05 (Swirly Rock 11-27: 17/17 turrets and 9/9 storages stood for 2.5 min,
@@ -4884,7 +4943,7 @@ namespace LolCannon {
         pendingAbort.resize(0);
         for (int i = int(mine.length()) - 1; i >= 0; --i)
             if (mine[i] is null || mine[i].IsDead()) mine.removeAt(i);
-        if (RoleMay()) { Advance(); StageTick(); TopUp(); }
+        if (RoleMay()) { Advance(); Rouse(); StageTick(); TopUp(); }
         EvacTick();
         if (watchIds.length() > 0) WatchFirstTargets();
         ScoutAreas();

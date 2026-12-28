@@ -203,6 +203,8 @@ namespace LolCannon {
     int AltStorageSpareRows = 1;
     float AltStorageBackGap = 96.0f;
     int AltStorageBackSteps = 4;
+    bool RouseCrew = true;          // turret crew members waiting at the site get new work the same second instead of at native's next ask
+    bool SpareCrewHelps = true;     // T1 crew members with nothing to build here work on the LRPC block meanwhile
     int TurretsAtOnce = 8;          // turret orders in flight at once (the crew helps the rest)
     // turrets first (owner 2026-10-28: two FRONT cannons went up with none): the
     // cannon is ordered only once TurretsBeforeCannon turrets stand, or every slot

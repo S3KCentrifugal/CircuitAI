@@ -1123,8 +1123,10 @@ namespace LrpcBlock {
             ++total;
             const bool gunner = Gunner(u, gun);
             if (gunner) ++gunnersAll;
-            if (crew.exists(Key(u.id))) { ++crewCount; if (gunner) ++gunners; continue; }
-            if (!Free(u)) continue;
+            // a T2 constructor cut off from the site cannot start a cannon there: it does not count
+            const bool able = gunner && (site.x < 0.0f || aiTerrainMgr.CanReachAt(u, site, u.circuitDef.GetBuildDistance()));
+            if (crew.exists(Key(u.id))) { ++crewCount; if (able) ++gunners; continue; }
+            if (!Free(u) || (gunner && !able)) continue;
             // owner 2026-12-07: by travel time, not distance: air constructors join before far bots
             const float d = Eta(u, site);
             uint at = cand.length();
@@ -1137,7 +1139,9 @@ namespace LrpcBlock {
         // cannon, and the block stood at 0 of 6 for 18 min without a log line): the quickest free T2 constructors
         // join first, up to CrewMinGunners, over the share if it is full
         const int needGunners = AiMax(0, Global::LrpcBlock::CrewMinGunners);
-        for (int pass = 0; pass < 2; ++pass)
+        const bool lend = Lend(cand, needGunners - gunners, gun);
+        if (lend) nextCrew = ai.frame + LEND_SECONDS * SECOND;   // back as soon as one is near
+        for (int pass = 0; pass < (lend ? 1 : 2); ++pass)
         for (uint i = 0; i < cand.length() && (pass == 0 ? gunners < needGunners : crewCount < want); ++i) {
             const bool gunner = Gunner(cand[i], gun);
             if (pass == 0 ? !gunner : crew.exists(Key(cand[i].id))) continue;
@@ -1146,17 +1150,144 @@ namespace LrpcBlock {
             ++crewCount; ++taken;
             IUnitTask@ t = BuilderTask(cand[i]);
             if (t !is null) aiBuilderMgr.AssignTask(cand[i], t);
+            if (t !is null && t.IsDead() && cand[i] !is null && ai.frame >= nextDeadLog) {
+                nextDeadLog = ai.frame + 10 * SECOND;
+                IBuilderTask@ now = cast<IBuilderTask>(cand[i].task);
+                string why;
+                const bool safe = Safe(cand[i], site, why);
+                GenericHelpers::LogUtil("[LrpcBlock] the order given to " + cand[i].circuitDef.GetName() + " " + cand[i].id + " ended at once: now on task "
+                    + (cand[i].task is null ? -1 : cand[i].task.GetType()) + " build " + (now is null ? -1 : now.GetBuildType()) + (safe ? "" : ", site " + why), 1);
+            }
         }
         if (taken > 0)
             GenericHelpers::LogUtil("[LrpcBlock] " + taken + " constructors taken for the crew: " + crewCount + " of " + total
                 + " T1/T2 constructors (" + int(Global::LrpcBlock::CrewShare * 100.0f) + "% wanted), " + gunners + " able to build the cannons", 1);
+        RecruitGunner(gun);
         if (gunners == 0 && ai.frame >= nextNoGunnerLog) {
             nextNoGunnerLog = ai.frame + 60 * SECOND;
             GenericHelpers::LogUtil("[LrpcBlock] no crew member can build the cannons: " + gunnersAll
                 + " T2 constructor(s) of ours can, none free for the crew", 1);
         }
     }
-    int nextNoGunnerLog = 0;
+    int nextNoGunnerLog = 0, nextDeadLog = 0;
+
+    // Owner 2026-12-27 (Cells, TECH at P10: 58 to 89 T1 air constructors without an order from 29:30 to 34:00,
+    // most of them round the block's 6 finished turrets): only a T2 constructor starts a cannon, and none was
+    // in the crew. While none is near, the plant makes a T2 air constructor for the block, and the crew that
+    // has nothing left to build here goes back to its other work.
+    const int LEND_SECONDS = 5;
+    bool lent = false;
+    array<IUnitTask@> gunnerOrders;      // the T2 air constructors ordered for this block, in flight
+    int gunnersOrdered = 0, gunnersFor = -1;
+
+    // Seconds until the crew's soonest T2 constructor able to build the cannon reaches the site (a large
+    // number: none can). O(crew), only when the crew is counted.
+    float GunnerEta(CCircuitDef@ gun)
+    {
+        float best = 1.0e9f;
+        array<string>@ keys = crew.getKeys();
+        for (uint i = 0; keys !is null && i < keys.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(parseInt(keys[i]));
+            if (!Gunner(u, gun) || !aiTerrainMgr.CanReachAt(u, site, u.circuitDef.GetBuildDistance())) continue;
+            best = AiMin(best, Eta(u, site));
+        }
+        return best;
+    }
+
+    // A turret slot still wants its turret: nothing stands there and it has tries left. O(turret slots).
+    bool TurretWorkLeft()
+    {
+        CCircuitDef@ d = Def(NANO);
+        if (d is null) return false;
+        for (uint k = 0; k < pos[NANO].length() && k < miss[NANO].length(); ++k)
+            if (miss[NANO][k] < MissLimit(NANO) && aiBuilderMgr.FindOwnNear(pos[NANO][k], 40.0f, d) is null) return true;
+        return false;
+    }
+
+    // True while the T1 crew has nothing to build at the site: the site is held as unsafe, or the turrets
+    // are done, no cannon frame stands and no T2 constructor is within CrewLendEta seconds (one still
+    // walking in with its order counts as away). Its T1 members are released on the way in.
+    bool Lend(const array<CCircuitUnit@> &in cand, int needGunners, CCircuitDef@ gun)
+    {
+        bool idle = false;
+        if (Global::LrpcBlock::CrewLendEta > 0 && phase == BUILD && gun !is null) {
+            if (hold.Active()) idle = true;
+            else if (GunsMayStart() && !TurretWorkLeft() && Flying(NANO) == 0) {
+                int nanoDone, nanoAll, gunDone, gunAll;
+                Count(NANO, nanoDone, nanoAll);
+                Count(GUN, gunDone, gunAll);
+                if (nanoAll == nanoDone && gunAll == gunDone) {
+                    float eta = GunnerEta(gun);
+                    int n = 0;   // the ones this count takes next
+                    for (uint i = 0; i < cand.length() && n < needGunners; ++i)
+                        if (Gunner(cand[i], gun)) { eta = AiMin(eta, Eta(cand[i], site)); ++n; }
+                    idle = eta > float(Global::LrpcBlock::CrewLendEta);
+                }
+            }
+        }
+        if (idle) {
+            int freed = 0;
+            array<string>@ keys = crew.getKeys();
+            for (uint i = 0; keys !is null && i < keys.length(); ++i) {
+                CCircuitUnit@ u = ai.GetTeamUnit(parseInt(keys[i]));
+                if (Gunner(u, gun)) continue;
+                crew.delete(keys[i]);
+                if (crewCount > 0) --crewCount;
+                ++freed;
+            }
+            if (!lent) GenericHelpers::LogUtil("[LrpcBlock] nothing to build here until " + (hold.Active() ? "the site is safe" : "a T2 constructor comes")
+                + ": " + freed + " T1 constructors go back to other work", 1);
+        } else if (lent) {
+            GenericHelpers::LogUtil("[LrpcBlock] the block has work again: the T1 constructors are called back", 1);
+        }
+        lent = idle;
+        return idle;
+    }
+
+    // No T2 constructor of the crew within GunnerWalkSeconds of the site: our plant makes a T2 air
+    // constructor for it, one at a time, at most GunnerRecruits per block.
+    void RecruitGunner(CCircuitDef@ gun)
+    {
+        if (gunnersFor != started) { gunnersFor = started; gunnersOrdered = 0; gunnerOrders.resize(0); }
+        if (phase != BUILD || gun is null || gunnersOrdered >= Global::LrpcBlock::GunnerRecruits || LolCannon::Alive(gunnerOrders) > 0) return;
+        int done, all;
+        Count(GUN, done, all);
+        if (all >= int(pos[GUN].length())) return;
+        const float eta = GunnerEta(gun);
+        if (eta <= float(Global::LrpcBlock::GunnerWalkSeconds)) return;
+        CCircuitDef@ d = ai.GetCircuitDef(UnitHelpers::GetT2AirConstructorNameForSide(Global::AISettings::Side));
+        if (d is null || !d.IsAvailable(ai.frame) || !d.CanBuild(gun)) return;
+        array<CCircuitUnit@> plants;
+        array<string>@ keys = Factory::allFactories.getKeys();
+        for (uint i = 0; keys !is null && i < keys.length(); ++i) {
+            CCircuitUnit@ f = null;
+            if (!Factory::allFactories.get(keys[i], @f) || f is null || f.circuitDef is null || f.GetBuildProgress() < 1.0f) continue;
+            if (f.circuitDef.CanBuild(d)) plants.insertLast(f);
+        }
+        if (LolCannon::Queue(d, plants, 1, gunnerOrders, false) == 0) return;
+        ++gunnersOrdered;
+        GenericHelpers::LogUtil("[LrpcBlock] " + (eta > 1.0e8f ? "no T2 constructor of the crew can reach the site" : "the crew's nearest T2 constructor is " + int(eta) + " s away")
+            + ": " + d.GetName() + " " + gunnersOrdered + " of " + Global::LrpcBlock::GunnerRecruits + " ordered for the block", 1);
+    }
+
+    // A new T2 air constructor joins the crew at once while one is on order for the block (before the
+    // lolcannon's storage crew or the gantry can take it); a vacant D-108 energy role still comes first.
+    void UnitAdded(CCircuitUnit@ u)
+    {
+        if (!On() || phase != BUILD || u is null || u.circuitDef is null || gunnersFor != started || gunnersOrdered == 0
+            || crew.exists(Key(u.id)) || !u.circuitDef.IsAbleToFly() || !Gunner(u, Def(GUN)) || !Free(u)) return;
+        int have = 0;
+        array<string>@ keys = crew.getKeys();
+        for (uint i = 0; keys !is null && i < keys.length(); ++i) {
+            CCircuitUnit@ m = ai.GetTeamUnit(parseInt(keys[i]));
+            if (m !is null && m.circuitDef !is null && m.circuitDef.IsAbleToFly() && Gunner(m, Def(GUN))) ++have;
+        }
+        if (have >= gunnersOrdered) return;
+        crew.set(Key(u.id), true);
+        ++crewCount;
+        GenericHelpers::LogUtil("[LrpcBlock] new " + u.circuitDef.GetName() + " " + u.id + " joins the crew, " + int(Eta(u, site)) + " s from the site", 1);
+    }
+
     // A T2 constructor able to build the block's cannon
     bool Gunner(CCircuitUnit@ u, CCircuitDef@ gun)
     {
@@ -1167,6 +1298,7 @@ namespace LrpcBlock {
     {
         GenericHelpers::LogUtil("[LrpcBlock] crew of " + crewCount + " released: " + why, 1);
         crew.deleteAll();
+        waitingAt.deleteAll();
         crewCount = 0;
     }
 
@@ -1253,13 +1385,17 @@ namespace LrpcBlock {
     {
         if (d is null || k >= tasks[g].length() || k >= miss[g].length() || k >= pos[g].length()) return false;
         if ((tasks[g][k] !is null && !tasks[g][k].IsDead()) || miss[g][k] >= MissLimit(g)) return false;
+        // owner 2026-12-27 (headless Cells: 18 constructors placed an order each in one tick, all ended at once, and
+        // every turret slot was out of tries): the next order for a slot comes SlotRetrySeconds after its last one
+        if (g != GUN && tasks[g][k] !is null && k < orderedAt[g].length() && orderedAt[g][k] >= 0
+            && ai.frame - orderedAt[g][k] < Global::LrpcBlock::SlotRetrySeconds * SECOND) return false;
         if (aiBuilderMgr.FindOwnNear(pos[g][k], 40.0f, d) !is null) return false;
         if (tasks[g][k] !is null) { ++miss[g][k]; @tasks[g][k] = null; }   // its last order ended with nothing standing
         return miss[g][k] < MissLimit(g);
     }
 
     // Misses before a slot is given up: the cannons' SlotMisses (then a re-site), the rest 3.
-    int MissLimit(int g) { return (g == GUN) ? AiMax(1, Global::LrpcBlock::SlotMisses) : 3; }
+    int MissLimit(int g) { return (g == GUN) ? AiMax(1, Global::LrpcBlock::SlotMisses) : (g == NANO ? AiMax(1, Global::LrpcBlock::TurretMisses) : 3); }
 
     // No safe builder could take slot k: start its hold clock (SlotTimeouts turns a long hold into a miss).
     void Held(int g, uint k)
@@ -1484,11 +1620,54 @@ namespace LrpcBlock {
         }
     }
 
+    // Owner 2026-12-27 (headless Cells): two cannon orders were held by T2 bots 47 and 60 s away while the T2 air
+    // constructor on site finished the first cannon with the whole crew. A T2 crew member whose own frame stands
+    // (the crew finishes it) starts the frame of an order whose holder is TakeOverSeconds slower to get there.
+    // Once a second, O(crew) only while such an order exists.
+    void TakeOver()
+    {
+        if (Global::LrpcBlock::TakeOverSeconds <= 0 || phase != BUILD || hold.Active() || crewCount < 5) return;
+        CCircuitDef@ d = Def(GUN);
+        if (d is null || site.x < 0.0f) return;
+        array<string>@ keys = null;
+        for (uint k = 0; k < tasks[GUN].length() && k < pos[GUN].length(); ++k) {
+            if (tasks[GUN][k] is null || tasks[GUN][k].IsDead() || aiBuilderMgr.FindOwnNear(pos[GUN][k], 40.0f, d) !is null) continue;
+            if (keys is null) { @keys = crew.getKeys(); if (keys is null) return; }
+            float holder = 1.0e9f, best = 1.0e9f;
+            CCircuitUnit@ pick = null;
+            for (uint i = 0; i < keys.length(); ++i) {
+                CCircuitUnit@ u = ai.GetTeamUnit(parseInt(keys[i]));
+                if (u is null || u.circuitDef is null || u.task is null || Tier(u.circuitDef) != 2 || !u.circuitDef.CanBuild(d)
+                    || u.task.GetType() == int(Task::Type::PLAYER)) continue;
+                const float e = Eta(u, pos[GUN][k]);
+                if (u.task is tasks[GUN][k]) { holder = AiMin(holder, e); continue; }
+                if (e >= best || !FrameStarted(u, d)) continue;
+                string why;
+                if (Safe(u, pos[GUN][k], why)) { best = e; @pick = u; }
+            }
+            if (pick is null || best + float(Global::LrpcBlock::TakeOverSeconds) > holder) continue;
+            aiBuilderMgr.AssignTask(pick, tasks[GUN][k]);
+            GenericHelpers::LogUtil("[LrpcBlock] " + pick.circuitDef.GetName() + " " + pick.id + " (" + int(best) + " s away) starts LRPC " + (k + 1)
+                + " too: its holder is " + (holder > 1.0e8f ? "gone" : "" + int(holder) + " s away"), 1);
+            return;   // one a second
+        }
+    }
+
+    // u holds a cannon order whose frame stands already, or none of the block's orders. O(slots).
+    bool FrameStarted(CCircuitUnit@ u, CCircuitDef@ d)
+    {
+        for (uint k = 0; k < tasks[GUN].length() && k < pos[GUN].length(); ++k)
+            if (tasks[GUN][k] !is null && !tasks[GUN][k].IsDead() && tasks[GUN][k] is u.task)
+                return aiBuilderMgr.FindOwnNear(pos[GUN][k], 40.0f, d) !is null;
+        return true;
+    }
+
     bool GunsMayStart()
     {
         int done, all;
         Count(NANO, done, all);
         return done >= AiMin(Global::LrpcBlock::TurretsBeforeGuns, int(pos[NANO].length()))
+            || (all == done && Flying(NANO) == 0 && !TurretWorkLeft())   // no turret left to wait for
             || ai.frame - started >= Global::LrpcBlock::TurretWaitSeconds * SECOND;
     }
 
@@ -1507,6 +1686,21 @@ namespace LrpcBlock {
         // builder every few seconds and keeps its task when the answer has the same build type, so
         // an Order here placed a fresh order nobody took (Tartar Steppe: one coraca, 3 cannon orders in 0.1 s)
         if (HoldsOurOrder(u)) return u.task;
+        IUnitTask@ t = Work(u);
+        return (t is null) ? Wait(3) : t;
+    }
+
+    // Work at the block for a T1 constructor of the lolcannon's crew with nothing to do there; null: none.
+    IUnitTask@ HelperTask(CCircuitUnit@ u)
+    {
+        if (!On() || (phase != BUILD && phase != COVER) || (phase == BUILD && hold.Active()) || u is null || u.circuitDef is null) return null;
+        if (HoldsOurOrder(u)) return u.task;
+        return Work(u);
+    }
+
+    // What there is to do at the block now for a crew member holding none of its orders; null: nothing.
+    IUnitTask@ Work(CCircuitUnit@ u)
+    {
         IUnitTask@ t = null;
         if (phase == BUILD) {
             const bool guns = GunsMayStart();
@@ -1520,7 +1714,68 @@ namespace LrpcBlock {
             for (int g = SHIELD; g <= JAM && t is null; ++g) @t = Help(u, g);
             if (t is null) @t = Help(u, GUN);   // a damaged or rebuilt cannon frame
         }
-        return (t is null) ? Wait(3) : t;
+        return t;
+    }
+
+    // Owner 2026-12-27 (Cells): native asks an idle builder again only every 8 s or so and a Wait runs 3 s on
+    // top, so 50 to 60 constructors stood by the block for 10 to 20 s after each new turret or cannon order.
+    // Once a second: a crew member waiting since the last tick gets the block's work at once. O(crew), and at
+    // most three asks a second while there is nothing to do.
+    dictionary waitingAt;
+    void Rouse()
+    {
+        if (!Global::LrpcBlock::RouseCrew || (phase != BUILD && phase != COVER) || (phase == BUILD && hold.Active())) return;
+        array<string>@ keys = crew.getKeys();
+        if (keys is null) return;
+        int none = 0, sent = 0;
+        for (uint i = 0; i < keys.length() && none < 3; ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(parseInt(keys[i]));
+            if (u is null || u.circuitDef is null || u.task is null) continue;
+            const int type = u.task.GetType();
+            if (type != int(Task::Type::IDLE) && type != int(Task::Type::WAIT)) {
+                if (waitingAt.exists(keys[i])) waitingAt.delete(keys[i]);
+                continue;
+            }
+            // not in its first second idle: the engine's idle event of its last order may still come
+            int since = 0;
+            if (!waitingAt.get(keys[i], since)) { waitingAt.set(keys[i], ai.frame); continue; }
+            if (ai.frame - since < 25) continue;
+            IUnitTask@ t = Work(u);
+            if (t is null) { ++none; continue; }
+            aiBuilderMgr.AssignTask(u, t);
+            waitingAt.delete(keys[i]);
+            ++sent;
+        }
+        if (sent >= 10 && ai.frame >= nextRouseLog) {
+            nextRouseLog = ai.frame + 20 * SECOND;
+            GenericHelpers::LogUtil("[LrpcBlock] " + sent + " waiting crew members sent to the block's work", 1);
+        }
+    }
+    int nextRouseLog = 0;
+
+    // Diagnostics (CrewTraceSeconds, off): how many crew members are on each task type/build type.
+    int nextTrace = 0;
+    void TraceCrew()
+    {
+        if (Global::LrpcBlock::CrewTraceSeconds <= 0 || ai.frame < nextTrace) return;
+        nextTrace = ai.frame + Global::LrpcBlock::CrewTraceSeconds * SECOND;
+        array<string>@ keys = crew.getKeys();
+        if (keys is null) return;
+        dictionary seen;
+        for (uint i = 0; i < keys.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(parseInt(keys[i]));
+            if (u is null || u.task is null) continue;
+            IBuilderTask@ b = cast<IBuilderTask>(u.task);
+            const string key = "t" + u.task.GetType() + (b is null ? "" : "b" + b.GetBuildType()) + (HoldsOurOrder(u) ? "*" : "")
+                + (MapHelpers::SqDist(u.GetPos(ai.frame), site) < 700.0f * 700.0f ? "" : "far");
+            int n = 0;
+            if (!seen.get(key, n)) n = 0;
+            seen.set(key, n + 1);
+        }
+        string line;
+        array<string>@ kinds = seen.getKeys();
+        for (uint i = 0; i < kinds.length(); ++i) { int n = 0; seen.get(kinds[i], n); line += " " + kinds[i] + "=" + n; }
+        GenericHelpers::LogUtil("[LrpcBlock] trace crew " + crewCount + (lent ? " lent" : "") + ":" + line, 1);
     }
 
     // ---------------------------------------------------------------- the cover
@@ -1774,6 +2029,9 @@ namespace LrpcBlock {
             if (phase != BUILD) return;
             if (GunsMayStart() && !hold.Active()) { SlotTimeouts(); Resite(); }
             DispatchGuns();
+            TakeOver();
+            Rouse();
+            TraceCrew();
             int done;
             const bool gunsDone = GroupDone(GUN, done);
             if (gunsDone && done == 0) {
@@ -1795,6 +2053,8 @@ namespace LrpcBlock {
                 return;
             }
         } else if (phase == COVER) {
+            Rouse();
+            TraceCrew();
             bool all = true;
             for (int g = SHIELD; g <= JAM; ++g) { int d; if (!GroupDone(g, d)) all = false; }
             if (all) {
