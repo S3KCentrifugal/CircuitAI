@@ -235,6 +235,18 @@ struct BattleSquadTemplate {
     //   climb_max           advancing but standing still for climb_after_seconds, the squad walks (engine path) to a
     //                       firing stand beside the nearest skipped structure, when the engine's path is at most this long.
     float blindAim = 0.f, noShotSeconds = 0.f, noShotIgnoreSeconds = 90.f, climbMax = 0.f, climbAfterSeconds = 20.f;
+    // Owner 2026-12-27 (Hades Ponds AI 13: three Prometheus stood under a plateau 500 elmos from a Hive they could not
+    // shoot; the ramp up was round the corner). The attack rows are laid on the straight line from squad to aim, and
+    // blind_aim only asks whether SOME reachable ground has a shot. On for every battlegroup (0: off):
+    //   clear_stand         1: when under half the armed members could hit the aim from their places on that line, the
+    //                       squad attacks from the nearest side (24 bearings, 100-22% of its stand-off) where they can,
+    //                       and keeps that side while the aim stays put. No such side: the aim is left for 45 s.
+    //                       A mobile aim: only once it stood still, blocked, for 10 s. "Could hit" is the shot as fired
+    //                       (CanStrikeFrom: Tiger and Bull shells on their low arc); an aim nobody sees must also be
+    //                       in sight from there (an arc clears a rim its gunner cannot see over, and then the engine
+    //                       never fires). A side whose guns are worth over 2/3 of the squad is refused.
+    //   clear_stand_route   the engine's path to that side is at most this long (elmos).
+    float clearStand = 1.f, clearStandRoute = 2000.f;
     // Owner 2026-12-16 retreat by land (Rock Jungle: a broken pair walked home at a cliff for 4.7 min):
     //   retreat_route     1: a withdrawal step, leg, walk home or pull out of shelling goes where the land route
     //                     home goes (the lane grid, least capable ground class; all-terrain squads skip it) when the
@@ -684,6 +696,15 @@ private:
         springai::AIFloat3 climbPos = springai::AIFloat3(-1.f, 0.f, -1.f);
         std::vector<int> blindIds;   // targets last found blind (at most 256), the verdict while a fresh test waits
         int climbId = -1, climbFrame = -1, climbUntil = -1, climbNext = -1;
+        // Owner 2026-12-27 clear_stand: the aim attacked from another side (-1: none), where it stood, the direction from
+        // it to the stand and the front row's distance; the blocked mobile being watched and since when; when the next
+        // search may run; aims with no side to shoot from -> until frame; the side is in force this decision.
+        int standId = -1, blockId = -1, blockFrame = -1, standNext = -1;
+        springai::AIFloat3 standAim = springai::AIFloat3(-1.f, 0.f, -1.f), blockPos = springai::AIFloat3(-1.f, 0.f, -1.f);
+        ranged::Point standDir{0.f, 1.f};
+        float standDist = 0.f;
+        bool standOn = false;
+        std::vector<std::pair<int, int>> standSkips;
         std::vector<std::pair<int, int>> climbSkips;   // structures refused or given up -> until frame
         float reachMax = 0.f;   // the longest ground reach among armed members at the last decision
         // Owner 2026-12-18 shelled_by_guns / gun_line_hold / join_radius: the longest gun and the guns' centre at the
@@ -764,7 +785,17 @@ private:
     // no_shot_seconds: polls the members' weapon reloads while the squad attacks; releases a dead aim. O(M x W).
     void WatchShots(Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& centre, int frame);
     // Some (half: at least half the) armed members can hit `p` from where they stand. O(M) ray tests.
-    bool HitsNow(const Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p, int frame, bool half) const;
+    bool HitsNow(const Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p, int frame, bool half, bool strike = false) const;
+    // Owner 2026-12-27 clear_stand. SideHits: the share of armed members able to hit `p` from a row at `dist`
+    // along `dir` (from the aim); sight: 0 unless one of them also sees it from there. O(M) ray tests.
+    // ClearSide: sets s.standOn / standDir / standDist when the straight side is blocked and another is clear; false: no side at all (the aim is skipped). One search per aim, then O(M) per decision;
+    // a search is O(192 x M) ray tests and at most 6 engine path queries, one squad per frame.
+    float SideHits(const Squad& s, const BattleSquadTemplate& t, const springai::AIFloat3& p, float aimY, ranged::Point dir, float dist, bool sight) const;
+    // The armed enemy value (seen and ghost) whose guns cover `at`. O(contacts + ghosts), at most 6 times per search.
+    float StandDanger(const springai::AIFloat3& at, float staticWeight);
+    float SideDistance(const Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p, ranged::Point dir);
+    bool ClearSide(Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p, const springai::AIFloat3& centre, int frame);
+    int standSearchFrame = -1;
     // climb_max: starts on structure `id` at `p` when id >= 0, else keeps the running climb. True while climbing (the
     // members have their own moves and Place is skipped). O(M), plus one FindShotStand when it starts.
     bool Climb(Squad& s, const BattleSquadTemplate& t, int id, const springai::AIFloat3& p, bool direct,

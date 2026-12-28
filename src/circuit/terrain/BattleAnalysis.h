@@ -144,6 +144,14 @@ public:
 	// The same test from one stand on the ground (its height-aware reach x fraction, then the shot).
 	bool CanHitFrom(CCircuitDef* cdef, const springai::AIFloat3& from, const springai::AIFloat3& target,
 		float targetAim, float fraction = 1.f);
+	// Owner 2026-12-27 (Hades Ponds): as CanHitFrom, but the way the gun really fires: the range always counts, and a
+	// cannon with the engine's default trajectory toggle (Tiger, Bull, Goliath, ...) fires its low arc, which it does
+	// unless switched (only super weapons are). CanHitFrom passes those everywhere.
+	bool CanStrikeFrom(CCircuitDef* cdef, const springai::AIFloat3& from, const springai::AIFloat3& target,
+		float targetAim, float fraction = 1.f);
+	// A `cdef` standing at `from` has the ground at `target` in its own sight: its sight radius, then the engine's LOS
+	// angles over the 64-elmo sight map (LosMap.cpp). An arc can clear a rim its gunner cannot see over. O(distance) reads.
+	bool SeesFrom(CCircuitDef* cdef, const springai::AIFloat3& from, const springai::AIFloat3& target) const;
 	// Owner 2026-12-16 (Rock Jungle, AI 11 Arquebus 2810 at 21-22 min: held on a Nano Turret and an LLT
 	// 814-835 elmos out, range 850, with no terrain test): flat-trajectory main weapons (railguns,
 	// lasers, beams, lightning, rifles; ShotMode LINE) get the engine's straight-ray test before a
@@ -158,7 +166,7 @@ public:
 	// `undecided`: set when it was only the budget. O(rings x bearings) candidates, at most maxTests shot tests of distance/8 heightmap reads each.
 	bool FindShotStand(CCircuitDef* cdef, terrain::SArea* area, const springai::AIFloat3& from,
 		const springai::AIFloat3& target, float targetAim, float fraction, float maxMove, springai::AIFloat3& out,
-		bool* undecided = nullptr, int maxTests = 40);
+		bool* undecided = nullptr, int maxTests = 40, bool strike = false);   // strike: the shot as CanStrikeFrom
 
 	// --- routes and chokes
 	void ClearSources() { sources.clear(); }
@@ -558,8 +566,10 @@ private:
 	// Owner 2026-11-24: CanEverHit's per-def shot model and its result cache
 	// HIGH_ARC: a fixed high-trajectory main cannon; PURSUIT: a trajectoryHeight missile (owner 2026-12-05)
 	enum class ShotMode : int { RANGE_ONLY = 0, ARC, HIGH_ARC, LINE, PURSUIT };
-	struct ShotModel { ShotMode mode = ShotMode::RANGE_ONLY; float aimFrom = 16.f; float aoe = 0.f; weapon_reach::Ballistics b; weapon_reach::Pursuit p; };
+	struct ShotModel { ShotMode mode = ShotMode::RANGE_ONLY; ShotMode strike = ShotMode::RANGE_ONLY; float aimFrom = 16.f; float aoe = 0.f; weapon_reach::Ballistics b; weapon_reach::Pursuit p; };
 	const ShotModel& MainShotModel(CCircuitDef* cdef);
+	bool ShotClearAs(const ShotModel& m, ShotMode mode, const springai::AIFloat3& from, float fromY,
+		const springai::AIFloat3& to, float toY);
 	std::unordered_map<int, ShotModel> shotModels;
 	std::unordered_map<std::uint64_t, std::pair<int, ShotReach>> shotReachCache;   // key -> (until frame, result)
 	int shotReachFrame = -1, shotReachFresh = 0, shotReachPurge = 0;

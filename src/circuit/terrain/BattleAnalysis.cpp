@@ -403,7 +403,7 @@ const CBattleAnalysis::ShotModel& CBattleAnalysis::MainShotModel(CCircuitDef* cd
 	auto it = shotModels.find(cdef->GetId());
 	if (it != shotModels.end()) return it->second;
 	ShotModel m;
-	bool lobs = cdef->IsAbleToFly();
+	bool lobs = cdef->IsAbleToFly(), toggle = false;
 	float bestRange = 0.f;
 	std::string bestType;
 	bool bestHigh = false;
@@ -422,7 +422,7 @@ const CBattleAnalysis::ShotModel& CBattleAnalysis::MainShotModel(CCircuitDef* cd
 		// footsteps) is a "Cannon" with the default trajectory setting 2: it made the whole unit RANGE_ONLY, so no cliff
 		// or line-of-fire test applied. Fake mounts with a real range (Medusa, Pilum, Neptune aiming) still count.
 		if ((high == 2) && (wd->GetRange() < 16.f) && (cp.count("bogus") > 0)) continue;
-		if (high == 2) lobs = true;   // switchable: may lob when the low arc is blocked
+		if (high == 2) toggle = true;   // switchable: may lob when the low arc is blocked (range only, but see m.strike)
 		const float range = wd->GetRange();
 		if (range <= bestRange) { if (high == 1) lobs = true; continue; }   // another mount lobs
 		if (bestHigh) lobs = true;   // the high mount we kept so far is not the main one after all
@@ -465,6 +465,11 @@ const CBattleAnalysis::ShotModel& CBattleAnalysis::MainShotModel(CCircuitDef* cd
 			m.mode = ShotMode::LINE;
 		}
 	}
+	m.strike = m.mode;   // owner 2026-12-27: the toggle's default is the low arc (CanStrikeFrom); super weapons are switched high
+	if (toggle) {
+		m.mode = ShotMode::RANGE_ONLY;
+		if (cdef->IsRoleSuper() && !cdef->IsMobile()) m.strike = ShotMode::RANGE_ONLY;
+	}
 	// the aim point (aimfrom piece) of a ground hull: about half its model height
 	m.aimFrom = std::clamp(cdef->GetHeight() * 0.5f, 8.f, 48.f);
 	// Owner 2026-12-24 (Medusa): a laser that a starburst is slaved to sits on top of the hull (as CRangedWorld gateRise)
@@ -479,10 +484,15 @@ const CBattleAnalysis::ShotModel& CBattleAnalysis::MainShotModel(CCircuitDef* cd
 bool CBattleAnalysis::ShotClear(CCircuitDef* cdef, const AIFloat3& from, float fromY, const AIFloat3& to, float toY)
 {
 	const ShotModel& m = MainShotModel(cdef);
+	return ShotClearAs(m, m.mode, from, fromY, to, toY);
+}
+
+bool CBattleAnalysis::ShotClearAs(const ShotModel& m, ShotMode mode, const AIFloat3& from, float fromY, const AIFloat3& to, float toY)
+{
 	const float dx = to.x - from.x, dz = to.z - from.z;
 	const float dist = std::sqrt(dx * dx + dz * dz);
-	if ((dist < 1.f) || (m.mode == ShotMode::RANGE_ONLY)) return true;
-	if (m.mode == ShotMode::PURSUIT) {
+	if ((dist < 1.f) || (mode == ShotMode::RANGE_ONLY)) return true;
+	if (mode == ShotMode::PURSUIT) {
 		const auto shot = weapon_reach::PursuitClear(m.p, from.x, fromY, from.z, to.x, toY, to.z,
 			[this](float x, float z) { return Height(AIFloat3(x, 0.f, z)); });
 		if (shot != weapon_reach::PursuitShot::LINE) return shot == weapon_reach::PursuitShot::CLEAR;
@@ -490,14 +500,14 @@ bool CBattleAnalysis::ShotClear(CCircuitDef* cdef, const AIFloat3& from, float f
 	const float ux = dx / dist, uz = dz / dist;
 	const float dy = toY - fromY;
 	constexpr float STEP = 8.f;   // the heightmap's own square
-	if ((m.mode == ShotMode::ARC) || (m.mode == ShotMode::HIGH_ARC)) {
+	if ((mode == ShotMode::ARC) || (mode == ShotMode::HIGH_ARC)) {
 		// CCannon::HaveFreeLineOfFire: the low root of g x^2 (1 + t^2) / (2 v^2) - x t + dy = 0,
 		// the ground tested over the first 15/16 of the flight
 		const float v2 = m.b.speed * m.b.speed, g = m.b.gravity;
 		const float disc = v2 * v2 - g * (g * dist * dist + 2.f * dy * v2);
 		if (disc < 0.f) return false;
 		// the high root for a fixed high-trajectory cannon (CCannon::CalcWantedDir highTrajectory)
-		const float tanA = ((m.mode == ShotMode::HIGH_ARC) ? (v2 + std::sqrt(disc)) : (v2 - std::sqrt(disc))) / (g * dist);
+		const float tanA = ((mode == ShotMode::HIGH_ARC) ? (v2 + std::sqrt(disc)) : (v2 - std::sqrt(disc))) / (g * dist);
 		const float k = g * (1.f + tanA * tanA) / (2.f * v2);
 		const float end = std::max(10.f, 0.9375f * dist);
 		for (float x = STEP; x < end; x += STEP) {
@@ -528,6 +538,37 @@ bool CBattleAnalysis::CanHitFrom(CCircuitDef* cdef, const AIFloat3& from, const 
 	return ShotClear(cdef, from, fromY, target, aimY);
 }
 
+bool CBattleAnalysis::CanStrikeFrom(CCircuitDef* cdef, const AIFloat3& from, const AIFloat3& target, float targetAim, float fraction)
+{
+	const ShotModel& m = MainShotModel(cdef);
+	if (m.b.range <= 0.f) return true;   // no gun data
+	const float fromY = std::max(0.f, Height(from)) + m.aimFrom;
+	const float aimY = std::max(0.f, Height(target)) + std::max(0.f, targetAim);
+	if (from.SqDistance2D(target) > SQUARE(weapon_reach::Reach2D(m.b, fromY, aimY) * fraction)) return false;
+	return ShotClearAs(m, m.strike, from, fromY, target, aimY);
+}
+
+bool CBattleAnalysis::SeesFrom(CCircuitDef* cdef, const AIFloat3& from, const AIFloat3& target) const
+{
+	const float dist = std::sqrt(from.SqDistance2D(target));
+	if (dist > cdef->GetLosRadius()) return false;
+	// the sight map's height: the mean of its 64-elmo cell (losMipLevel 3), here from 16 samples
+	const auto cell = [this](float x, float z) {
+		const float cx = std::floor(x / 64.f) * 64.f + 8.f, cz = std::floor(z / 64.f) * 64.f + 8.f;
+		float sum = 0.f;
+		for (int i = 0; i < 16; ++i) sum += std::max(0.f, Height(AIFloat3(cx + float(i & 3) * 16.f, 0.f, cz + float(i >> 2) * 16.f)));
+		return sum / 16.f;
+	};
+	// the eye: the hull's middle + sightEmitHeight, at least 40 in BAR (alldefs_post.lua)
+	const float eye = std::max(0.f, Height(from)) + cdef->GetHeight() * 0.5f + 40.f;
+	const float aim = (cell(target.x, target.z) - eye) / std::max(1.f, dist);
+	for (float x = 32.f; x < dist - 32.f; x += 32.f) {
+		const float k = x / dist;
+		if ((cell(from.x + (target.x - from.x) * k, from.z + (target.z - from.z) * k) + 5.f - eye) / x > aim + 5.f / dist) return false;
+	}
+	return true;
+}
+
 bool CBattleAnalysis::ShotClearFrom(CCircuitDef* cdef, const AIFloat3& from, const AIFloat3& target, float targetAim)
 {
 	const ShotModel& m = MainShotModel(cdef);
@@ -538,11 +579,12 @@ bool CBattleAnalysis::ShotClearFrom(CCircuitDef* cdef, const AIFloat3& from, con
 }
 
 bool CBattleAnalysis::FindShotStand(CCircuitDef* cdef, terrain::SArea* area, const AIFloat3& from,
-	const AIFloat3& target, float targetAim, float fraction, float maxMove, AIFloat3& out, bool* undecided, int maxTests)
+	const AIFloat3& target, float targetAim, float fraction, float maxMove, AIFloat3& out, bool* undecided, int maxTests, bool strike)
 {
 	if ((cdef == nullptr) || !std::isfinite(target.x) || !std::isfinite(target.z)) return false;
 	const ShotModel& m = MainShotModel(cdef);
-	if (m.mode == ShotMode::RANGE_ONLY || m.b.range <= 0.f) return false;
+	const ShotMode mode = strike ? m.strike : m.mode;
+	if (mode == ShotMode::RANGE_ONLY || m.b.range <= 0.f) return false;
 	const int frame = circuit->GetLastFrame();
 	const int cx = std::max(0, int(target.x) / 32), cz = std::max(0, int(target.z) / 32);
 	const std::uint64_t key = (std::uint64_t(std::uint32_t(cdef->GetId())) << 44)
@@ -597,7 +639,7 @@ bool CBattleAnalysis::FindShotStand(CCircuitDef* cdef, terrain::SArea* area, con
 	for (const Cand& c : cands) {
 		if (!terrainMgr->CanStandAt(cdef, c.pos) || ((area != nullptr) && !terrainMgr->CanMoveToPos(area, c.pos))) continue;
 		if (++tests > maxTests) break;
-		if (ShotClear(cdef, c.pos, c.fromY, target, aimY)) { out = c.pos; found = true; break; }
+		if (ShotClearAs(m, mode, c.pos, c.fromY, target, aimY)) { out = c.pos; found = true; break; }
 	}
 	ShotStand& s = shotStandCache[key];
 	s.until = frame + FRAMES_PER_SEC * 10; s.found = found; s.pos = out;
