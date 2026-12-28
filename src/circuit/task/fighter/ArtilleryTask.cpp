@@ -2440,7 +2440,7 @@ static void FortCountCompany(CCircuitAI* circuit, CCircuitUnit* unit, CMilitaryM
 	}
 	st.fortCompany = count;
 	st.fortCompanyLead = ((info.companyMin > 1) ? second : first) - pos.distance2D(site);
-	if ((info.companyOutnumbered > 0.f) && (count >= info.companyMin)) {
+	if ((info.companyOutnumbered > 0.f) || (info.dangerMargin > 0.f)) {
 		auto world = circuit->GetMilitaryManager()->GetRangedWorld();
 		world->Refresh();  // idempotent per frame
 		std::vector<int> nearby;
@@ -2448,10 +2448,14 @@ static void FortCountCompany(CCircuitAI* circuit, CCircuitUnit* unit, CMilitaryM
 		const auto& contacts = world->Contacts();
 		for (int i : nearby) {
 			const auto& c = contacts[i];
-			if ((c.def != nullptr) && c.armed && c.mobile && !c.ghost && !c.def->IsAbleToFly()) foes += c.def->GetCostM();
+			if ((c.def == nullptr) || !c.armed || !c.mobile || c.ghost || c.def->IsAbleToFly()) continue;
+			foes += c.def->GetCostM();
+			if ((info.dangerMargin > 0.f) && (c.pos.SqDistance2D(pos) < SQUARE(c.def->GetMaxRange(CCircuitDef::RangeType::LAND) + info.dangerMargin))) {
+				st.fortDangerUntil = frame + info.dangerFrames;
+			}
 		}
 	}
-	st.fortOutnumbered = foes > own * info.companyOutnumbered;
+	st.fortOutnumbered = (info.companyOutnumbered > 0.f) && (foes > own * info.companyOutnumbered);
 	const bool ok = (count >= info.companyMin) && !st.fortOutnumbered;
 	if ((ok != st.fortCompanyOk) || (st.fortCompanySince < 0)) st.fortCompanySince = frame;
 	st.fortCompanyOk = ok;
@@ -2572,6 +2576,26 @@ static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMi
 		}
 		st.fortMode = mode;
 		return true;
+	}
+	// A mobile enemy can hit it: behind its fighters, not on towards the guns (arena 12-27: three Ambassadors with their
+	// escort walked on into an Incinerator, 2400 short of the guns).
+	if ((duty->hold.x >= 0.f) && (frame < st.fortDangerUntil) && !atRally) {
+		springai::Weapon* gun = unit->GetMainWeapon();
+		if ((here.e == nullptr) || ((gun != nullptr) && (gun->GetReloadFrame() > frame + 15))) {
+			if (st.fortMode != 8) {
+				circuit->LOG("FORT: %s %i steps back from (%.0f, %.0f), a mobile enemy can hit it", cdef->GetDef()->GetName(), unit->GetId(), pos.x, pos.z);
+				ArtyFortRelease(unit, st);
+			}
+			if ((st.fortMode != 8) || (frame >= st.fortOrderUntil)) {
+				st.fortOrderUntil = frame + FRAMES_PER_SEC * 2;
+				if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();
+				TRY_UNIT(circuit, unit,
+					unit->CmdMoveTo(duty->hold, 0, frame + FRAMES_PER_SEC * 6);
+				)
+			}
+			st.fortMode = 8;
+			return true;
+		}
 	}
 	if (duty->radius <= 0.f) {   // between positions: ordinary artillery work
 		if ((st.fortMode != 0) || st.fortFire) ArtyFortRelease(unit, st);

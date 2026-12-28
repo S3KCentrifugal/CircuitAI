@@ -844,6 +844,7 @@ public:
 		float fortCompanyLead = 0.f;   // how much nearer to the position it is than the second nearest of them
 		int fortCompanySince = -1;     // the state (enough or not) changed at
 		bool fortOutnumbered = false;
+		int fortDangerUntil = -1;      // a mobile enemy can hit it: it steps back until this frame
 		bool fortCompanyOk = true, fortBack = false;   // fortBack: on its way to the rally, or there, for want of company
 		bool fortFire = false;    // fire state set to hold by the duty (restore on release)
 		springai::AIFloat3 spot;
@@ -874,6 +875,8 @@ public:
 		float companyLead = 150.f;     // it may be this much nearer to its target than the second nearest of them
 		float companyThreatRadius = 1300.f;   // armed mobile enemies this near ...
 		float companyOutnumbered = 1.5f;      // ... worth this many times all its armed friends: as good as no company
+		float dangerMargin = 200.f;           // steps back from an armed mobile enemy this near its weapon range; 0: never
+		int dangerFrames = FRAMES_PER_SEC * 3;   // ... until none was for this long
 		int companyLostFrames = FRAMES_PER_SEC * 2;    // this long without them: back to its rally
 		int companyBackFrames = FRAMES_PER_SEC * 3;    // this long with them again: it goes on
 		std::unordered_map<CCircuitDef::Id, int> leaveByDef;   // salvo launchers need longer
