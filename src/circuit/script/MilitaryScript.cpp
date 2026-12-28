@@ -370,8 +370,14 @@ static void CMilitaryManager_FortLauncher(CMilitaryManager* mgr, int unitId, con
 	duty.gather = std::max(1, gather);
 	mgr->SetFortDuty(unitId, duty);
 }
+// After FortLauncher (which ends a hold): the launcher waits at `at` for its escort.
+static void CMilitaryManager_FortLauncherHold(CMilitaryManager* mgr, int unitId, const AIFloat3& at)
+{
+	if (std::isfinite(at.x) && std::isfinite(at.z)) mgr->HoldFortDuty(unitId, at);
+}
 static void CMilitaryManager_FortLauncherClear(CMilitaryManager* mgr, int unitId) { mgr->ClearFortDuty(unitId); }
 // 0 none, 1 walks to a safe stand, 2 waits outside the guns' reach, 3 going in / firing inside it, 4 fires from a safe stand.
+// 5 waits for its escort (FortLauncherHold).
 static int CMilitaryManager_FortLauncherMode(CMilitaryManager* mgr, int unitId)
 {
 	const auto& states = mgr->GetArtySnipeStates();
@@ -499,6 +505,7 @@ CMilitaryScript::CMilitaryScript(CScriptManager* scr, CMilitaryManager* mgr)
 	r = engine->RegisterObjectMethod("CMilitaryManager", "bool BattleSquadReserveLane(int, const array<AIFloat3>& in)", asFUNCTION(CMilitaryManager_BattleSquadReserveLane), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "void BattleSquadForts(const array<float>@+, float)", asFUNCTION(CMilitaryManager_BattleSquadForts), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "void FortLauncher(int, const AIFloat3& in, float, int)", asFUNCTION(CMilitaryManager_FortLauncher), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CMilitaryManager", "void FortLauncherHold(int, const AIFloat3& in)", asFUNCTION(CMilitaryManager_FortLauncherHold), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "void FortLauncherClear(int)", asFUNCTION(CMilitaryManager_FortLauncherClear), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "int FortLauncherMode(int)", asFUNCTION(CMilitaryManager_FortLauncherMode), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "int BattleSquadReserveMode(int)", asFUNCTION(CMilitaryManager_BattleSquadReserveMode), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);

@@ -869,6 +869,7 @@ public:
 		springai::AIFloat3 site;
 		float radius = 1000.f;
 		int gather = 1;                // launchers that go in together when the stand is inside a gun's reach
+		springai::AIFloat3 hold = -RgtVector;   // x >= 0: waits here for its escort, and only fires at statics in reach
 	};
 	const SFortInfo& GetFortInfo() const { return fortInfo; }
 	const std::unordered_map<int, SFortDuty>& GetFortDuties() const { return fortDuties; }
@@ -877,6 +878,10 @@ public:
 		return (fortInfo.isEnabled && (it != fortDuties.end())) ? &it->second : nullptr;
 	}
 	void SetFortDuty(int unitId, const SFortDuty& duty) { fortDuties[unitId] = duty; }
+	void HoldFortDuty(int unitId, const springai::AIFloat3& at) {
+		auto it = fortDuties.find(unitId);
+		if (it != fortDuties.end()) it->second.hold = at;
+	}
 	void ClearFortDuty(int unitId) { fortDuties.erase(unitId); }
 	SArtySnipeState& GetArtySnipeState(int unitId, int frame);
 	const std::unordered_map<int, SArtySnipeState>& GetArtySnipeStates() const { return artySnipeStates; }

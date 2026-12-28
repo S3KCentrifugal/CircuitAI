@@ -176,6 +176,28 @@ namespace RocketArtyEscort {
         return cand;
     }
 
+    // Owner 2026-12-27, for fort_launchers.as: launchers on an entrenched position get an escort from the first one on.
+    int SquadOf(const array<int> &in ids) {
+        for (uint s = 0; s < escorts.length(); ++s)
+            for (uint i = 0; i < ids.length(); ++i) if (aiMilitaryMgr.BattleSquadFollows(escorts[s], ids[i])) return escorts[s];
+        return -1;
+    }
+    int EscortState(const array<int> &in ids) {   // 0 none, 1 gathering, 2 launched
+        const int s = SquadOf(ids);
+        return s < 0 ? 0 : (s == vehGather.squad || s == botGather.squad) ? 1 : 2;
+    }
+    void Attach(CCircuitUnit@ u, const array<int> &in with) {
+        const int s = SquadOf(with);
+        if (s >= 0 && aiMilitaryMgr.BattleSquadFollow(s, u))
+            GenericHelpers::LogUtil("[RocketEscort] squad " + s + " also escorts " + u.circuitDef.GetName() + " " + u.id, 1);
+    }
+    void LaunchFor(const array<int> &in ids) {
+        const int s = SquadOf(ids);
+        if (s < 0) return;
+        if (s == vehGather.squad) { vehGather.deadline = ai.frame; UpdateOne(@vehGather); }
+        else if (s == botGather.squad) { botGather.deadline = ai.frame; UpdateOne(@botGather); }
+    }
+
     // Give back the cap holds of everything still owed. O(slots).
     void Drop(Gather@ g) {
         SquadUtility::UnholdAll(g.slotNames);
@@ -215,10 +237,15 @@ namespace RocketArtyEscort {
         if (g.squad >= 0 || ai.frame < g.nextCheck) return null;
         if (u.GetBuildProgress() < 1.0f || Lifecycle::IsRetiring(u) || !Enabled()) return null;
         g.nextCheck = ai.frame + AiMax(1, Global::RocketArtyEscort::CheckSeconds) * SECOND;
-        const int need = AiMax(1, Global::RocketArtyEscort::ArtyCount);
+        int need = AiMax(1, Global::RocketArtyEscort::ArtyCount);
+        const bool fort = FortLaunchers::held.length() > 0 && EscortState(FortLaunchers::held) == 0;
+        if (fort) need = 1;
         if (int(arty.length()) < need) return null;
         Prune();
         array<int> cand = Candidates(bot);
+        if (fort) {
+            for (int i = int(cand.length()) - 1; i >= 0; --i) if (FortLaunchers::held.find(cand[i]) < 0) cand.removeAt(uint(i));
+        }
         if (int(cand.length()) < need) return null;
         // the densest cluster: the launcher with the most others within ClusterRadius, and those others
         const float r2 = Global::RocketArtyEscort::ClusterRadius * Global::RocketArtyEscort::ClusterRadius;
@@ -253,6 +280,7 @@ namespace RocketArtyEscort {
             want += Weight(a.circuitDef.GetName());
             guns += (guns == "" ? "" : ", ") + a.circuitDef.GetName() + " " + a.id;
         }
+        if (fort) want = AiMax(want, Global::FortLaunchers::MinEscorts);
         want = AiMin(want, AiMax(1, Global::RocketArtyEscort::MaxEscorts));
         int escortsQueued = 0;
         IUnitTask@ first = Queue(g, u, escortName, want, at, escortsQueued);
@@ -264,8 +292,9 @@ namespace RocketArtyEscort {
             if (first is null) @first = r;
             if (n > 0) support += (support == "" ? "" : ", ") + kinds[k];
         }
-        const int gather = AiMin(AiMax(30, Global::RocketArtyEscort::GatherMaxSeconds),
+        int gather = AiMin(AiMax(30, Global::RocketArtyEscort::GatherMaxSeconds),
             AiMax(30, Global::RocketArtyEscort::GatherSeconds) + int(g.slots.length()) * AiMax(0, Global::RocketArtyEscort::GatherPerUnitSeconds));
+        if (fort) gather = AiMin(gather, Global::FortLaunchers::EscortGatherSeconds);
         g.deadline = ai.frame + gather * SECOND;
         GenericHelpers::LogUtil("[RocketEscort] squad " + g.squad + " at plant " + u.id + " (" + plant + "): "
             + arty.length() + " launchers alive, " + cand.length() + " unescorted " + (bot ? "bot" : "vehicle") + ", escorts "

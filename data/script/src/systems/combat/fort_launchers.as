@@ -42,6 +42,14 @@ FRONT only.
             on the position when the squad ends and serve the next one.
   squad     a squad called under those guns waits up to SquadWaitSeconds for the
             first launcher on order.
+  escort    with no squad of ours there (our own lane, or the squad died) the
+            launchers wait beside their factory for each other and for an escort
+            (rocket_arty_escort.as builds it from the first launcher on, at least
+            MinEscorts tanks or bots, flak, radar and jammer), at most HoldSeconds,
+            then go together. Arena 12-27: 13 Ambassadors walked out one by one
+            and died to tanks without a shot at the guns.
+  losses    MaxLosses launchers lost in LossWindowSeconds with no gun killed: no
+            new one until the oldest loss is that old.
 
 Cost: O(enemy units) native + O(P^2) for P static artillery every ScanSeconds;
 O(own launchers) per factory ask while a position stands. No unit orders.
@@ -62,6 +70,11 @@ namespace FortLaunchers {
     array<Order@> orders;
     dictionary waits;                // op key -> first frame it waited (int64)
     int lastScan = -100000, lastLog = -100000, retryAt = 0, built = 0;
+    array<int> held;                 // launchers waiting for the escort
+    AIFloat3 holdAt(-1.0f, 0.0f, -1.0f);
+    int holdSince = -1;              // the first of them was out
+    array<int> losses;               // frames launchers were lost, no gun killed since
+    bool lossLogged = false;
 
     void Log(const string &in s) { GenericHelpers::LogUtil("[FortLaunchers] " + s, 1); }
     bool Enabled() { return Global::FortLaunchers::Enabled && Global::AISettings::Role == AiRole::FRONT; }
@@ -189,6 +202,7 @@ namespace FortLaunchers {
         if (gunPos.length() == 0) return;
         c.x = float(int(c.x / float(gunPos.length()))); c.z = float(int(c.z / float(gunPos.length())));
         const int was = quota;
+        if (active && int(gunPos.length()) < guns) losses.resize(0);   // it works: replacements are worth it
         guns = int(gunPos.length());
         quota = AiMax(1, AiMin(Global::FortLaunchers::MaxLaunchers, guns));
         seen = ai.frame;
@@ -203,9 +217,59 @@ namespace FortLaunchers {
     void Close()
     {
         for (uint i = 0; i < duty.length(); ++i) aiMilitaryMgr.FortLauncherClear(duty[i]);
-        duty.resize(0); gunPos.resize(0); gunDef.resize(0);
+        duty.resize(0); gunPos.resize(0); gunDef.resize(0); held.resize(0);
+        holdSince = -1;
         active = false; guns = 0; quota = 0; key = "";
         waits.deleteAll();
+    }
+
+    // ---------------- the escort ----------------
+    // A squad of ours with living members answers this position: it is the battle group.
+    bool OwnSquad()
+    {
+        const float r2 = Global::FortLaunchers::SquadRadius * Global::FortLaunchers::SquadRadius;
+        for (uint i = 0; i < DefensiveGroups::operations.length(); ++i) {
+            DefensiveGroups::Operation@ op = DefensiveGroups::operations[i];
+            if (op.squad < 0 || op.members.length() == 0) continue;
+            if (op.key == key || MapHelpers::SqDist(op.site, site) <= r2) return true;
+        }
+        return false;
+    }
+    void Hold(CCircuitUnit@ u)
+    {
+        if (!Global::FortLaunchers::WaitForEscort || OwnSquad() || held.find(u.id) >= 0) return;
+        if (held.length() == 0) {
+            if (duty.length() > 1) {                       // the others are on their way: it follows with their escort
+                RocketArtyEscort::Attach(u, duty);
+                return;
+            }
+            holdAt = BattleSquads::RallyFrom(u.GetPos(ai.frame), Global::RocketArtyEscort::RallyOffset);
+            holdSince = ai.frame;
+            Log(u.circuitDef.GetName() + " " + u.id + " waits at " + At(holdAt) + " for the others and an escort, at most " + Global::FortLaunchers::HoldSeconds + " s");
+        }
+        held.insertLast(u.id);
+        RocketArtyEscort::Attach(u, duty);
+    }
+    void Escort()
+    {
+        if (held.length() == 0) return;
+        string why;
+        const int escort = RocketArtyEscort::EscortState(held);   // 0 none, 1 gathering, 2 launched
+        if (OwnSquad()) why = "our squad is there";
+        else if (escort == 2 && orders.length() == 0) why = "the escort is ready";
+        else if (ai.frame - holdSince >= Global::FortLaunchers::HoldSeconds * SECOND) {
+            why = "the wait is over";
+            if (escort == 1) RocketArtyEscort::LaunchFor(held);
+        }
+        if (why == "") return;
+        Log(held.length() + " launcher(s) go to " + At(site) + " after " + ((ai.frame - holdSince) / SECOND) + " s: " + why);
+        held.resize(0);
+        holdSince = -1;
+    }
+    void Order1(int id, int gather)
+    {
+        aiMilitaryMgr.FortLauncher(id, site, Global::FortLaunchers::DutyRadius, gather);
+        if (held.find(id) >= 0) aiMilitaryMgr.FortLauncherHold(id, holdAt);
     }
 
     // ---------------- the launchers ----------------
@@ -225,6 +289,8 @@ namespace FortLaunchers {
         for (int i = int(duty.length()) - 1; i >= 0; --i) {
             CCircuitUnit@ u = ai.GetTeamUnit(duty[i]);
             if (u is null || !ai.IsOwnedUnit(u) || aiMilitaryMgr.BattleSquadOf(duty[i]) >= 0) {
+                const int h = held.find(duty[i]);
+                if (h >= 0) held.removeAt(uint(h));
                 aiMilitaryMgr.FortLauncherClear(duty[i]); duty.removeAt(uint(i));
             }
         }
@@ -256,7 +322,8 @@ namespace FortLaunchers {
         }
         // the ones here and on order: as the guns die the quota falls, but the group still goes in together
         const int gather = AiMin(Global::FortLaunchers::MaxLaunchers, int(duty.length()) + int(orders.length()));
-        for (uint i = 0; i < duty.length(); ++i) aiMilitaryMgr.FortLauncher(duty[i], site, Global::FortLaunchers::DutyRadius, AiMax(1, gather));
+        Escort();
+        for (uint i = 0; i < duty.length(); ++i) Order1(duty[i], AiMax(1, gather));
     }
 
     // Factory::AiMakeTask, right after the constructors: the next launcher this position is short of.
@@ -264,6 +331,12 @@ namespace FortLaunchers {
     {
         if (!active || !Enabled() || f is null || f.circuitDef is null || ai.frame < retryAt || f.GetBuildProgress() < 1.0f) return null;
         if (int(duty.length()) + int(orders.length()) >= quota) return null;
+        while (losses.length() > 0 && ai.frame - losses[0] > Global::FortLaunchers::LossWindowSeconds * SECOND) { losses.removeAt(0); lossLogged = false; }
+        if (int(losses.length()) >= Global::FortLaunchers::MaxLosses) {
+            if (!lossLogged) Log(losses.length() + " launchers lost and no gun killed: no new one for " + (Global::FortLaunchers::LossWindowSeconds - (ai.frame - losses[0]) / SECOND) + " s");
+            lossLogged = true;
+            return null;
+        }
         const string lab = f.circuitDef.GetName();
         const bool bot = UnitHelpers::IsT2BotLab(lab);
         if ((!bot && !UnitHelpers::IsT2VehicleLab(lab)) || Lifecycle::IsRetiring(f)) return null;
@@ -302,7 +375,8 @@ namespace FortLaunchers {
             if (!active) return false;
             ++built;
             Join(u, "built");
-            aiMilitaryMgr.FortLauncher(u.id, site, Global::FortLaunchers::DutyRadius, AiMin(Global::FortLaunchers::MaxLaunchers, int(duty.length()) + int(orders.length())));
+            Hold(u);
+            Order1(u.id, AiMin(Global::FortLaunchers::MaxLaunchers, int(duty.length()) + int(orders.length())));
             return true;
         }
         return false;
@@ -313,6 +387,9 @@ namespace FortLaunchers {
         const int i = duty.find(u.id);
         if (i < 0) return;
         duty.removeAt(uint(i));
+        const int h = held.find(u.id);
+        if (h >= 0) held.removeAt(uint(h));
+        losses.insertLast(ai.frame);
         aiMilitaryMgr.FortLauncherClear(u.id);
         Log((u.circuitDef is null ? "launcher" : u.circuitDef.GetName()) + " " + u.id + " lost at " + At(u.GetPos(ai.frame)) + ": " + duty.length() + "/" + quota + " left");
     }

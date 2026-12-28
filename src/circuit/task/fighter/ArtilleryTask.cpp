@@ -2506,6 +2506,19 @@ static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMi
 	// Going in for a target that is not in reach yet: a lesser one in reach does not stop it.
 	if ((st.fortMode == 3) && (st.fortGo >= 0) && (here.e != nullptr) && (here.tier > 0) && (distant.e != nullptr)
 		&& (distant.e->GetId() == st.fortTarget) && (frame < st.fortInUntil)) here = Pick();
+	// Waiting for its escort: stays at the rally whatever else there is to shell further out.
+	if ((duty->hold.x >= 0.f) && (here.e == nullptr)) {
+		if (st.fortMode != 5) ArtyFortRelease(unit, st);
+		if ((pos.SqDistance2D(duty->hold) > SQUARE(200.f)) && ((st.fortMode != 5) || (frame >= st.fortOrderUntil))) {
+			st.fortOrderUntil = frame + FRAMES_PER_SEC * 3;
+			if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();
+			TRY_UNIT(circuit, unit,
+				unit->CmdMoveTo(duty->hold, 0, frame + FRAMES_PER_SEC * 20);
+			)
+		}
+		st.fortMode = 5;
+		return true;
+	}
 	CEnemyInfo* target = (here.e != nullptr) ? here.e : distant.e;
 	if (target == nullptr) {
 		if (st.fortMode != 0) {
@@ -2706,12 +2719,7 @@ static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMi
 	}
 
 	// In and out together.
-	// In reach under a gun already, and loaded: it shoots before it backs out, instead of walking off unfired.
-	if ((st.fortGo < 0) && (here.e != nullptr) && loaded && !st.fortHurt) {
-		st.fortGo = frame;
-		st.fortInUntil = -1;
-		st.fortOrderUntil = -1;
-	}
+	// On the way to the wait spot it does not stop to shoot in a gun's reach: Thanatos and Arbiters that did died there.
 	if (st.fortGo >= 0) {
 		auto l = info.leaveByDef.find(cdef->GetId());
 		const int leave = (l != info.leaveByDef.end()) ? l->second : info.leaveFrames;
