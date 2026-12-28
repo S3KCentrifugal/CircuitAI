@@ -840,6 +840,11 @@ public:
 		float fortHealth = 0.f;   // at the last step
 		int fortHitUntil = -1;    // hit at a spot called safe: it counts as in reach until then
 		bool fortHurt = false;    // below hurt_health: stays out of the guns' reach
+		int fortCompany = 0, fortCompanyFrame = -1;   // friendly fighters beside it, counted twice a second
+		float fortCompanyLead = 0.f;   // how much nearer to the position it is than the second nearest of them
+		int fortCompanySince = -1;     // the state (enough or not) changed at
+		bool fortOutnumbered = false;
+		bool fortCompanyOk = true, fortBack = false;   // fortBack: on its way to the rally, or there, for want of company
 		bool fortFire = false;    // fire state set to hold by the duty (restore on release)
 		springai::AIFloat3 spot;
 		std::unordered_map<int, int> skipUntil;  // enemy id -> frame (done prep targets, sniped threats)
@@ -862,14 +867,24 @@ public:
 		float hitMargin = 150.f;       // hit within this of a gun's true reach: the gun reaches it after all
 		int hitFrames = FRAMES_PER_SEC * 20;
 		int leaveFrames = 20;          // after its shot, back out of a gun's reach (one-rocket launchers)
+		// Owner 2026-12-27 "doesn't send in the anti-static artillery recklessly": friendly armed ground units (no
+		// artillery, no builders) it needs beside it to be out there at all, and to be level with to go further.
+		int companyMin = 2;
+		float companyRadius = 900.f;
+		float companyLead = 150.f;     // it may be this much nearer to its target than the second nearest of them
+		float companyThreatRadius = 1300.f;   // armed mobile enemies this near ...
+		float companyOutnumbered = 1.5f;      // ... worth this many times all its armed friends: as good as no company
+		int companyLostFrames = FRAMES_PER_SEC * 2;    // this long without them: back to its rally
+		int companyBackFrames = FRAMES_PER_SEC * 3;    // this long with them again: it goes on
 		std::unordered_map<CCircuitDef::Id, int> leaveByDef;   // salvo launchers need longer
 		std::unordered_map<CCircuitDef::Id, int> ghostVolleys; // blind volleys per unit at a static that went dark
 	};
 	struct SFortDuty {
 		springai::AIFloat3 site;
-		float radius = 1000.f;
+		float radius = 1000.f;         // 0: no position, ordinary artillery targets under the same company rule
 		int gather = 1;                // launchers that go in together when the stand is inside a gun's reach
-		springai::AIFloat3 hold = -RgtVector;   // x >= 0: waits here for its escort, and only fires at statics in reach
+		springai::AIFloat3 hold = -RgtVector;   // x >= 0: its rally; it goes back there when it has no company
+		bool isHeld = false;           // waits at the rally for its escort, and only fires at statics in reach
 	};
 	const SFortInfo& GetFortInfo() const { return fortInfo; }
 	const std::unordered_map<int, SFortDuty>& GetFortDuties() const { return fortDuties; }
@@ -878,9 +893,11 @@ public:
 		return (fortInfo.isEnabled && (it != fortDuties.end())) ? &it->second : nullptr;
 	}
 	void SetFortDuty(int unitId, const SFortDuty& duty) { fortDuties[unitId] = duty; }
-	void HoldFortDuty(int unitId, const springai::AIFloat3& at) {
+	void HoldFortDuty(int unitId, const springai::AIFloat3& at, bool isHeld) {
 		auto it = fortDuties.find(unitId);
-		if (it != fortDuties.end()) it->second.hold = at;
+		if (it == fortDuties.end()) return;
+		it->second.hold = at;
+		it->second.isHeld = isHeld;
 	}
 	void ClearFortDuty(int unitId) { fortDuties.erase(unitId); }
 	SArtySnipeState& GetArtySnipeState(int unitId, int frame);

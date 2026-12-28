@@ -23,6 +23,7 @@
 #include "unit/enemy/ArtyField.h"
 #include "map/MapManager.h"
 #include "unit/CircuitUnit.h"
+#include "task/fighter/RangedWorld.h"
 #include "unit/ally/AllyTeam.h"
 #include "CircuitAI.h"
 #include "util/Utils.h"
@@ -2412,6 +2413,52 @@ static int FortCover(CCircuitAI* circuit, const std::vector<FortGunAt>& guns, co
 	return n;
 }
 
+// Friendly armed ground units beside a fort launcher that can fight what comes at it: no artillery, builders, AA or
+// commanders. O(friendly units) twice a second per launcher on duty.
+static void FortCountCompany(CCircuitAI* circuit, CCircuitUnit* unit, CMilitaryManager::SArtySnipeState& st,
+		const CMilitaryManager::SFortInfo& info, const AIFloat3& pos, const AIFloat3& site, int frame)
+{
+	if ((st.fortCompanyFrame >= 0) && (frame - st.fortCompanyFrame < FRAMES_PER_SEC / 2)) return;
+	st.fortCompanyFrame = frame;
+	int count = 0;
+	float own = unit->GetCircuitDef()->GetCostM(), foes = 0.f;
+	float first = 1e30f, second = 1e30f;   // distances to the position
+	circuit->UpdateFriendlyUnits();
+	for (const auto& kv : circuit->GetFriendlyUnits()) {
+		CAllyUnit* f = kv.second;
+		if ((f == nullptr) || (kv.first == unit->GetId())) continue;
+		const CCircuitDef* d = f->GetCircuitDef();
+		if ((d == nullptr) || d->IsAbleToFly() || !d->HasSurfToLand()) continue;
+		const AIFloat3& p = f->GetPos(frame);
+		if (p.SqDistance2D(pos) > SQUARE(info.companyRadius)) continue;
+		own += d->GetCostM();
+		if (!d->IsMobile() || d->IsBuilder() || d->IsRoleComm() || d->IsRoleArty()) continue;
+		++count;
+		const float s = p.distance2D(site);
+		if (s < first) { second = first; first = s; }
+		else if (s < second) second = s;
+	}
+	st.fortCompany = count;
+	st.fortCompanyLead = ((info.companyMin > 1) ? second : first) - pos.distance2D(site);
+	if ((info.companyOutnumbered > 0.f) && (count >= info.companyMin)) {
+		auto world = circuit->GetMilitaryManager()->GetRangedWorld();
+		world->Refresh();  // idempotent per frame
+		std::vector<int> nearby;
+		world->Nearby(pos, info.companyThreatRadius, nearby);
+		const auto& contacts = world->Contacts();
+		for (int i : nearby) {
+			const auto& c = contacts[i];
+			if ((c.def != nullptr) && c.armed && c.mobile && !c.ghost && !c.def->IsAbleToFly()) foes += c.def->GetCostM();
+		}
+	}
+	st.fortOutnumbered = foes > own * info.companyOutnumbered;
+	const bool ok = (count >= info.companyMin) && !st.fortOutnumbered;
+	if ((ok != st.fortCompanyOk) || (st.fortCompanySince < 0)) st.fortCompanySince = frame;
+	st.fortCompanyOk = ok;
+	if (!ok && (frame - st.fortCompanySince >= info.companyLostFrames)) st.fortBack = true;
+	else if (ok && (frame - st.fortCompanySince >= info.companyBackFrames)) st.fortBack = false;
+}
+
 static void ArtyFortRelease(CCircuitUnit* unit, CMilitaryManager::SArtySnipeState& st)
 {
 	if (st.fortFire) {
@@ -2506,18 +2553,29 @@ static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMi
 	// Going in for a target that is not in reach yet: a lesser one in reach does not stop it.
 	if ((st.fortMode == 3) && (st.fortGo >= 0) && (here.e != nullptr) && (here.tier > 0) && (distant.e != nullptr)
 		&& (distant.e->GetId() == st.fortTarget) && (frame < st.fortInUntil)) here = Pick();
-	// Waiting for its escort: stays at the rally whatever else there is to shell further out.
-	if ((duty->hold.x >= 0.f) && (here.e == nullptr)) {
-		if (st.fortMode != 5) ArtyFortRelease(unit, st);
-		if ((pos.SqDistance2D(duty->hold) > SQUARE(200.f)) && ((st.fortMode != 5) || (frame >= st.fortOrderUntil))) {
+	// Its company, and the way back to the rally without it (or while the script holds it for its escort).
+	FortCountCompany(circuit, unit, st, info, pos, duty->site, frame);
+	const bool atRally = pos.SqDistance2D(duty->hold) < SQUARE(400.f);
+	if ((duty->hold.x >= 0.f) && (duty->isHeld || st.fortBack) && ((here.e == nullptr) || !atRally)) {
+		const int mode = duty->isHeld ? 5 : 7;
+		if ((st.fortMode != mode) && (st.fortMode != 0)) {
+			if (mode == 7) circuit->LOG("FORT: %s %i at (%.0f, %.0f) has %i fighter(s) beside it%s: back to (%.0f, %.0f)", cdef->GetDef()->GetName(),
+					unit->GetId(), pos.x, pos.z, st.fortCompany, st.fortOutnumbered ? ", outnumbered" : "", duty->hold.x, duty->hold.z);
+			ArtyFortRelease(unit, st);
+		}
+		if ((pos.SqDistance2D(duty->hold) > SQUARE(200.f)) && ((st.fortMode != mode) || (frame >= st.fortOrderUntil))) {
 			st.fortOrderUntil = frame + FRAMES_PER_SEC * 3;
 			if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();
 			TRY_UNIT(circuit, unit,
 				unit->CmdMoveTo(duty->hold, 0, frame + FRAMES_PER_SEC * 20);
 			)
 		}
-		st.fortMode = 5;
+		st.fortMode = mode;
 		return true;
+	}
+	if (duty->radius <= 0.f) {   // between positions: ordinary artillery work
+		if ((st.fortMode != 0) || st.fortFire) ArtyFortRelease(unit, st);
+		return false;
 	}
 	CEnemyInfo* target = (here.e != nullptr) ? here.e : distant.e;
 	if (target == nullptr) {
@@ -2525,7 +2583,16 @@ static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMi
 			circuit->LOG("FORT: %s %i has no static left at (%.0f, %.0f)", cdef->GetDef()->GetName(), unit->GetId(), duty->site.x, duty->site.z);
 			ArtyFortRelease(unit, st);
 		}
-		return false;
+		// The script still has it on the position (the guns are out of sight): it does not wander off to other targets.
+		if (duty->hold.x < 0.f) return false;
+		if (frame >= st.fortOrderUntil) {
+			st.fortOrderUntil = frame + FRAMES_PER_SEC * 3;
+			if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();
+			TRY_UNIT(circuit, unit,
+				unit->CmdMoveTo(pos, 0, frame + FRAMES_PER_SEC * 5);
+			)
+		}
+		return true;
 	}
 
 	// The duty owns the launcher: no snipe group, live pick or lock keeps an order of its own.
@@ -2649,6 +2716,18 @@ static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMi
 	}
 	const bool hotHere = hit || (FortCover(circuit, guns, pos, info.outMargin) > 0);
 	auto move = [&](const AIFloat3& to, int mode) {
+		// Not ahead of its company: it stands until they are level with it. Never while it is hit or in a gun's reach.
+		if ((info.companyMin > 0) && (st.fortCompanyLead > info.companyLead) && !hotHere && (to.SqDistance2D(tp) < pos.SqDistance2D(tp))) {
+			if ((st.fortMode != 6) || (frame >= st.fortOrderUntil)) {
+				st.fortOrderUntil = frame + FRAMES_PER_SEC * 2;
+				if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();
+				TRY_UNIT(circuit, unit,
+					unit->CmdMoveTo(pos, 0, frame + FRAMES_PER_SEC * 4);
+				)
+			}
+			st.fortMode = 6;
+			return true;
+		}
 		if ((st.fortMode != mode) || (frame >= st.fortOrderUntil)) {
 			st.fortOrderUntil = frame + FRAMES_PER_SEC * 2;
 			if (unit->GetTravelAct() != nullptr) unit->GetTravelAct()->StateWait();

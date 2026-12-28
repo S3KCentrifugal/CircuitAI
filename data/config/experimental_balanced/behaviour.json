@@ -1073,6 +1073,18 @@
 			"hurt_health": 0.5,           // below this (one trip in costs a Thanatos up to 40%) a launcher waits outside the guns' reach until repaired
 			"hit_margin": 150,            // hit at a spot called safe, this near a gun's true reach: in and out from there ...
 			"hit_seconds": 20,            // ... for this long after the last hit
+			// Owner 2026-12-27: never alone. Friendly armed ground units (no artillery, builders, AA, commanders) within
+			// company_radius it needs beside it; without them for company_lost_seconds it goes back to its rally until
+			// they are there again for company_back_seconds. It never leads the second nearest of them by company_lead.
+			"company_min": 2,
+			"company_radius": 900,
+			"company_lead": 150,
+			// armed mobile enemies in sight or on radar within company_threat_radius worth this many times all its armed
+			// friends within company_radius: as good as no company
+			"company_threat_radius": 1300,
+			"company_outnumbered": 1.5,
+			"company_lost_seconds": 2,
+			"company_back_seconds": 3,
 			"leave_seconds": 0.7,         // back out this long after the shot
 			"leave_seconds_by_unit": {"leghrk": 1.8},   // Thanatos: six rockets over 1.5 s
 			// blind volleys per launcher at a static that went out of sight (at least; Gauntlet 3050 health)

@@ -156,6 +156,8 @@ namespace Factory {
         // owner, 2026-12-27: 1 to 3 rocket artillery for the squad facing enemy static artillery, before its fighters (fort_launchers.as)
         IUnitTask@ fortLauncher = FortLaunchers::Produce(u);
         if (fortLauncher !is null) return fortLauncher;
+        IUnitTask@ fortEscort = RocketArtyEscort::ForFort(u);   // and their escort: they do not leave without it
+        if (fortEscort !is null) return fortEscort;
         IUnitTask@ defensive = DefensiveGroups::FactoryTask(u);
         if (defensive !is null) return defensive;
 		// owner, 2026-12-01: a T2 factory stood 2 min -> T1 bot/vehicle labs build only constructors,

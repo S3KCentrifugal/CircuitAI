@@ -73,6 +73,8 @@ namespace RocketArtyEscort {
         array<int> slots;          // def ids still to come out of the plant
         array<string> slotNames;   // their names, for the cap holds
         AIFloat3 rally;
+        bool fort = false;         // for fort_launchers.as
+        array<string> todo;        // fort: not ordered yet; handed out one per factory ask
     }
 
     array<int> arty;           // our finished escortable launchers (index)
@@ -182,27 +184,50 @@ namespace RocketArtyEscort {
             for (uint i = 0; i < ids.length(); ++i) if (aiMilitaryMgr.BattleSquadFollows(escorts[s], ids[i])) return escorts[s];
         return -1;
     }
+    // Factory, before the squads' own recruits: the escort of launchers that wait for one.
+    IUnitTask@ ForFort(CCircuitUnit@ u) {
+        Gather@ g = u is null ? null : ByPlant(u.id);
+        if (g !is null && g.fort && g.todo.length() > 0) return Next(g, u);
+        return FortLaunchers::held.length() > 0 && EscortState(FortLaunchers::held) == 0 ? FactoryMakeTask(u) : null;
+    }
     int EscortState(const array<int> &in ids) {   // 0 none, 1 gathering, 2 launched
         const int s = SquadOf(ids);
-        return s < 0 ? 0 : (s == vehGather.squad || s == botGather.squad) ? 1 : 2;
+        if (s < 0) return 0;
+        if (s == vehGather.squad || s == botGather.squad) return 1;
+        if (aiMilitaryMgr.BattleSquadArmed(s) >= Global::FortLaunchers::LaunchEscorts) return 2;
+        aiMilitaryMgr.BattleSquadRelease(s);   // too few of them are left: a new escort
+        const int k = escorts.find(s);
+        if (k >= 0) escorts.removeAt(uint(k));
+        return 0;
     }
     void Attach(CCircuitUnit@ u, const array<int> &in with) {
         const int s = SquadOf(with);
         if (s >= 0 && aiMilitaryMgr.BattleSquadFollow(s, u))
             GenericHelpers::LogUtil("[RocketEscort] squad " + s + " also escorts " + u.circuitDef.GetName() + " " + u.id, 1);
     }
-    void LaunchFor(const array<int> &in ids) {
-        const int s = SquadOf(ids);
-        if (s < 0) return;
-        if (s == vehGather.squad) { vehGather.deadline = ai.frame; UpdateOne(@vehGather); }
-        else if (s == botGather.squad) { botGather.deadline = ai.frame; UpdateOne(@botGather); }
-    }
-
     // Give back the cap holds of everything still owed. O(slots).
     void Drop(Gather@ g) {
         SquadUtility::UnholdAll(g.slotNames);
         g.slots.resize(0);
         g.slotNames.resize(0);
+        g.todo.resize(0);
+    }
+
+    // The next unit of a fort escort. One at a time: in the plant's queue they waited behind every recruit a defensive
+    // squad asked for, and the launchers stood at the rally for 18 minutes (arena 12-27).
+    IUnitTask@ Next(Gather@ g, CCircuitUnit@ u) {
+        while (g.todo.length() > 0) {
+            const string name = g.todo[0];
+            g.todo.removeAt(0);
+            CCircuitDef@ d = ai.GetCircuitDef(name);
+            IUnitTask@ t = null;
+            if (d !is null && d.IsAvailable(ai.frame))
+                @t = aiFactoryMgr.Enqueue(TaskS::Recruit(Task::RecruitType::FIREPOWER, Task::Priority::HIGH, d, u.GetPos(ai.frame), 64.f), true);
+            if (t !is null) return t;
+            const int k = g.slotNames.find(name);   // cannot be had: not waited for
+            if (k >= 0) { SquadUtility::Unhold(name); g.slots.removeAt(uint(k)); g.slotNames.removeAt(uint(k)); }
+        }
+        return null;
     }
 
     // Queue `count` of `name` at plant `u` for gather `g`, cap lifted; returns the first task, the count through `queued`.
@@ -214,6 +239,11 @@ namespace RocketArtyEscort {
         // lift the cap first (headless 12-06: Prophet sat at its unit cap, so IsAvailable refused it and Armada groups had no radar)
         SquadUtility::Hold(d, count);
         if (!d.IsAvailable(ai.frame)) { for (int i = 0; i < count; ++i) SquadUtility::Unhold(name); return null; }
+        if (g.fort) {
+            for (int i = 0; i < count; ++i) { g.slots.insertLast(d.id); g.slotNames.insertLast(name); g.todo.insertLast(name); }
+            queued = count;
+            return null;
+        }
         for (int i = 0; i < count; ++i) {
             IUnitTask@ r = aiFactoryMgr.Enqueue(TaskS::Recruit(Task::RecruitType::FIREPOWER, Task::Priority::HIGH, d, at, 64.f));
             if (r is null) { SquadUtility::Unhold(name); continue; }
@@ -268,7 +298,7 @@ namespace RocketArtyEscort {
         if (g.squad < 0) return null;
         ++groups;
         escorts.insertLast(g.squad);
-        g.plantId = u.id; g.started = ai.frame;
+        g.plantId = u.id; g.started = ai.frame; g.fort = fort;
         g.slots.resize(0); g.slotNames.resize(0);
         string guns = "";
         int followed = 0, want = 0;
@@ -292,6 +322,7 @@ namespace RocketArtyEscort {
             if (first is null) @first = r;
             if (n > 0) support += (support == "" ? "" : ", ") + kinds[k];
         }
+        if (g.fort) @first = Next(g, u);
         int gather = AiMin(AiMax(30, Global::RocketArtyEscort::GatherMaxSeconds),
             AiMax(30, Global::RocketArtyEscort::GatherSeconds) + int(g.slots.length()) * AiMax(0, Global::RocketArtyEscort::GatherPerUnitSeconds));
         if (fort) gather = AiMin(gather, Global::FortLaunchers::EscortGatherSeconds);
@@ -328,6 +359,17 @@ namespace RocketArtyEscort {
             return;
         }
         if (g.slots.length() > 0 && ai.frame < g.deadline) return;
+        if (g.fort && aiMilitaryMgr.BattleSquadArmed(g.squad) < Global::FortLaunchers::LaunchEscorts) {
+            // never without fighters: wait on for the ones on order, or start over when none is
+            if (g.slots.length() > 0 && ai.frame - g.started < 3 * Global::FortLaunchers::EscortGatherSeconds * SECOND) { g.deadline = ai.frame + 10 * SECOND; return; }
+            GenericHelpers::LogUtil("[RocketEscort] squad " + g.squad + ": no fighters came, starts over", 1);
+            Drop(g);
+            aiMilitaryMgr.BattleSquadRelease(g.squad);
+            const int k = escorts.find(g.squad);
+            if (k >= 0) escorts.removeAt(uint(k));
+            g.squad = -1;
+            return;
+        }
         if (alive <= 0) {
             Drop(g);
             aiMilitaryMgr.BattleSquadRelease(g.squad);

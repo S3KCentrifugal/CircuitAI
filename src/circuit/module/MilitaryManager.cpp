@@ -914,6 +914,13 @@ void CMilitaryManager::ReadConfig()
 		fortInfo.hitMargin = std::max(0.f, fortCfg.get("hit_margin", 150.f).asFloat());
 		fortInfo.hitFrames = frames("hit_seconds", 20.f);
 		fortInfo.leaveFrames = frames("leave_seconds", 0.7f);
+		fortInfo.companyMin = std::max(0, fortCfg.get("company_min", 2).asInt());
+		fortInfo.companyRadius = std::max(100.f, fortCfg.get("company_radius", 900.f).asFloat());
+		fortInfo.companyLead = std::max(0.f, fortCfg.get("company_lead", 150.f).asFloat());
+		fortInfo.companyThreatRadius = std::max(0.f, fortCfg.get("company_threat_radius", 1300.f).asFloat());
+		fortInfo.companyOutnumbered = std::max(0.f, fortCfg.get("company_outnumbered", 1.5f).asFloat());
+		fortInfo.companyLostFrames = frames("company_lost_seconds", 2.f);
+		fortInfo.companyBackFrames = frames("company_back_seconds", 3.f);
 		const Json::Value& leave = fortCfg["leave_seconds_by_unit"];
 		const Json::Value& ghosts = fortCfg["ghost_volleys"];
 		for (CCircuitDef& d : circuit->GetCircuitDefs()) {

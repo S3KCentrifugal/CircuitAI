@@ -22,10 +22,12 @@ namespace Global { namespace FortLaunchers {
     int TicketGraceSeconds = 10;     // an order that ended without its unit is dropped after this
     float ArriveRadius = 5000.0f;    // a free launcher of ours this near the position is taken for it before one is built
     int SquadWaitSeconds = 60;       // a squad called under those guns waits this long for the first launcher while one is on order
-    bool WaitForEscort = true;       // with no squad of ours there, the launchers go together with an escort
-    int HoldSeconds = 150;           // from the first launcher out
+    bool WaitForEscort = true;       // the launchers go together with an escort of their own, never without
+    int HoldSeconds = 150;           // from the first launcher out they wait this long for the ones still on order
+    int ReturnSeconds = 45;          // launchers that came back for want of company wait at least this long
     int MinEscorts = 3;              // tanks or bots in that escort, more only with more launchers
-    int EscortGatherSeconds = 110;   // the escort launches with what it has after this
+    int EscortGatherSeconds = 110;   // the escort launches with what it has after this, but not below LaunchEscorts
+    int LaunchEscorts = 2;
     int MaxLosses = 4;               // launchers lost in LossWindowSeconds with no gun killed: no new ones
     int LossWindowSeconds = 300;
     int LogSeconds = 30;
