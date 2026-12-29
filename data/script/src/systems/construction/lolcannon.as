@@ -2471,18 +2471,19 @@ namespace LolCannon {
         CCircuitUnit@ g = (l.gunId < 0) ? null : ai.GetTeamUnit(l.gunId);
         return (g !is null && g.circuitDef is Gun()) ? g : null;
     }
-    // Once the site's own reservations are let go: the ground its cannon needs stays held KeepSiteSeconds, so none of
-    // our other builds lands on it meanwhile
+    // Before the site's own reservations are let go: the cannon's own reservation is kept by the remembered site for
+    // KeepSiteSeconds. Never released and taken again: the clearance the turrets and storages beside it ask for
+    // (block_map.json yards) refuses a new reservation there (All That Smolders tests 12-28: 8 of 19 turrets stood
+    // and the cannon's empty ground was refused six times).
     void HoldLeftGround()
     {
-        CCircuitDef@ gun = Gun();
-        if (gun is null || leftSites.length() == 0) return;
+        if (gunRes < 0 || leftSites.length() == 0) return;
         LeftSite@ l = leftSites[leftSites.length() - 1];
         if (l.at != ai.frame || l.hold >= 0 || LeftGun(l) !is null) return;
-        const bool layoutOn = aiTerrainMgr.IsLayoutEnabled();
-        if (!layoutOn && !aiTerrainMgr.SetLayoutEnabled(true)) return;
-        if (aiTerrainMgr.CanReserveBuilding(gun, l.site, l.facing)) l.hold = aiTerrainMgr.ReserveBuilding(gun, l.site, l.facing);
-        if (!layoutOn) aiTerrainMgr.SetLayoutEnabled(false);
+        const int state = aiTerrainMgr.GetReservationState(gunRes);
+        if (state == 0) { l.hold = gunRes; gunRes = -1; }
+        GenericHelpers::LogUtil("[LolCannon] the cannon's ground at (" + int(l.site.x) + ", " + int(l.site.z) + ") "
+            + (state == 0 ? "stays ours for " + Global::LolCannon::KeepSiteSeconds + " s" : "is let go: its slot is in state " + state), 1);
     }
     void ExpireLeft()
     {
@@ -2525,14 +2526,17 @@ namespace LolCannon {
             gunRes = -1; turretRes.resize(0); storeRes.resize(0);
             CCircuitUnit@ g = LeftGun(l);
             const bool frame = g !is null;
-            if (l.hold >= 0) { aiTerrainMgr.ReleaseReservation(l.hold); l.hold = -1; }   // taken again on the next line
+            if (l.hold >= 0 && !frame && aiTerrainMgr.GetReservationState(l.hold) == 0) gunRes = l.hold;   // still ours
+            else if (l.hold >= 0) aiTerrainMgr.ReleaseReservation(l.hold);
+            const bool held = gunRes >= 0;
+            l.hold = -1;
             string refusal = "";
-            if (!frame) {
+            if (!frame && !held) {
                 array<int> none;
                 string allies;
                 refusal = aiTerrainMgr.ClearedReserveBlock(gun, site, facing, none, false, allies);
             }
-            if (!frame && aiTerrainMgr.CanReserveBuilding(gun, site, facing)) gunRes = aiTerrainMgr.ReserveBuilding(gun, site, facing);
+            if (!frame && !held && aiTerrainMgr.CanReserveBuilding(gun, site, facing)) gunRes = aiTerrainMgr.ReserveBuilding(gun, site, facing);
             int have = 0;
             for (uint k = 0; k < turretPos.length(); ++k) {
                 int id = -1;
@@ -2545,7 +2549,8 @@ namespace LolCannon {
                     ? aiTerrainMgr.ReserveBuilding(st, storePos[k], facing) : -1);
             const bool ok = (frame || gunRes >= 0) && have >= Global::LolCannon::MinTurrets;
             if (!ok) {
-                if (gunRes >= 0) aiTerrainMgr.ReleaseReservation(gunRes);
+                if (held) l.hold = gunRes;
+                else if (gunRes >= 0) aiTerrainMgr.ReleaseReservation(gunRes);
                 gunRes = -1;
                 ReleaseAll(turretRes); ReleaseAll(storeRes);
                 turretRes.resize(0); storeRes.resize(0);
@@ -3413,11 +3418,11 @@ namespace LolCannon {
         siteRepairs.resize(0);
         for (uint k = 0; k < turretTask.length(); ++k) if (turretTask[k] !is null && !turretTask[k].IsDead()) aiBuilderMgr.AbortTask(turretTask[k]);
         for (uint k = 0; k < storeTask.length(); ++k) if (storeTask[k] !is null && !storeTask[k].IsDead()) aiBuilderMgr.AbortTask(storeTask[k]);
+        HoldLeftGround();
         if (gunRes >= 0) aiTerrainMgr.ReleaseReservation(gunRes);
         gunRes = -1;
         ReleaseAll(turretRes); ReleaseAll(storeRes);
         turretRes.resize(0); storeRes.resize(0);
-        HoldLeftGround();
         const AIFloat3 old = site;
         // owner 2026-12-15: the next site stands nearer home than this one (StepBackElmos), never further forward
         const float oldHome = sqrt(MapHelpers::SqDist(old, Home()));
@@ -5031,6 +5036,7 @@ namespace LolCannon {
         for (uint k = 0; k < mine.length(); ++k) AbortIfLive(mine[k]);
         mine.resize(0);
         // the ground held for the program
+        if (was == BUILD) HoldLeftGround();
         if (gunRes >= 0) aiTerrainMgr.ReleaseReservation(gunRes);
         gunRes = -1;
         ReleaseAll(turretRes); ReleaseAll(storeRes);
@@ -5049,7 +5055,6 @@ namespace LolCannon {
             ++idled;
         }
         if (idled > 0) GenericHelpers::LogUtil("[LolCannon] " + idled + " released crew taken off their waits", 2);
-        if (was == BUILD) HoldLeftGround();
         if (was == BUILD && !rebuild) failedSites.insertLast(site);   // the next program starts elsewhere
         rebuild = false;
         moveBack = false; forceMove = false; casualtyMove = false;
