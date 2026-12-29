@@ -28,7 +28,39 @@ namespace CommanderGroup {
         const float share=Global::RoleSettings::Front::FusionSeatBankShare;
         return share>0 && aiEconomyMgr.metal.storage>0 && aiEconomyMgr.metal.current>=share*aiEconomyMgr.metal.storage;
     }
-    bool HoldT2() { return NoFusion() && !(members[0]<0 && (bankSeat || BankFull())); }
+    // Front::FusionSeatProgress: seat 0 opens while the first fusion's frame is at least this far built. Reactor
+    // orders are recorded as they are added; the check reads at most the few open ones.
+    array<IUnitTask@> reactorTasks;
+    int frameLog=-100000;
+    void TaskAdded(IUnitTask@ task) {
+        if(Global::AISettings::Role!=AiRole::FRONT || task is null) return;
+        IBuilderTask@ b=cast<IBuilderTask>(task);
+        if(b is null || b.buildDef is null || FrontEcoPad::Reactors.find(b.buildDef.GetName())<0) return;
+        if(reactorTasks.findByRef(task)<0) reactorTasks.insertLast(task);
+    }
+    float ReactorProgress() {
+        float best=0;
+        for(int i=int(reactorTasks.length())-1;i>=0;--i) {
+            IUnitTask@ t=reactorTasks[i];
+            if(t is null || t.IsDead()) {reactorTasks.removeAt(uint(i));continue;}
+            IBuilderTask@ b=cast<IBuilderTask>(t);
+            CCircuitUnit@ frame=(b is null)?null:b.target;
+            if(frame !is null) best=AiMax(best,frame.GetBuildProgress());
+        }
+        return best;
+    }
+    bool FusionFramed() {
+        const float need=Global::RoleSettings::Front::FusionSeatProgress;
+        if(need>=1.f) return false;
+        const float progress=ReactorProgress();
+        if(progress<need) return false;
+        if(ai.frame-frameLog>=300*SECOND) {
+            frameLog=ai.frame;
+            GenericHelpers::LogUtil("[CommanderGroup] seat 0 open: first fusion "+int(progress*100)+"% built",1);
+        }
+        return true;
+    }
+    bool HoldT2() { return NoFusion() && !(members[0]<0 && (bankSeat || BankFull() || FusionFramed())); }
     bool Eligible(CCircuitUnit@ unit) {
         return unit !is null && !unit.circuitDef.IsAbleToFly()
             && !Team::Ferry::IsGift(unit.id) && !Team::Recovery::IsGift(unit.id);
@@ -160,7 +192,7 @@ namespace CommanderGroup {
         if(t2.find(name)>=0) {
             seat=CommanderGroupMath::Admission(ai.GetTeamUnit(economy)!is null,members,desired);
             if(seat==-2) {economy=unit.id;aiTerrainMgr.SetLayoutInt("front.group.economy",economy);return false;}
-            if(seat>=0 && NoFusion() && !(seat==0 && bankSeat)) {
+            if(seat>=0 && NoFusion() && !(seat==0 && (bankSeat || FusionFramed()))) {
                 GenericHelpers::LogUtil("[CommanderGroup] T2 "+name+" "+unit.id+" not admitted to seat "+seat+": no fusion stands yet",1);
                 return false;
             }
@@ -235,7 +267,7 @@ namespace CommanderGroup {
             @recruits[seat]=task;
             if(task !is null && seat==0 && NoFusion()) {bankSeat=true;bankSeatEnded=-1;}
             if(task !is null) GenericHelpers::LogUtil("[CommanderGroup] recruit seat="+seat+" def="+def.GetName()
-                +(seat==0 && bankSeat?" (no fusion yet, metal "+int(aiEconomyMgr.metal.current)+" of "+int(aiEconomyMgr.metal.storage)+")":""),1);
+                +(seat==0 && bankSeat?" (no fusion yet, frame "+int(ReactorProgress()*100)+"%, metal "+int(aiEconomyMgr.metal.current)+" of "+int(aiEconomyMgr.metal.storage)+")":""),1);
             return task;
         }
         return null;

@@ -2304,6 +2304,7 @@ namespace Builder {
 		LolCannon::TaskAdded(task);   // owner, 2026-10-21: a lolcannon outside its program is aborted
 		T3Unstick::TaskAdded(task);   // the engine's self-reclaim of a stuck T3 is aborted (owner, 2026-10-20)
 		FrontT2LabCrew::TaskAdded(task);   // owner, 2026-11-23: any live T2 factory order (front_t2_lab_crew.as)
+		CommanderGroup::TaskAdded(task);   // owner, 2026-12-28: reactor frames open seat 0 at Front::FusionSeatProgress
 		if (Global::AISettings::Role == AiRole::FRONT) FrontLayout::Prepare(task);
 		if (Global::AISettings::Role == AiRole::TECH && Global::RoleSettings::Tech::ExperimentalBuild)
 			Invariants::ConstructionAdmitted(task);

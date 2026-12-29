@@ -378,6 +378,9 @@ namespace Front {
             // banked for minutes, no T2 constructor in the group, so its artillery stayed T1). Only the constructor
             // recruited for the seat gets it; others still go to the fusion. 0 = off
             float FusionSeatBankShare = 0.8f;
+            // Owner 2026-12-28: seat 0 also opens once the first fusion's frame is built to this share, so its T2
+            // constructor is out about when the fusion stands; seats 1-2 still wait for a finished fusion. 1.0 = off
+            float FusionSeatProgress = 0.25f;
             int MexUpgradersAllied = 1;   // owner 12-04: at most this many dedicated T2 mex upgraders do allied mexes; the rest go to the eco pad
             float EcoPadDriveBankShare = 0.3f;     // ... when the bank holds this share of the reactor's metal cost
             float EcoPadDriveMetalIncome = 40.0f;  // ... or metal income reaches this
