@@ -29,6 +29,7 @@
 #include "util/Utils.h"
 
 #include "spring/SpringMap.h"
+#include "spring/SpringUnit.h"
 #include "spring/SpringCallback.h"
 
 #include "AISCommands.h"
@@ -2413,6 +2414,36 @@ static int FortCover(CCircuitAI* circuit, const std::vector<FortGunAt>& guns, co
 	return n;
 }
 
+// Does the enemy see a launcher at pos? In sight of any enemy we know the place of (all its units share what one sees),
+// or on its radar: not for a stealthy launcher, nor inside a live friendly jammer (units on radar are fired at, sight or
+// not). A radar we never scouted shows by the hits: a launcher that lost health is on one, unless stealthy or jammed.
+// O(known enemies + friendly units), only while a mobile enemy has it in reach.
+static bool FortSeen(CCircuitAI* circuit, CCircuitUnit* unit, const CMilitaryManager::SFortInfo& info, const AIFloat3& pos,
+		bool isHit, int frame)
+{
+	bool isRadar = isHit;
+	for (const auto& kv : circuit->GetEnemyManager()->GetEnemyUnits()) {
+		auto* e = kv.second;
+		if ((e == nullptr) || e->IsDead() || e->IsNeutral() || e->IsFake()) continue;
+		CCircuitDef* d = e->GetCircuitDef();
+		if ((d == nullptr) || (d->IsMobile() && !e->IsInLOS() && !e->IsInRadar())) continue;
+		const float dist = e->GetPos().distance2D(pos);
+		if (dist < d->GetLosRadius() + info.seenMargin) return true;
+		if (!isRadar) {
+			const float radar = d->GetDef()->GetRadarRadius();
+			isRadar = (radar > 1.f) && (dist < radar + info.seenMargin);
+		}
+	}
+	if (!isRadar || unit->GetCircuitDef()->GetDef()->IsStealth()) return false;
+	for (const auto& kv : circuit->GetFriendlyUnits()) {
+		CAllyUnit* f = kv.second;
+		if ((f == nullptr) || (f->GetCircuitDef() == nullptr)) continue;
+		const float jam = f->GetCircuitDef()->GetDef()->GetJammerRadius() - info.seenMargin;
+		if ((jam > 0.f) && (f->GetPos(frame).SqDistance2D(pos) < SQUARE(jam)) && circuit->GetUnitAPI()->IsActiveSensor(kv.first)) return false;
+	}
+	return true;
+}
+
 // Friendly armed ground units beside a fort launcher that can fight what comes at it: no artillery, builders, AA or
 // commanders. O(friendly units) twice a second per launcher on duty.
 static void FortCountCompany(CCircuitAI* circuit, CCircuitUnit* unit, CMilitaryManager::SArtySnipeState& st,
@@ -2446,13 +2477,29 @@ static void FortCountCompany(CCircuitAI* circuit, CCircuitUnit* unit, CMilitaryM
 		std::vector<int> nearby;
 		world->Nearby(pos, info.companyThreatRadius, nearby);
 		const auto& contacts = world->Contacts();
+		bool isReached = false;
 		for (int i : nearby) {
 			const auto& c = contacts[i];
 			if ((c.def == nullptr) || !c.armed || !c.mobile || c.ghost || c.def->IsAbleToFly()) continue;
 			foes += c.def->GetCostM();
 			if ((info.dangerMargin > 0.f) && (c.pos.SqDistance2D(pos) < SQUARE(c.def->GetMaxRange(CCircuitDef::RangeType::LAND) + info.dangerMargin))) {
-				st.fortDangerUntil = frame + info.dangerFrames;
+				isReached = true;
 			}
+		}
+		const float health = unit->GetUnit()->GetHealth();
+		const bool isHit = health < st.fortSeenHealth - 1.f;
+		st.fortSeenHealth = health;
+		if (isReached) {
+			const bool isSeen = !info.isDangerSeen || FortSeen(circuit, unit, info, pos, isHit, frame);
+			if (isSeen) {
+				st.fortDangerUntil = frame + info.dangerFrames;
+			} else if (!st.fortUnseen) {
+				circuit->LOG("FORT: %s %i goes on at (%.0f, %.0f), a mobile enemy can hit it but not see it",
+						unit->GetCircuitDef()->GetDef()->GetName(), unit->GetId(), pos.x, pos.z);
+			}
+			st.fortUnseen = !isSeen;
+		} else {
+			st.fortUnseen = false;
 		}
 	}
 	st.fortOutnumbered = (info.companyOutnumbered > 0.f) && (foes > own * info.companyOutnumbered);
@@ -2577,13 +2624,13 @@ static bool ArtyFortStep(CCircuitAI* circuit, CCircuitUnit* unit, int frame, CMi
 		st.fortMode = mode;
 		return true;
 	}
-	// A mobile enemy can hit it: behind its fighters, not on towards the guns (arena 12-27: three Ambassadors with their
+	// A mobile enemy can hit it and see it: behind its fighters, not on towards the guns (arena 12-27: three Ambassadors with their
 	// escort walked on into an Incinerator, 2400 short of the guns).
 	if ((duty->hold.x >= 0.f) && (frame < st.fortDangerUntil) && !atRally) {
 		springai::Weapon* gun = unit->GetMainWeapon();
 		if ((here.e == nullptr) || ((gun != nullptr) && (gun->GetReloadFrame() > frame + 15))) {
 			if (st.fortMode != 8) {
-				circuit->LOG("FORT: %s %i steps back from (%.0f, %.0f), a mobile enemy can hit it", cdef->GetDef()->GetName(), unit->GetId(), pos.x, pos.z);
+				circuit->LOG("FORT: %s %i steps back from (%.0f, %.0f), a mobile enemy can hit it and see it", cdef->GetDef()->GetName(), unit->GetId(), pos.x, pos.z);
 				ArtyFortRelease(unit, st);
 			}
 			if ((st.fortMode != 8) || (frame >= st.fortOrderUntil)) {

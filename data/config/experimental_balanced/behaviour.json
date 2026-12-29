@@ -1083,10 +1083,14 @@
 			// friends within company_radius: as good as no company
 			"company_threat_radius": 1300,
 			"company_outnumbered": 1.5,
-			// an armed mobile enemy in sight or on radar can hit it, or nearly (its range + danger_margin): it steps back
+			// an armed mobile enemy can hit it, or nearly (its range + danger_margin), and the enemy sees it: it steps back
 			// towards its rally until none could for danger_seconds. A loaded launcher in reach of its target fires first.
 			"danger_margin": 200,
 			"danger_seconds": 3,
+			// owner 2026-12-28: "can both hit them and see them". Seen = within the sight of a known enemy, or on its radar
+			// and neither stealthy nor in a friendly jammer. seen_margin: added to their ranges, taken off the jammer's.
+			"danger_seen": true,
+			"seen_margin": 100,
 			"company_lost_seconds": 2,
 			"company_back_seconds": 3,
 			"leave_seconds": 0.7,         // back out this long after the shot

@@ -844,7 +844,9 @@ public:
 		float fortCompanyLead = 0.f;   // how much nearer to the position it is than the second nearest of them
 		int fortCompanySince = -1;     // the state (enough or not) changed at
 		bool fortOutnumbered = false;
-		int fortDangerUntil = -1;      // a mobile enemy can hit it: it steps back until this frame
+		int fortDangerUntil = -1;      // a mobile enemy can hit it and see it: it steps back until this frame
+		float fortSeenHealth = -1.f;   // at the last count: a loss with no known radar in reach still means seen
+		bool fortUnseen = false;       // in reach of a mobile enemy that does not see it (log)
 		bool fortCompanyOk = true, fortBack = false;   // fortBack: on its way to the rally, or there, for want of company
 		bool fortFire = false;    // fire state set to hold by the duty (restore on release)
 		springai::AIFloat3 spot;
@@ -877,6 +879,10 @@ public:
 		float companyOutnumbered = 1.5f;      // ... worth this many times all its armed friends: as good as no company
 		float dangerMargin = 200.f;           // steps back from an armed mobile enemy this near its weapon range; 0: never
 		int dangerFrames = FRAMES_PER_SEC * 3;   // ... until none was for this long
+		// Owner 2026-12-28 "when a mobile enemy can both hit them and see them. We have jammers, and some of the rocket
+		// artillery is stealthy": in reach alone is no danger, see FortSeen
+		bool isDangerSeen = true;
+		float seenMargin = 100.f;             // added to the enemy sight and radar ranges, taken off our jammers'
 		int companyLostFrames = FRAMES_PER_SEC * 2;    // this long without them: back to its rally
 		int companyBackFrames = FRAMES_PER_SEC * 3;    // this long with them again: it goes on
 		std::unordered_map<CCircuitDef::Id, int> leaveByDef;   // salvo launchers need longer

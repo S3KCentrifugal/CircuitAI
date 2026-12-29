@@ -921,6 +921,8 @@ void CMilitaryManager::ReadConfig()
 		fortInfo.companyOutnumbered = std::max(0.f, fortCfg.get("company_outnumbered", 1.5f).asFloat());
 		fortInfo.dangerMargin = std::max(0.f, fortCfg.get("danger_margin", 200.f).asFloat());
 		fortInfo.dangerFrames = frames("danger_seconds", 3.f);
+		fortInfo.isDangerSeen = fortCfg.get("danger_seen", true).asBool();
+		fortInfo.seenMargin = std::max(0.f, fortCfg.get("seen_margin", 100.f).asFloat());
 		fortInfo.companyLostFrames = frames("company_lost_seconds", 2.f);
 		fortInfo.companyBackFrames = frames("company_back_seconds", 3.f);
 		const Json::Value& leave = fortCfg["leave_seconds_by_unit"];
