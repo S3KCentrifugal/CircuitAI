@@ -32,7 +32,8 @@ Refuse(p, home) for every site candidate and every running site:
           FightRadius worth less than FightEnemyCost metal, and fewer than
           FightLosses of our units lost within FightRadius in the last
           FightLossWindowSeconds (Loss, fed from AiUnitDestroyed through
-          LolCannon::Destroyed; armed aircraft not counted);
+          LolCannon::Destroyed; armed aircraft and units still in their
+          factory not counted);
   route   the crews' flight from home: enemy air threat along it no more than
           AirRouteThreat (lolcannon: CannonAirRouteThreat; aiBattle.AirThreatAlong, AirRoutePadding wide).
 
@@ -70,6 +71,11 @@ namespace SiteSafety {
         // armed aircraft die wherever they patrol or raid (headless Glitters 12-15: base-wide "fights" from them);
         // unarmed air - the crews' constructors - still count
         if (u.circuitDef !is null && u.circuitDef.IsAbleToFly() && u.circuitDef.GetMaxRange() > 0.0f) return;
+        // owner 2026-12-28 (All That Smolders replay, 35:17-37:55): 14 half-started units our own gantry cancelled, and
+        // no enemy within 1400, were the "live fight" that dropped a Calamity site with 14 of 16 turrets up. A unit
+        // still in its factory is no loss at the site (-1 = the engine no longer knows it: counted).
+        const float done = u.GetBuildProgress();
+        if (u.circuitDef !is null && u.circuitDef.IsMobile() && done >= 0.0f && done < 1.0f) return;
         Prune();
         lossPos.insertLast(u.GetPos(ai.frame));
         lossFrame.insertLast(ai.frame);

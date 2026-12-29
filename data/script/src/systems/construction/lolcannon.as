@@ -281,6 +281,12 @@ namespace LolCannon {
     // owner 2026-12-27: the squared distance from home the next site search starts at (0: at home), and its step
     float searchFrom = 0.0f;
     int searchStep = 0;
+    // owner 2026-12-28 (All That Smolders): one pass is every step from home out to the end of our side. The level
+    // back, the step-back cap and the clearing kinds change once per failed pass, not once per 30 s search.
+    int deadSteps = 0;               // steps in a row with (almost) every candidate outside our side
+    bool passOver = true;            // the last Plan ended a pass
+    int lastRoundEnd = -1;           // frame the last clearing round of this cannon ended
+    bool parked = false;             // a started site waits out a fight with its crews released (Park)
     int siteLevel = 0;               // the back-off level the current site was found at
     bool moveBack = false;           // the cannon orders failed BackOffAfter times: Advance moves the site
     int nextGunTry = 0;
@@ -786,6 +792,7 @@ namespace LolCannon {
         crewOf.deleteAll();
         waitingAt.deleteAll();
         for (uint k = 0; k < crewCount.length(); ++k) crewCount[k] = 0;
+        parked = false;
         recruitsT2.resize(0);
         recruitsAir.resize(0);
         recruitsGround.resize(0);
@@ -923,7 +930,7 @@ namespace LolCannon {
 
     void OrderCrews()
     {
-        if (ai.frame < nextCrewOrder) return;
+        if (ai.frame < nextCrewOrder || parked) return;
         nextCrewOrder = ai.frame + Global::LolCannon::CrewOrderSeconds * SECOND;
         ClaimOwn();
         Recruit();
@@ -1940,7 +1947,11 @@ namespace LolCannon {
             }
             // owner 2026-12-27: not a spot PickClear refuses for its ground anyway (steep, metal/geo): 20-22 of the 24
             // kept were cliffs, so no spot on our own unstarted gantry's ground was ever offered to SitePriority::Yield
-            const bool keepForClear = int(clr.length()) < clearKeep && !LolCannonClear::Failed(best[i]) && ClearableGround(gun, nano, st, best[i], bestF[i]);
+            // owner 2026-12-28: nor one beside a spot already kept (the 24 nearest were one patch of ground many times over)
+            bool keepForClear = int(clr.length()) < clearKeep && !LolCannonClear::Failed(best[i]);
+            for (uint c = 0; keepForClear && c < clr.length(); ++c)
+                keepForClear = clrF[c] != bestF[i] || MapHelpers::SqDist(clr[c], best[i]) >= Global::LolCannon::ClearSpacing * Global::LolCannon::ClearSpacing;
+            keepForClear = keepForClear && ClearableGround(gun, nano, st, best[i], bestF[i]);
             int clrT = bestS[i];
             if (keepForClear && gate && coverAim.x >= 0.0f) { clrTargets.insertLast(coverAim); clrT = int(clrTargets.length()) - 1; }
             const int layoutSkips = skipLayout;
@@ -2023,7 +2034,13 @@ namespace LolCannon {
         // owner 2026-12-27: where the next search looks
         const float farthest = (best.length() > 0) ? sqrt(bestD[best.length() - 1]) : 0.0f;
         const string stepWhy = (step > 0 ? "; step " + step + " out, " + int(sqrt(from)) + " to " + int(farthest) + " from home" : "; within " + int(farthest) + " of home");
-        if (found || !Global::LolCannon::SiteStepOut || int(best.length()) < probes) { searchFrom = 0.0f; searchStep = 0; }
+        // owner 2026-12-28: two steps in a row with (almost) nothing on our side end the pass, and so does the step-back
+        // cap: the four steps past the front took two minutes of every four, searching the enemy's half
+        const int beyond = skipPorc + skipUnsafe + skipForward + skipCore + skipIsland;
+        deadSteps = (step > 0 && float(beyond) >= Global::LolCannon::SiteDeadShare * float(best.length())) ? deadSteps + 1 : 0;
+        passOver = found || !Global::LolCannon::SiteStepOut || int(best.length()) < probes || deadSteps >= 2
+            || (stepCap >= 0.0f && farthest >= stepCap);
+        if (passOver) { searchFrom = 0.0f; searchStep = 0; deadSteps = 0; }
         else { searchFrom = bestD[best.length() - 1]; ++searchStep; }
         // owner 2026-12-18: a search with turrets short and no site is a deny; enough in a row turn the split blocks on
         if (found && !altBlock) blockDenies = 0;
@@ -2052,7 +2069,7 @@ namespace LolCannon {
                     + (LolCannonClear::Ours() ? " (clearing " + LolCannonClear::At(LolCannonClear::site) + ")" : " (none clearable)") : "")
                 + (firstPorc >= 0 ? " (first: " + aiBattle.DescribeEnemy(firstPorc) + ")" : "") + backWhy
                 + stepWhy + (searchStep > 0 ? ", the next search looks further out" : ", the next search starts at home")
-                + (gate ? "; no cannon is ordered" : "") + "; retry in 30 s", 1);
+                + (gate ? "; no cannon is ordered" : "") + "; retry in " + (passOver ? 30 : Global::LolCannon::SiteStepSeconds) + " s", 1);
         else if (step > 0) GenericHelpers::LogUtil("[LolCannon] that site came from a search" + stepWhy.substr(1), 1);
         return found;
     }
@@ -2153,7 +2170,10 @@ namespace LolCannon {
         const array<int> &in candS, const array<float> &in candD, const array<AIFloat3> &in starts, const string &in why, float maxSqD)
     {
         LolCannonClear::SetKeepAround();   // our finished cannons and LRPC blocks keep their turret blocks
-        LolCannonClear::judgeRound = LolCannonClear::roundsThisCannon + 1;   // T3 unstick's list for the round to run
+        // T3 unstick's list for the round to run; owner 2026-12-28: a pass that found nothing to clear widens it too
+        // (the round number only rose with rounds run, so with no site for round 1's list none was ever run)
+        LolCannonClear::lrpcJudge = false;
+        LolCannonClear::judgeRound = AiMax(LolCannonClear::roundsThisCannon, LolCannonClear::emptyPasses) + 1;
         LolCannonClear::Index();
         SitePriority::NewSearch();
         yieldFound = false;
@@ -2250,7 +2270,7 @@ namespace LolCannon {
             + kept + " with a structure we keep" + (LolCannonClear::pFirstKept.length() > 0 ? " (first: " + LolCannonClear::pFirstKept + ")" : "")
             + ", " + many + " with too many or too dear blockers, " + ground + " on steep ground or a metal/geo spot, "
             + allyOnly + " with nothing of ours on them, " + reserved + " on reserved ground reclaim cannot free"
-            + (firstReserved.length() > 0 ? " (first " + firstReserved + ")" : ""));
+            + (firstReserved.length() > 0 ? " (first " + firstReserved + ")" : "") + "; kinds of round " + LolCannonClear::Round());
         return false;
     }
 
@@ -2321,6 +2341,7 @@ namespace LolCannon {
         const int porc = PorcOver(LolCannonClear::site);
         if (porc < 0 && LolCannonClear::Busy()) return;
         LolCannonClear::End(porc >= 0 ? "enemy porc reaches it: " + aiBattle.DescribeEnemy(porc) : "blockers gone or time up");
+        lastRoundEnd = ai.frame;
         // End aborts reclaim tasks while the lease still protects against idle
         // builder callbacks. Transfer to exact gun/support slots synchronously;
         // no task dispatch or simulation frame occurs between these calls.
@@ -2330,10 +2351,141 @@ namespace LolCannon {
         if (ok) { Begin(false); return; }
         if (Plan()) { Begin(false); return; }
         if (LolCannonClear::Ours()) return;   // Plan started another round: the crews stay
-        ++fails;
         ReleaseClearCrew("no lolcannon site after clearing");
         phase = IDLE;
-        nextPlan = ai.frame + 30 * SECOND;
+        SearchFailed();
+    }
+
+    // Owner 2026-12-28 ("it needs to keep trying"): a search found no site. The next one looks one step further out
+    // SiteStepSeconds later; after a whole pass, 30 s later from home again, with the rings one level back, the
+    // step-back cap lifted, one more round's kinds clearable, and (ClearRoundsResetSeconds after the last round) the
+    // rounds and the sites still blocked after theirs given back.
+    void SearchFailed()
+    {
+        nextPlan = ai.frame + (passOver ? 30 : Global::LolCannon::SiteStepSeconds) * SECOND;
+        if (!passOver) return;
+        fails = (Level() + 1) * Global::LolCannon::BackOffAfter;
+        if (stepCap >= 0.0f) {
+            GenericHelpers::LogUtil("[LolCannon] the step-back cap " + int(stepCap) + " from home is lifted: no site within it", 1);
+            stepCap = -1.0f; stepCapFrame = -1; fails = 0;
+            nextPlan = ai.frame + Global::LolCannon::SiteStepSeconds * SECOND;   // the spots it refused are looked at next
+        }
+        if (LolCannonClear::emptyPasses < Global::LolCannon::ClearWideRound - 1) ++LolCannonClear::emptyPasses;
+        if (LolCannonClear::roundsThisCannon >= Global::LolCannon::ClearMaxRounds && lastRoundEnd >= 0
+            && ai.frame - lastRoundEnd >= Global::LolCannon::ClearRoundsResetSeconds * SECOND) LolCannonClear::MoreRounds();
+        // nothing even at the last level: start over from the first rings (the ground and the layouts change as the
+        // game goes)
+        if (fails > Global::LolCannon::BackOffAfter * Global::LolCannon::SiteBackLevels) fails = 0;
+    }
+
+    // ---------------------------------------------------------------- started sites (owner 2026-12-28)
+
+    // All That Smolders on the laptop, 38:16: the Calamity's site stood with 14 of its 16 turrets and 3 of 7
+    // storages when two minutes of "live fight" dropped it. Its ground was let go and barred as a failed site, and
+    // the turrets themselves then blocked it. A site with KeepSiteTurrets turrets up is started: a fight there
+    // releases the crews but keeps the ground (Park), up to KeepSiteSeconds; one left for any other reason is
+    // remembered and taken up again before any new search (TakeUpLeft).
+    class LeftSite {
+        AIFloat3 site, block, strip, target;
+        int facing = 0, at = 0, refused = 0;
+        bool alt = false;
+        array<AIFloat3> turrets, stores;
+    }
+    array<LeftSite@> leftSites;
+
+    bool Started() { return !rebuild && CountStanding(Nano(), turretPos, 24.0f) >= Global::LolCannon::KeepSiteTurrets; }
+
+    void Park(const string &in why)
+    {
+        GenericHelpers::LogUtil("[LolCannon] site (" + int(site.x) + ", " + int(site.z) + ") unsafe for " + hold.Seconds() + " s (" + why + "): "
+            + CountStanding(Nano(), turretPos, 24.0f) + " of " + turretPos.length() + " turrets stand, so the site is kept and its crews released until it is safe (at most "
+            + Global::LolCannon::KeepSiteSeconds + " s)", 1);
+        EvacuateCrew(site);
+        ReleaseCrew("the started site waits for the fight to end");
+        parked = true;
+    }
+
+    // Before a started site's ground is let go
+    void RememberLeft()
+    {
+        if (Global::LolCannon::KeepSiteTurrets <= 0 || site.x < 0.0f || !Started()) return;
+        for (int i = int(leftSites.length()) - 1; i >= 0; --i)
+            if (MapHelpers::SqDist(leftSites[i].site, site) < 300.0f * 300.0f) leftSites.removeAt(i);
+        LeftSite@ l = LeftSite();
+        l.site = site; l.block = blockCentre; l.strip = stripCentre; l.target = siteTarget;
+        l.facing = facing; l.at = ai.frame; l.alt = altBlock;
+        l.turrets = turretPos; l.stores = storePos;
+        leftSites.insertLast(l);
+        if (leftSites.length() > 4) leftSites.removeAt(0);
+        GenericHelpers::LogUtil("[LolCannon] the started site (" + int(site.x) + ", " + int(site.z) + ") is remembered: "
+            + CountStanding(Nano(), turretPos, 24.0f) + " of " + turretPos.length() + " turrets stand", 1);
+    }
+
+    // IDLE, the gates open, before a new search: a started site that is safe again goes on where it stopped.
+    // O(left sites x slots), at most every 10 s.
+    bool TakeUpLeft()
+    {
+        CCircuitDef@ gun = Gun();
+        CCircuitDef@ nano = Nano();
+        CCircuitDef@ st = Store();
+        if (gun is null || nano is null || st is null) return false;
+        for (int i = int(leftSites.length()) - 1; i >= 0; --i) {
+            LeftSite@ l = leftSites[i];
+            const int stand = CountStanding(nano, l.turrets, 24.0f);
+            string drop = "";
+            if (stand < Global::LolCannon::KeepSiteTurrets) drop = "only " + stand + " of its turrets still stand";
+            else if (l.refused >= Global::LolCannon::LeftSiteTries) drop = "its ground was refused " + l.refused + " times";
+            else if (Targeted(l.target)) drop = "a cannon of ours covers its target";
+            if (drop.length() > 0) {
+                GenericHelpers::LogUtil("[LolCannon] the started site (" + int(l.site.x) + ", " + int(l.site.z) + ") is forgotten: " + drop, 1);
+                leftSites.removeAt(i);
+                continue;
+            }
+            if (ai.frame - l.at < Global::SiteSafety::HoldQuietSeconds * SECOND || Barred(l.site) || Barred(l.block) || Barred(l.strip)) continue;
+            if (SiteSafety::Unsafe(l.site, Home(), Global::SiteSafety::CannonAirRouteThreat).length() > 0) continue;
+            site = l.site; facing = l.facing; blockCentre = l.block; stripCentre = l.strip; siteTarget = l.target;
+            turretPos = l.turrets; storePos = l.stores;
+            if (LayoutPorc() >= 0) continue;
+            SetBlock(l.alt, turretPos);
+            const bool layoutOn = aiTerrainMgr.IsLayoutEnabled();
+            unpinnedOrders = !layoutOn;
+            if (!layoutOn && !aiTerrainMgr.SetLayoutEnabled(true)) return false;
+            gunRes = -1; turretRes.resize(0); storeRes.resize(0);
+            const bool frame = aiBuilderMgr.FindUnfinishedNear(site, Global::LolCannon::GunSiteRadius, gun) !is null;
+            if (!frame && aiTerrainMgr.CanReserveBuilding(gun, site, facing)) gunRes = aiTerrainMgr.ReserveBuilding(gun, site, facing);
+            int have = 0;
+            for (uint k = 0; k < turretPos.length(); ++k) {
+                int id = -1;
+                if (aiBuilderMgr.FindOwnNear(turretPos[k], 24.0f, nano) !is null) ++have;
+                else if (aiTerrainMgr.CanReserveBuilding(nano, turretPos[k], facing)) { id = aiTerrainMgr.ReserveBuilding(nano, turretPos[k], facing); if (id >= 0) ++have; }
+                turretRes.insertLast(id);
+            }
+            for (uint k = 0; k < storePos.length(); ++k)
+                storeRes.insertLast(aiBuilderMgr.FindOwnNear(storePos[k], 32.0f, st) is null && aiTerrainMgr.CanReserveBuilding(st, storePos[k], facing)
+                    ? aiTerrainMgr.ReserveBuilding(st, storePos[k], facing) : -1);
+            const bool ok = (frame || gunRes >= 0) && have >= Global::LolCannon::MinTurrets;
+            if (!ok) {
+                if (gunRes >= 0) aiTerrainMgr.ReleaseReservation(gunRes);
+                gunRes = -1;
+                ReleaseAll(turretRes); ReleaseAll(storeRes);
+                turretRes.resize(0); storeRes.resize(0);
+            }
+            if (!layoutOn) aiTerrainMgr.SetLayoutEnabled(false);
+            if (!ok) {
+                ++l.refused;
+                GenericHelpers::LogUtil("[LolCannon] the started site (" + int(l.site.x) + ", " + int(l.site.z) + ") cannot go on yet: "
+                    + (have < Global::LolCannon::MinTurrets ? "" + have + " of " + Global::LolCannon::MinTurrets + " turret slots free or standing" : "the cannon's ground is refused")
+                    + " (" + l.refused + " of " + Global::LolCannon::LeftSiteTries + ")", 1);
+                continue;
+            }
+            GenericHelpers::LogUtil("[LolCannon] back to the started site (" + int(site.x) + ", " + int(site.z) + "), left " + ((ai.frame - l.at) / SECOND) + " s ago: "
+                + stand + " of " + turretPos.length() + " turrets stand" + (frame ? ", and the cannon's frame" : ""), 1);
+            for (int k = int(failedSites.length()) - 1; k >= 0; --k) if (MapHelpers::SqDist(failedSites[k], site) < 1.0f) failedSites.removeAt(k);
+            leftSites.removeAt(i);
+            siteLevel = Level(); stepCap = -1.0f; stepCapFrame = -1; hold.End();
+            return true;
+        }
+        return false;
     }
 
     // Owner 2026-12-18: the crew of a clearing that found no site has no old task to go back to: a member still on
@@ -3146,6 +3298,9 @@ namespace LolCannon {
         if (r > 0) {
             GenericHelpers::LogUtil("[LolCannon] site (" + int(site.x) + ", " + int(site.z) + ") safe for " + Global::SiteSafety::HoldQuietSeconds
                 + " s: the crews go to work", 1);
+            if (parked) { parked = false; nextCrewOrder = 0; }
+        } else if (r < 0 && hold.Seconds() < Global::LolCannon::KeepSiteSeconds && (parked || Started())) {
+            if (!parked) Park(hold.why);
         } else if (r < 0) {
             GenericHelpers::LogUtil("[LolCannon] site (" + int(site.x) + ", " + int(site.z) + ") still unsafe after " + hold.Seconds() + " s ("
                 + hold.why + "); moving the site one step back", 1);
@@ -3166,6 +3321,9 @@ namespace LolCannon {
         // never abandon a frame already associated with this project, except (owner 2026-11-15)
         // one under enemy porc below CannonKeepProgress, or a site losing its crews (forceMove)
         if (!force && ProjectGun() !is null) return;
+        RememberLeft();
+        parked = false;
+        searchFrom = 0.0f; searchStep = 0; deadSteps = 0;   // the next site is looked for from home
         if (gunTask !is null && !gunTask.IsDead()) aiBuilderMgr.AbortTask(gunTask);
         @gunTask = null;
         gunUnitId = -1;
@@ -4727,7 +4885,7 @@ namespace LolCannon {
     int noBuilderFrom = -1;
     bool NoBuilderAbandon()
     {
-        if (phase != BUILD || Global::LolCannon::NoBuilderAbandonSeconds <= 0 || turretsReadyFrom < 0
+        if (phase != BUILD || Global::LolCannon::NoBuilderAbandonSeconds <= 0 || turretsReadyFrom < 0 || parked
             || (gunTask !is null && !gunTask.IsDead()) || ProjectGun() !is null) { noBuilderFrom = -1; return false; }
         CCircuitDef@ gun = Gun();
         if (gun is null || Alive(recruitsT2) > 0) { noBuilderFrom = -1; return false; }   // a T2 constructor is on its way
@@ -4807,6 +4965,7 @@ namespace LolCannon {
             ++idled;
         }
         if (idled > 0) GenericHelpers::LogUtil("[LolCannon] " + idled + " released crew taken off their waits", 2);
+        if (was == BUILD) RememberLeft();   // owner 2026-12-28: a started one is taken up again
         if (was == BUILD && !rebuild) failedSites.insertLast(site);   // the next program starts elsewhere
         rebuild = false;
         moveBack = false; forceMove = false; casualtyMove = false;
@@ -4867,17 +5026,10 @@ namespace LolCannon {
             }
             nextPlan = ai.frame + 30 * SECOND;
             if (Gun() is null || Store() is null) return;
+            if (TakeUpLeft()) { Begin(false); return; }
             if (!Plan()) {
                 if (LolCannonClear::Ours()) { BeginClear("gates open: " + why); return; }
-                ++fails;   // BackOffAfter of these move the next search's rings further out
-                // nothing even at the last level: start over from the first rings (the
-                // ground and the layouts change as the game goes); failed sites stay avoided
-                if (fails >= Global::LolCannon::BackOffAfter * (Global::LolCannon::SiteBackLevels + 1)) {
-                    fails = 0;
-                    if (stepCap >= 0.0f) GenericHelpers::LogUtil("[LolCannon] the step-back cap " + int(stepCap) + " from home is lifted", 1);
-                    stepCap = -1.0f;
-                    GenericHelpers::LogUtil("[LolCannon] no site even " + int(BackFor(Global::LolCannon::SiteBackLevels)) + " further back; the search starts over from the first rings", 1);
-                }
+                SearchFailed();
                 return;
             }
             GenericHelpers::LogUtil("[LolCannon] gates open: " + why, 1);

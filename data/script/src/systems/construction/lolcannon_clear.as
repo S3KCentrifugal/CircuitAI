@@ -119,7 +119,10 @@ namespace LolCannonClear {
     int Round() { return AiMax(1, judgeRound); }
     // Owner 2026-12-18: what a site may be cleared of is T3 unstick's list, one owner (T3Unstick::Clearable),
     // widening by round as T3 unstick's does. O(list length); also judges allied buildings for an "lc." request.
-    bool Kind(const string &in n) { return T3Unstick::Clearable(n, Round()); }
+    // Owner 2026-12-28: from round ClearWideRound (nothing of the earlier rounds' kinds gave a site) ClearWide too.
+    bool Wide() { return !lrpcJudge && Round() >= Global::LolCannon::ClearWideRound; }
+    bool lrpcJudge = false;          // the LRPC block is asking: its rounds never reach the wide list
+    bool Kind(const string &in n) { return T3Unstick::Clearable(n, Round()) || (Wide() && Global::LolCannon::ClearWide.find(n) >= 0); }
     // Position rule only (where, not what): the kinds that must stand ClearDeepMargin behind the porc line
     // (T2 pop-up porc, heavy pop-up artillery: Global::LolCannon::ClearDeepKinds)
     bool DeepKind(const string &in n) { return Global::LolCannon::ClearDeepKinds.find(n) >= 0; }
@@ -240,6 +243,7 @@ namespace LolCannonClear {
     // ------------------------------------------------------------------ state
 
     int roundsThisCannon = 0;        // reset by NewCannon (a cannon finished or planned afresh)
+    int emptyPasses = 0;             // owner 2026-12-28: whole site searches that found nothing (LolCannon::SearchFailed)
     bool active = false;
     AIFloat3 site(-1.0f, 0.0f, -1.0f);
     int facing = 0;
@@ -308,6 +312,16 @@ namespace LolCannonClear {
     {
         if (!(active && lrpc)) ReleaseProtection();   // an LRPC block round keeps its lease
         roundsThisCannon = 0;
+        emptyPasses = 0;
+        failed.resize(0);
+    }
+    // Owner 2026-12-28: every round used and still no site: the count and the sites that stayed blocked are given back,
+    // the kinds stay as wide as they are
+    void MoreRounds()
+    {
+        Log("all " + roundsThisCannon + " rounds used and still no site: " + failed.length() + " dropped site(s) and the rounds are given back");
+        emptyPasses = AiMax(emptyPasses, AiMin(roundsThisCannon, Global::LolCannon::ClearWideRound - 1));
+        roundsThisCannon = 0;
         failed.resize(0);
     }
 
@@ -370,7 +384,9 @@ namespace LolCannonClear {
                 Blockers(sPos[k], r, r, near);
                 for (uint i = 0; i < near.length() && why.length() == 0; ++i) {
                     if (!ai.IsOwnedUnit(sUnit[near[i]]) || sUnit[near[i]].circuitDef is null) continue;
-                    if (IsFactory(sUnit[near[i]].circuitDef.GetName())) why = "a factory's turret";
+                    // owner 2026-12-28: on the wide list a T1 or T2 lab's turrets go too, a gantry's never
+                    const string fn = sUnit[near[i]].circuitDef.GetName();
+                    if (IsFactory(fn) && (!Wide() || UnitHelpers::IsGantryLab(fn))) why = "a factory's turret";
                 }
             }
             if (why.length() == 0) continue;

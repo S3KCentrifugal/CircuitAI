@@ -59,6 +59,22 @@ namespace LolCannon {
     // SiteStepGrid x SiteStepGrid cell), step by step until no spot in reach is left, then from home again
     bool SiteStepOut = true;
     float SiteStepGrid = 128.0f;
+    // owner 2026-12-28 (All That Smolders: "it needs to keep trying"): the next step follows SiteStepSeconds later
+    // (it was 30), and two steps in a row with SiteDeadShare of their spots off our side end the pass
+    int SiteStepSeconds = 10;
+    float SiteDeadShare = 0.95f;
+    // ... a site with KeepSiteTurrets of its turrets standing is kept through a fight for KeepSiteSeconds, its crews
+    // released meanwhile; left for another reason it is taken up again once safe (its ground asked for LeftSiteTries times)
+    int KeepSiteTurrets = 4;
+    int KeepSiteSeconds = 600;
+    int LeftSiteTries = 6;
+    // ... clearing: kept candidates stand ClearSpacing apart; ClearRoundsResetSeconds after the last of ClearMaxRounds
+    // rounds with still no site, the rounds start over; from round ClearWideRound (one more round's kinds per whole
+    // search that found nothing) the long-range AA (Mercury, Screamer, Xyston) and T1/T2 labs' turrets go too
+    float ClearSpacing = 96.0f;
+    int ClearRoundsResetSeconds = 180;
+    int ClearWideRound = 4;
+    array<string> ClearWide = { "armmercury", "corscreamer", "leglraa" };
     float SiteMinScore = 0.7f;
     // enemy porc (owner 2026-11-15, Kolmogorov: Agitators on a hilltop out-ranged their
     // flat range onto the site): no site, nor its turret block, within the height-aware
@@ -474,7 +490,7 @@ namespace LolCannon {
     int ClearMaxCannons = 99;
     float ClearFrontShare = 0.5f;
     float ClearFrontMargin = 0.0f;
-    int ClearProbes = 24;           // blocked candidates kept per search, nearest home first
+    int ClearProbes = 48;           // blocked candidates kept per search, nearest home first
     float ClearPreferElmos = 500.0f;   // a clearable site this much nearer home than the first free one is cleared and used instead
     bool ClearPreferOpen = true;    // owner 2026-12-16: an open site that passes is always preferred (ClearPreferElmos off)
     int ClearMaxBlockers = 40;      // structures of ours a site may be cleared of (owner 2026-12-16: 16 -> 40, walls and mexes)
