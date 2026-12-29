@@ -178,6 +178,34 @@ namespace TrappedLift {
         return AIFloat3(-1.0f, 0.0f, -1.0f);
     }
 
+    // owner 2026-12-28 (All That Smolders tests: the bot that had to start the lolcannon was stopped ~640 from it by
+    // our own base, was lifted 320 and stopped again; the turrets stood 5 minutes with no cannon): the lolcannon's
+    // starter, and any builder lifted once already, is set down beside its site, in build reach.
+    AIFloat3 _SiteDrop(CCircuitUnit@ cargo, const CCircuitDef@ probe, const AIFloat3 &in site, const AIFloat3 &in from)
+    {
+        AIFloat3 best(-1.0f, 0.0f, -1.0f);
+        if (probe is null || site.x < 0.0f) return best;
+        const float w = float(AiTerrainWidth()), h = float(AiTerrainHeight());
+        const float half = Layout::Across(probe, 0) * 0.5f;
+        const float reach = half + cargo.circuitDef.GetBuildDistance() * 0.8f;
+        float bestSq = 1e12f;
+        for (float r = half + 48.0f; r <= reach; r += 32.0f) {
+            for (int k = 0; k < 12; ++k) {
+                const float a = float(k) * 0.523599f;   // pi / 6
+                const AIFloat3 p(site.x + cos(a) * r, 0.0f, site.z + sin(a) * r);
+                const float sq = MapHelpers::SqDist(p, from);
+                if (sq >= bestSq || p.x < 64.0f || p.z < 64.0f || p.x > w - 64.0f || p.z > h - 64.0f) continue;
+                if (aiTerrainMgr.BuildableFraction(probe, p, 24.0f, 24.0f, 0) < Global::Ferry::TrappedDropOpen) continue;
+                const AIFloat3 safe = aiTerrainMgr.FindSafeDropSpot(cargo, p, 32.0f,
+                    Global::Ferry::DropSurfaceThreat, Global::Ferry::DropAirThreat);
+                if (safe.x < 0.0f) continue;
+                bestSq = sq; best = safe;
+            }
+            if (best.x >= 0.0f) return best;
+        }
+        return best;
+    }
+
     /**************************************************************************
      Detection
      **************************************************************************/
@@ -236,7 +264,11 @@ namespace TrappedLift {
         IBuilderTask@ bt = cast<IBuilderTask>(u.task);
         const CCircuitDef@ probe = (bt is null) ? null : bt.buildDef;
         const AIFloat3 from = u.GetPos(ai.frame);
-        const AIFloat3 drop = _Drop(u, probe, from);
+        AIFloat3 drop(-1.0f, 0.0f, -1.0f);
+        if (bt !is null && (w.lifts > 0 || (LolCannon::gunTask !is null && u.task is LolCannon::gunTask)))
+            drop = _SiteDrop(u, probe, bt.GetBuildPos(), from);
+        const bool atSite = drop.x >= 0.0f;
+        if (!atSite) drop = _Drop(u, probe, from);
         if (drop.x < 0.0f) {
             w.cooldownUntil = ai.frame + 30 * SECOND;
             GenericHelpers::LogUtil("[TrappedLift] " + u.circuitDef.GetName() + " " + u.id + " trapped at ("
@@ -246,8 +278,17 @@ namespace TrappedLift {
         }
         CFerryTask@ task = Ferry::TaskOf(ai.GetTeamUnit(carrier));
         array<AIFloat3> route = {drop};
-        if (!task.SetCargoRoute(u.id, route, Global::Ferry::DropSurfaceThreat, Global::Ferry::TrappedAirThreat,
-            64.0f, 20.0f)) {
+        bool sent = task.SetCargoRoute(u.id, route, Global::Ferry::DropSurfaceThreat, Global::Ferry::TrappedAirThreat,
+            64.0f, 20.0f);
+        if (!sent && atSite) {   // no safe flight that far: out of the pocket at least
+            drop = _Drop(u, probe, from);
+            if (drop.x >= 0.0f) {
+                route[0] = drop;
+                sent = task.SetCargoRoute(u.id, route, Global::Ferry::DropSurfaceThreat, Global::Ferry::TrappedAirThreat,
+                    64.0f, 20.0f);
+            }
+        }
+        if (!sent) {
             w.cooldownUntil = ai.frame + 30 * SECOND;
             GenericHelpers::LogUtil("[TrappedLift] carrier " + carrier + " refused cargo " + u.id
                 + " (no safe flight to it or the drop); retry in 30 s", 1);

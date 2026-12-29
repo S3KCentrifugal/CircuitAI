@@ -303,6 +303,7 @@ namespace LolCannon {
     int StoreCrew = 5;
     int GroundCrew = 10;
     int CrewRecruitBatch = 10;
+    int CrewRecruitStaleSeconds = 150;   // owner 2026-12-28: orders no plant took by then are asked for again
     int CrewOrderSeconds = 20;      // claims and recruit orders this often
     int StarterGraceSeconds = 60;   // no T2 air constructor by then: our own T2 ground constructors may start the cannon
     // owner 2026-12-16 (Swirly Rock: the storage crew stayed 0/5 with no Legion Advanced Aircraft Plant

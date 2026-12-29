@@ -142,6 +142,6 @@ namespace LrpcBlock {
     // avoided, a new try after RetrySeconds)
     int GiveUpSeconds = 1800;
     int RetrySeconds = 600;
-    int NextRetrySeconds = 90;       // ... owner 2026-12-28: this long for block 2 and up while gantries wait for it
+    int NextRetrySeconds = 90;       // ... owner 2026-12-28: this long for every block the third gantry waits for
 }
 }

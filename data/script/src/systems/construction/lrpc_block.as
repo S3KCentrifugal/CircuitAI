@@ -1987,7 +1987,7 @@ namespace LrpcBlock {
         phase = IDLE;
         // owner 2026-12-28 ("it needs to keep trying"): a clearing round that opened no site is no failed block, and a
         // block that stands in for a third gantry is not left for ten minutes with the gantry held
-        nextPlan = ai.frame + (cleared ? 30 : (blocksDone > 0 && SecondOn() && blocksDone < BlocksWanted())
+        nextPlan = ai.frame + (cleared ? 30 : (SecondOn() && blocksDone < BlocksWanted())
             ? Global::LrpcBlock::NextRetrySeconds : Global::LrpcBlock::RetrySeconds) * SECOND;
         if (extraRunning) {
             // owner 2026-12-14: the further block gave up - the held lolcannon goes ahead; with a block

@@ -815,7 +815,9 @@ namespace LolCannon {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
             if (u is null || u.circuitDef is null || u.GetBuildProgress() < 1.0f || crewOf.exists(Key(u.id))) continue;
             if (u.task !is null && u.task.GetType() == int(Task::Type::PLAYER)) continue;   // a player's own unit
-            if (LrpcBlock::IsCrew(u.id)) continue;   // the TECH heavy LRPC block's crew (owner, 2026-11-02)
+            const bool lrpcCrew = LrpcBlock::IsCrew(u.id);   // the TECH heavy LRPC block's crew (owner, 2026-11-02)
+            // owner 2026-12-28: it lends the one that starts a cannon whose turrets stand and wait for nobody else
+            if (lrpcCrew && (!groundT2 || turretsReadyFrom < 0 || crewCount[STARTER] >= 1 || LrpcBlock::crewCount < 3)) continue;
             // owner 2026-11-12: one on a structure frame of its own finishes it first (taken on a later scan).
             // Live game 11-12, TECH team 14 at 31:32: legaca 15618 was taken 17 s into its Eviscerator frame,
             // the only one on it, and the frame was left standing unfinished
@@ -825,6 +827,10 @@ namespace LolCannon {
             if (TechEnergyBuilder(u)) continue;
             const bool standIn = (groundT2 && T2_GROUND.find(u.circuitDef.GetName()) >= 0) || GroundStoreStandIn(u.circuitDef.GetName());
             const int kind = KindFor(u.circuitDef.GetName(), standIn);
+            if (lrpcCrew) {
+                if (kind != STARTER) continue;
+                LrpcBlock::UnitRemoved(u);
+            }
             if (kind < 0 || !Claim(u, kind, standIn ? "taken off its task, ground stand-in" : "taken off its task")) continue;
             IUnitTask@ t = BuilderTask(u);
             if (t !is null) aiBuilderMgr.AssignTask(u, t);
@@ -838,6 +844,32 @@ namespace LolCannon {
         for (int i = int(tasks.length()) - 1; i >= 0; --i)
             if (tasks[i] is null || tasks[i].IsDead()) tasks.removeAt(i);
         return int(tasks.length());
+    }
+
+    // owner 2026-12-28 (All That Smolders tests: 6 Advanced Construction Aircraft ordered at 24:26 from a plant that
+    // was then lost stayed "ordered" for 13 minutes, and no other plant was asked): orders no plant has taken
+    // CrewRecruitStaleSeconds after the last batch are dropped, so the next round asks a plant that stands.
+    int recruitedAt = -1;
+    void DropStaleRecruits()
+    {
+        if (recruitedAt < 0 || ai.frame - recruitedAt < Global::LolCannon::CrewRecruitStaleSeconds * SECOND) return;
+        recruitedAt = ai.frame;
+        const int n = DropWaiting(recruitsT2) + DropWaiting(recruitsAir) + DropWaiting(recruitsGround);
+        if (n > 0) GenericHelpers::LogUtil("[LolCannon] " + n + " constructor orders no plant has taken for "
+            + Global::LolCannon::CrewRecruitStaleSeconds + " s are dropped and asked for again", 1);
+    }
+    int DropWaiting(array<IUnitTask@>@ tasks)
+    {
+        int n = 0;
+        for (int i = Alive(tasks) - 1; i >= 0; --i) {
+            array<CCircuitUnit@>@ on = tasks[i].GetUnits();
+            if (on !is null && on.length() > 0) continue;   // a plant is at it
+            IUnitTask@ t = tasks[i];
+            tasks.removeAt(i);
+            aiFactoryMgr.AbortTask(t);
+            ++n;
+        }
+        return n;
     }
 
     int Queue(CCircuitDef@ d, array<CCircuitUnit@>@ labs, int count, array<IUnitTask@>@ into, bool standIn)
@@ -858,6 +890,7 @@ namespace LolCannon {
 
     void Recruit()
     {
+        DropStaleRecruits();
         const int needT2 = (1 - crewCount[STARTER]) + (Wanted(STORE) - crewCount[STORE]) - Alive(recruitsT2);
         const int needAir = Wanted(AIR) - crewCount[AIR] - Alive(recruitsAir);
         const int needGround = turretsOpen ? Wanted(GROUND) - crewCount[GROUND] - Alive(recruitsGround) : 0;
@@ -923,6 +956,7 @@ namespace LolCannon {
             if (q > 0) how += (how == "" ? "" : ", ") + q + " for the T1 ground crew";
             queued += q;
         }
+        if (queued > 0) recruitedAt = ai.frame;
         GenericHelpers::LogUtil("[LolCannon] crews short (starter " + crewCount[STARTER] + "/1, storage " + crewCount[STORE] + "/" + Wanted(STORE)
             + ", air " + crewCount[AIR] + "/" + Wanted(AIR) + ", T1 ground " + crewCount[GROUND] + "/" + Wanted(GROUND) + (turretsOpen ? "" : ", turrets done") + "): "
             + (queued > 0 ? "queued " + how : "no plant to order them from"), 1);
@@ -2382,16 +2416,19 @@ namespace LolCannon {
 
     // All That Smolders on the laptop, 38:16: the Calamity's site stood with 14 of its 16 turrets and 3 of 7
     // storages when two minutes of "live fight" dropped it. Its ground was let go and barred as a failed site, and
-    // the turrets themselves then blocked it. A site with KeepSiteTurrets turrets up is started: a fight there
+    // the turrets themselves then blocked it. A site with KeepSiteTurrets turrets or the cannon's frame up is started: a fight there
     // releases the crews but keeps the ground (Park), up to KeepSiteSeconds; one left for any other reason is
     // remembered and taken up again before any new search (TakeUpLeft).
     class LeftSite {
         AIFloat3 site, block, strip, target;
         int facing = 0, at = 0, refused = 0;
+        int gunId = -1;          // the cannon's frame, if one was down (its aborted order no longer tracks it)
+        int hold = -1;           // the reservation of the cannon's ground while the site is left
         bool alt = false;
         array<AIFloat3> turrets, stores;
     }
     array<LeftSite@> leftSites;
+    int takenGun = -1;           // the frame of the site TakeUpLeft took up, handed on after Begin
 
     bool Started() { return !rebuild && CountStanding(Nano(), turretPos, 24.0f) >= Global::LolCannon::KeepSiteTurrets; }
 
@@ -2408,17 +2445,52 @@ namespace LolCannon {
     // Before a started site's ground is let go
     void RememberLeft()
     {
-        if (Global::LolCannon::KeepSiteTurrets <= 0 || site.x < 0.0f || !Started()) return;
+        // a site whose cannon has its frame down is started however few turrets are left
+        if (Global::LolCannon::KeepSiteTurrets <= 0 || site.x < 0.0f || rebuild || (!Started() && ProjectGun() is null)) return;
         for (int i = int(leftSites.length()) - 1; i >= 0; --i)
-            if (MapHelpers::SqDist(leftSites[i].site, site) < 300.0f * 300.0f) leftSites.removeAt(i);
+            if (MapHelpers::SqDist(leftSites[i].site, site) < 300.0f * 300.0f) DropLeft(i);
         LeftSite@ l = LeftSite();
         l.site = site; l.block = blockCentre; l.strip = stripCentre; l.target = siteTarget;
         l.facing = facing; l.at = ai.frame; l.alt = altBlock;
         l.turrets = turretPos; l.stores = storePos;
+        CCircuitUnit@ g = ProjectGun();
+        if (g !is null) l.gunId = g.id;
         leftSites.insertLast(l);
-        if (leftSites.length() > 4) leftSites.removeAt(0);
+        if (leftSites.length() > 4) DropLeft(0);
         GenericHelpers::LogUtil("[LolCannon] the started site (" + int(site.x) + ", " + int(site.z) + ") is remembered: "
-            + CountStanding(Nano(), turretPos, 24.0f) + " of " + turretPos.length() + " turrets stand", 1);
+            + CountStanding(Nano(), turretPos, 24.0f) + " of " + turretPos.length() + " turrets stand"
+            + (g is null ? "" : ", the cannon's frame at " + int(g.GetBuildProgress() * 100.0f) + "%"), 1);
+    }
+    void DropLeft(uint i)
+    {
+        if (leftSites[i].hold >= 0) aiTerrainMgr.ReleaseReservation(leftSites[i].hold);
+        leftSites.removeAt(i);
+    }
+    CCircuitUnit@ LeftGun(LeftSite@ l)
+    {
+        CCircuitUnit@ g = (l.gunId < 0) ? null : ai.GetTeamUnit(l.gunId);
+        return (g !is null && g.circuitDef is Gun()) ? g : null;
+    }
+    // Once the site's own reservations are let go: the ground its cannon needs stays held KeepSiteSeconds, so none of
+    // our other builds lands on it meanwhile
+    void HoldLeftGround()
+    {
+        CCircuitDef@ gun = Gun();
+        if (gun is null || leftSites.length() == 0) return;
+        LeftSite@ l = leftSites[leftSites.length() - 1];
+        if (l.at != ai.frame || l.hold >= 0 || LeftGun(l) !is null) return;
+        const bool layoutOn = aiTerrainMgr.IsLayoutEnabled();
+        if (!layoutOn && !aiTerrainMgr.SetLayoutEnabled(true)) return;
+        if (aiTerrainMgr.CanReserveBuilding(gun, l.site, l.facing)) l.hold = aiTerrainMgr.ReserveBuilding(gun, l.site, l.facing);
+        if (!layoutOn) aiTerrainMgr.SetLayoutEnabled(false);
+    }
+    void ExpireLeft()
+    {
+        for (uint i = 0; i < leftSites.length(); ++i) {
+            if (leftSites[i].hold < 0 || ai.frame - leftSites[i].at < Global::LolCannon::KeepSiteSeconds * SECOND) continue;
+            aiTerrainMgr.ReleaseReservation(leftSites[i].hold);
+            leftSites[i].hold = -1;
+        }
     }
 
     // IDLE, the gates open, before a new search: a started site that is safe again goes on where it stopped.
@@ -2433,12 +2505,12 @@ namespace LolCannon {
             LeftSite@ l = leftSites[i];
             const int stand = CountStanding(nano, l.turrets, 24.0f);
             string drop = "";
-            if (stand < Global::LolCannon::KeepSiteTurrets) drop = "only " + stand + " of its turrets still stand";
+            if (stand < Global::LolCannon::KeepSiteTurrets && LeftGun(l) is null) drop = "only " + stand + " of its turrets still stand";
             else if (l.refused >= Global::LolCannon::LeftSiteTries) drop = "its ground was refused " + l.refused + " times";
             else if (Targeted(l.target)) drop = "a cannon of ours covers its target";
             if (drop.length() > 0) {
                 GenericHelpers::LogUtil("[LolCannon] the started site (" + int(l.site.x) + ", " + int(l.site.z) + ") is forgotten: " + drop, 1);
-                leftSites.removeAt(i);
+                DropLeft(i);
                 continue;
             }
             if (ai.frame - l.at < Global::SiteSafety::HoldQuietSeconds * SECOND || Barred(l.site) || Barred(l.block) || Barred(l.strip)) continue;
@@ -2451,7 +2523,15 @@ namespace LolCannon {
             unpinnedOrders = !layoutOn;
             if (!layoutOn && !aiTerrainMgr.SetLayoutEnabled(true)) return false;
             gunRes = -1; turretRes.resize(0); storeRes.resize(0);
-            const bool frame = aiBuilderMgr.FindUnfinishedNear(site, Global::LolCannon::GunSiteRadius, gun) !is null;
+            CCircuitUnit@ g = LeftGun(l);
+            const bool frame = g !is null;
+            if (l.hold >= 0) { aiTerrainMgr.ReleaseReservation(l.hold); l.hold = -1; }   // taken again on the next line
+            string refusal = "";
+            if (!frame) {
+                array<int> none;
+                string allies;
+                refusal = aiTerrainMgr.ClearedReserveBlock(gun, site, facing, none, false, allies);
+            }
             if (!frame && aiTerrainMgr.CanReserveBuilding(gun, site, facing)) gunRes = aiTerrainMgr.ReserveBuilding(gun, site, facing);
             int have = 0;
             for (uint k = 0; k < turretPos.length(); ++k) {
@@ -2474,12 +2554,14 @@ namespace LolCannon {
             if (!ok) {
                 ++l.refused;
                 GenericHelpers::LogUtil("[LolCannon] the started site (" + int(l.site.x) + ", " + int(l.site.z) + ") cannot go on yet: "
-                    + (have < Global::LolCannon::MinTurrets ? "" + have + " of " + Global::LolCannon::MinTurrets + " turret slots free or standing" : "the cannon's ground is refused")
+                    + (have < Global::LolCannon::MinTurrets ? "" + have + " of " + Global::LolCannon::MinTurrets + " turret slots free or standing"
+                        : "the cannon's ground is refused: " + (refusal.length() > 0 ? refusal : "something stands on it"))
                     + " (" + l.refused + " of " + Global::LolCannon::LeftSiteTries + ")", 1);
                 continue;
             }
             GenericHelpers::LogUtil("[LolCannon] back to the started site (" + int(site.x) + ", " + int(site.z) + "), left " + ((ai.frame - l.at) / SECOND) + " s ago: "
-                + stand + " of " + turretPos.length() + " turrets stand" + (frame ? ", and the cannon's frame" : ""), 1);
+                + stand + " of " + turretPos.length() + " turrets stand" + (frame ? ", the cannon's frame at " + int(g.GetBuildProgress() * 100.0f) + "%" : ""), 1);
+            takenGun = frame ? g.id : -1;
             for (int k = int(failedSites.length()) - 1; k >= 0; --k) if (MapHelpers::SqDist(failedSites[k], site) < 1.0f) failedSites.removeAt(k);
             leftSites.removeAt(i);
             siteLevel = Level(); stepCap = -1.0f; stepCapFrame = -1; hold.End();
@@ -3335,6 +3417,7 @@ namespace LolCannon {
         gunRes = -1;
         ReleaseAll(turretRes); ReleaseAll(storeRes);
         turretRes.resize(0); storeRes.resize(0);
+        HoldLeftGround();
         const AIFloat3 old = site;
         // owner 2026-12-15: the next site stands nearer home than this one (StepBackElmos), never further forward
         const float oldHome = sqrt(MapHelpers::SqDist(old, Home()));
@@ -4912,6 +4995,7 @@ namespace LolCannon {
     void AbandonProgram(const string &in why, const string &in tag = "low_income")
     {
         const int was = phase;
+        if (was == BUILD) RememberLeft();   // owner 2026-12-28: a started one is taken up again
         // the crew, by id, before the lists are cleared
         array<int> crewIds;
         array<string>@ keys = crewOf.getKeys();
@@ -4965,7 +5049,7 @@ namespace LolCannon {
             ++idled;
         }
         if (idled > 0) GenericHelpers::LogUtil("[LolCannon] " + idled + " released crew taken off their waits", 2);
-        if (was == BUILD) RememberLeft();   // owner 2026-12-28: a started one is taken up again
+        if (was == BUILD) HoldLeftGround();
         if (was == BUILD && !rebuild) failedSites.insertLast(site);   // the next program starts elsewhere
         rebuild = false;
         moveBack = false; forceMove = false; casualtyMove = false;
@@ -4974,6 +5058,7 @@ namespace LolCannon {
 
     void Advance()
     {
+        ExpireLeft();
         // owner 2026-12-06: income collapsed - the whole program is given up and its crew released
         if (LowIncomeAbandon()) return;
         if (NoBuilderAbandon()) return;
@@ -5026,7 +5111,7 @@ namespace LolCannon {
             }
             nextPlan = ai.frame + 30 * SECOND;
             if (Gun() is null || Store() is null) return;
-            if (TakeUpLeft()) { Begin(false); return; }
+            if (TakeUpLeft()) { Begin(false); gunUnitId = takenGun; return; }
             if (!Plan()) {
                 if (LolCannonClear::Ours()) { BeginClear("gates open: " + why); return; }
                 SearchFailed();
