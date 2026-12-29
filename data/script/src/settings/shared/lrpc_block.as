@@ -37,6 +37,15 @@ namespace LrpcBlock {
     bool SecondWhileGantry = true;
     float SecondMinElmos = 2000.0f;
     int SecondAnchors = 8;
+    // Owner 2026-12-28: after the first two blocks (and the first lolcannon, or its search given up), TECH builds this
+    // many more in the place of a third gantry (SitePriority::ThirdGantryHold waits for them too), under the same rules as
+    // the first two, each ForwardMargin elmos closer to the nearest enemy start than both of those (ForwardCloserTo
+    // 1; -1: closer to our own base; 0: no such rule). With no such site for ForwardRelaxSeconds, closer than the
+    // further back of the two will do. ForwardBlocks 0: off.
+    int ForwardBlocks = 2;
+    int ForwardCloserTo = 1;
+    float ForwardMargin = 200.0f;
+    int ForwardRelaxSeconds = 120;
     // the gate: our 10 s minimum metal income (Economy::GetMinMetalIncomeLast10s)
     float MetalIncomeGate = 500.0f;    // owner 2026-12-06: between the first gantry and the lolcannon gate (600)
     float MinEnergyIncome = 0.0f;      // none asked; each shot costs 5000-6000 energy
@@ -133,5 +142,6 @@ namespace LrpcBlock {
     // avoided, a new try after RetrySeconds)
     int GiveUpSeconds = 1800;
     int RetrySeconds = 600;
+    int NextRetrySeconds = 90;       // ... owner 2026-12-28: this long for block 2 and up while gantries wait for it
 }
 }

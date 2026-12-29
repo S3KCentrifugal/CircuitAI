@@ -8,7 +8,7 @@ namespace Global { namespace SitePriority {
     int MinGantries = 2;                  // our own gantries finished and alive
     float MinMetalIncome = 600.0f;        // 10 s minimum metal income (Economy::GetMinMetalIncomeLast10s)
     bool Lolcannon = true;                // the lolcannon program, until one of ours stands
-    bool LrpcSecond = true;               // the LRPC block program while block 2 is placed, until it stands
+    bool LrpcSecond = true;               // the LRPC block program from block 2 on, until the last wanted one stands
     int MaxYieldsPerSearch = 1;           // unstarted gantry clusters yielded by one site search
     int MaxYieldsPerProgram = 3;          // ... and in all, per beneficiary until it stands
     int KeepOutMax = 8;                   // yielded rectangles gantry planning steps around
@@ -27,5 +27,5 @@ namespace Global { namespace SitePriority {
     // gantry otherwise due) stops holding; it holds again if a site turns up before the third gantry starts
     int ThirdGantrySearchSeconds = 300;
     // ... and in all the third gantry waits at most this long past its own income gate (0: no limit)
-    int ThirdGantryMaxHoldSeconds = 1200;
+    int ThirdGantryMaxHoldSeconds = 2400;   // owner 2026-12-28: was 1200; two more LRPC blocks come before it now
 } }

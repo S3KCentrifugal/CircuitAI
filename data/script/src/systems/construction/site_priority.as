@@ -16,8 +16,8 @@ the ground of its second Experimental Gantry, planned at 0:30 and ordered at
 zone ("existing plans kept") and no lolcannon went up in two hours.
 
 The gate (IsOn, per beneficiary: LOL the lolcannon program until our first
-lolcannon stands, LRPC the LRPC block program while block 2 is placed, until it
-stands) holds while Global::SitePriority::Enabled, we are TECH, MinGantries of
+lolcannon stands, LRPC the LRPC block program from block 2 on, until the last
+wanted block stands) holds while Global::SitePriority::Enabled, we are TECH, MinGantries of
 our own gantries stand finished (counted every 5 s over Factory::factoryList)
 and Economy::GetMinMetalIncomeLast10s() >= MinMetalIncome.
 
@@ -44,7 +44,8 @@ holds ground for at most ThirdGantryAfter (2) gantries in all, and TechGantrySca
 nor prebuilds a further one. A program that finds no site for ThirdGantrySearchSeconds (or one that
 has a site and starts no cannon for as long) stops holding, and the whole hold ends ThirdGantryMaxHoldSeconds
 past the third gantry's own income gate, so a map with no site for them still gets the gantry. A
-third gantry already started is never stopped.
+third gantry already started is never stopped. Owner 2026-12-28: the LRPC blocks are four now (two
+forward ones in the third gantry's place, LrpcBlock::ForwardBlocks), so that gantry comes after them.
 
 Log [SitePriority]: on / off (with why), every yield, the keep-out list emptied.
 
@@ -55,7 +56,7 @@ candidate in Plan. No per-frame or per-unit work.
 ******************************************************************************/
 namespace SitePriority {
     const int LOL = 0, LRPC = 1;
-    const array<string> NAMES = { "lolcannon", "LRPC block 2" };
+    const array<string> NAMES = { "lolcannon", "the next LRPC block" };
 
     void Log(const string &in s) { GenericHelpers::LogUtil("[SitePriority] " + s, 1); }
     string At(const AIFloat3 &in p) { return "(" + int(p.x) + ", " + int(p.z) + ")"; }
@@ -85,13 +86,13 @@ namespace SitePriority {
     bool Done(int who)
     {
         if (who == LOL) return LolCannon::Built() >= 1;
-        return LrpcBlock::blocksDone >= 2;
+        return LrpcBlock::blocksDone >= LrpcBlock::BlocksWanted();
     }
     // The beneficiary is the one this rule speaks for now (LRPC: block 2 is the next block)
     bool Wanted(int who)
     {
         if (who == LOL) return Global::SitePriority::Lolcannon && LolCannon::Enabled() && LolCannon::RoleMay();
-        return Global::SitePriority::LrpcSecond && LrpcBlock::On() && LrpcBlock::blocksDone == 1;
+        return Global::SitePriority::LrpcSecond && LrpcBlock::On() && LrpcBlock::blocksDone >= 1;
     }
     // "" when the gate holds for who, else why not. O(1) (the gantry count is cached).
     string Why(int who)
@@ -229,6 +230,8 @@ namespace SitePriority {
             if (under && (!stuck || !wasUnder[who])) { searched[who] = 0; gaveWay[who] = false; }
             wasUnder[who] = under;
             if (under && !stuck) how = "under way";
+            // owner 2026-12-28: the forward blocks waiting for the lolcannon are not searching yet
+            else if (who == LRPC && LrpcBlock::WaitsForLolCannon()) how = "after the lolcannon";
             else {
                 if (due || under || IncomeOpen(who)) ++searched[who];
                 if (searched[who] >= Global::SitePriority::ThirdGantrySearchSeconds) {
