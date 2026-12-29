@@ -824,8 +824,11 @@ IUnitTask* CCommanderController::GroupConstruction(CCircuitUnit* unit,CCircuitUn
 // looked 160 round the commander. Now the group radar is capped and spread:
 //  - at most radarCap radars, own or allied, finished, frames or queued orders,
 //    within radarCapRadius of the anchor (one friendly query + the radar task list);
-//  - no new order while one of those is unfinished (it may light the probe), and
-//    at most one order per radarSeconds;
+//  - no new order while one of those is under way (it may light the probe), and
+//    at most one order per radarSeconds. Under way = a frame, or an order with a
+//    builder on it. An order nobody has taken (a front mex's defence chain queues
+//    one) is taken over by the group instead of waited for (2026-12-29, Scylla
+//    AI 13: such an order kept the front without radar until 11:46);
 //  - the first stands at the anchor as before; the 2nd and 3rd go radarSpread to
 //    either side, perpendicular to the lane to the enemy, at whichever of four
 //    candidate points has the clearest terrain line to the probe (24 heightmap
@@ -861,27 +864,55 @@ IUnitTask* CCommanderController::GroupRadar(CCircuitUnit* unit,CCircuitDef* rada
         return nullptr;
     };
     // Census: static radars within the cap radius (finished or frames, any allied
-    // team), plus our radar orders that have no frame yet.
+    // team), plus our radar orders that have no frame yet, with or without a builder.
     const float capRadius=std::max(cfg->group.radarCapRadius,cfg->group.radius);
     std::vector<AIFloat3> radars;
-    bool pending=false;
+    std::vector<IBuilderTask*> unclaimed;
+    int underWay=0;
     for(int id:ai->GetCallback()->GetFriendlyUnitIdsIn(center,capRadius,false)) {
         auto* def=ai->GetCircuitDef(ai->GetCallback()->Unit_GetDefId(id));
         if(!def || !def->IsRadar() || def->IsMobile()) continue;
         auto* ally=ai->GetFriendlyUnit(id);
         if(!ally) continue;
         radars.push_back(ally->GetPos(frame));
-        if(ally->GetUnit()->IsBeingBuilt()) pending=true;
+        if(ally->GetUnit()->IsBeingBuilt()) ++underWay;
     }
     for(auto* task:ai->GetBuilderManager()->GetTasks(IBuilderTask::BuildType::RADAR)) {
         if(task->IsDead() || task->GetTarget() || !task->GetBuildDef() || !task->GetBuildDef()->IsRadar()) continue;
         const auto at=task->GetPosition();
         if(at.SqDistance2D(center)>SQUARE(capRadius)) continue;
-        radars.push_back(at);pending=true;
+        if(task->GetAssignees().empty() && !task->IsExternalControlled()) { unclaimed.push_back(task);continue; }
+        radars.push_back(at);++underWay;
     }
     const int count=int(radars.size());
-    if(count>=int(cfg->group.radarCap)) return skip("cap",count,5);
-    if(pending) return skip("pending",count,5);
+    // The nearest untaken order this builder may do, clear of the radars already here.
+    IBuilderTask* claim=nullptr;
+    if(underWay==0) {
+        const float apart=std::min(cfg->group.radarSpread,cfg->group.radius)*.6f;
+        for(auto* task:unclaimed) {
+            const auto at=task->GetPosition();
+            if(!OnMap(at) || at.SqDistance2D(center)>SQUARE(cfg->group.radius)
+                || (claim && at.SqDistance2D(center)>=claim->GetPosition().SqDistance2D(center))) continue;
+            if(std::any_of(radars.begin(),radars.end(),[&](const AIFloat3& r){return r.SqDistance2D(at)<SQUARE(apart);})) continue;
+            if(!GroupMayBuild(unit,task->GetBuildDef(),at) || !GroupLaneWorkAllowed(unit,task->GetBuildDef(),at)
+                || ai->GetThreatMap()->GetThreatAt(unit,at)>cfg->front.threat || !task->CanAssignTo(unit)
+                || !ai->GetTerrainManager()->CanReachAtSafe2(unit,at,unit->GetCircuitDef()->GetBuildDistance())) continue;
+            claim=task;
+        }
+    }
+    const int queued=int(unclaimed.size());
+    switch(commander::SelectRadarStep(count-underWay,underWay,queued,claim!=nullptr,int(cfg->group.radarCap))) {
+    case commander::RadarStep::CAP: return skip("cap",count+queued,5);
+    case commander::RadarStep::PENDING: return skip("pending",count,5);
+    case commander::RadarStep::CLAIM: {
+        groupRadarNext=frame+int(cfg->group.radarSeconds*FRAMES_PER_SEC);
+        const auto at=claim->GetPosition();
+        ai->LOG("[CommanderGroup] radar_claim n=%i cap=%.0f def=%s team=%i site=%.0f,%.0f anchor=%.0f,%.0f queued=%i",
+            count+1,cfg->group.radarCap,claim->GetBuildDef()->GetDef()->GetName(),ai->GetTeamId(),at.x,at.z,center.x,center.z,queued);
+        return claim;
+    }
+    case commander::RadarStep::BUILD: break;
+    }
     AIFloat3 site=center;
     float sight=0.f;
     if(count>0) {
@@ -900,6 +931,7 @@ IUnitTask* CCommanderController::GroupRadar(CCircuitUnit* unit,CCircuitDef* rada
             if(!OnMap(p)) continue;
             float nearest=std::numeric_limits<float>::infinity();
             for(const auto& r:radars) nearest=std::min(nearest,std::sqrt(r.SqDistance2D(p)));
+            for(const auto* t:unclaimed) nearest=std::min(nearest,std::sqrt(t->GetPosition().SqDistance2D(p)));
             const float margin=RadarSightMargin(p,probe);
             // A clear line first, then the shallowest ridge, then spacing from the others.
             const float score=(margin>0.f?10000.f:std::max(-5000.f,margin))+std::min(nearest,spread);
@@ -911,8 +943,8 @@ IUnitTask* CCommanderController::GroupRadar(CCircuitUnit* unit,CCircuitDef* rada
     auto* task=GroupBuild(unit,radar,site);
     if(!task) return skip("no_site",count,5);
     groupRadarNext=frame+int(cfg->group.radarSeconds*FRAMES_PER_SEC);
-    ai->LOG("[CommanderGroup] radar_order n=%i cap=%.0f def=%s team=%i site=%.0f,%.0f anchor=%.0f,%.0f probe=%.0f,%.0f sight=%.0f",
-        count+1,cfg->group.radarCap,radar->GetDef()->GetName(),ai->GetTeamId(),site.x,site.z,center.x,center.z,probe.x,probe.z,sight);
+    ai->LOG("[CommanderGroup] radar_order n=%i cap=%.0f def=%s team=%i site=%.0f,%.0f anchor=%.0f,%.0f probe=%.0f,%.0f sight=%.0f queued=%i",
+        count+1,cfg->group.radarCap,radar->GetDef()->GetName(),ai->GetTeamId(),site.x,site.z,center.x,center.z,probe.x,probe.z,sight,queued);
     return task;
 }
 // Owner 2026-11-02: the group keeps at least cfg->group.lightFloor light towers

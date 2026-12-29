@@ -124,5 +124,18 @@ int main() {
     assert(!UsefulGroupRepair(false,true,false,false,90,100));
     assert(UsefulGroupRepair(false,true,true,false,90,100));
     assert(!UsefulGroupRepair(false,false,false,true,0,100));
+    // Scylla 2026-12-29: an order nobody has taken must not hold the radar back.
+    assert(SelectRadarStep(0,0,1,true,3)==RadarStep::CLAIM);
+    assert(SelectRadarStep(0,0,1,false,3)==RadarStep::BUILD);
+    assert(SelectRadarStep(0,0,0,false,3)==RadarStep::BUILD);
+    assert(SelectRadarStep(0,1,0,false,3)==RadarStep::PENDING);
+    assert(SelectRadarStep(1,1,1,true,3)==RadarStep::PENDING);
+    // Glitters 2026-12-16: never more than the cap, untaken orders included.
+    assert(SelectRadarStep(3,0,0,false,3)==RadarStep::CAP);
+    assert(SelectRadarStep(3,0,1,true,3)==RadarStep::CAP);
+    assert(SelectRadarStep(2,1,0,false,3)==RadarStep::CAP);
+    assert(SelectRadarStep(2,0,1,false,3)==RadarStep::CAP);
+    assert(SelectRadarStep(2,0,1,true,3)==RadarStep::CLAIM); // fills the last place, adds none
+    assert(SelectRadarStep(0,0,3,false,3)==RadarStep::CAP);
     std::cout << "commander_group_work_test: ownership hysteresis, line review, local repair passed\n";
 }

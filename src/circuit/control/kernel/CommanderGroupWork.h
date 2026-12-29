@@ -36,6 +36,19 @@ auto SelectGroupConstruction(bool nanoDue, NearCombat&& nearCombat, Offer&& offe
     }
     return offer(ConstructionPhase::DEFENSE);
 }
+// Next step for the commander group's radar (owner report 2026-12-29, Scylla and
+// Charybdis, AI 13). Only a frame or an order with a builder on it counts as "on
+// the way"; an order nobody has taken used to block the group's radar for as long
+// as it stayed queued. The group takes such an order over when it can, which adds
+// no radar. Every radar and order still counts to the cap, so a new one is never
+// stacked on a full area. Pure decision, tested in commander_group_work_test.
+enum class RadarStep { CAP, PENDING, CLAIM, BUILD };
+inline RadarStep SelectRadarStep(int standing,int underWay,int unclaimed,bool claimable,int cap) {
+    if(standing+underWay>=cap) return RadarStep::CAP;
+    if(underWay>0) return RadarStep::PENDING;
+    if(unclaimed>0 && claimable) return RadarStep::CLAIM;
+    return standing+unclaimed>=cap?RadarStep::CAP:RadarStep::BUILD;
+}
 // Non-owning task identity. The manager must retire it before releasing a task,
 // otherwise allocator address reuse can turn unrelated work into a protected job.
 // Constant-time, no reference ownership or allocation; tested with address reuse.
