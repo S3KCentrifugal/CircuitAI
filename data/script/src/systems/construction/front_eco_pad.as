@@ -650,11 +650,14 @@ namespace FrontEcoPad {
     }
     // Live Bismuth 12-04 (AI 10): at 26-33 min with +80-119 metal and the energy bank stalling, the pad never
     // ordered its fusion: a stall was a veto here, though a reactor is what ends it. No energy gate.
+    // The first fusion has its own, slightly lower gate (Front::FirstFusionBankShare, FirstFusionMetalIncome).
     bool Afford(CCircuitDef@ d)
     {
-        return d !is null
-            && (aiEconomyMgr.metal.current >= d.costM * Global::RoleSettings::Front::EcoPadDriveBankShare
-                || Economy::GetMinMetalIncomeLast10s() >= Global::RoleSettings::Front::EcoPadDriveMetalIncome);
+        if (d is null) return false;
+        const bool first = d is FusionDef() && FinishedFusions() == 0;
+        const float share = first ? Global::RoleSettings::Front::FirstFusionBankShare : Global::RoleSettings::Front::EcoPadDriveBankShare;
+        const float income = first ? Global::RoleSettings::Front::FirstFusionMetalIncome : Global::RoleSettings::Front::EcoPadDriveMetalIncome;
+        return aiEconomyMgr.metal.current >= d.costM * share || Economy::GetMinMetalIncomeLast10s() >= income;
     }
     // Owner 2026-12-03 (All That Glitters 11-30: AI 11's T2 constructors spent 19:18-30:50 on lab porc, edge porc,
     // forward radar and the commander group, first fusion 33:54): while no fusion stands, the pad's fusion order is

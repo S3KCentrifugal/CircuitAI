@@ -381,6 +381,9 @@ namespace Front {
             int MexUpgradersAllied = 1;   // owner 12-04: at most this many dedicated T2 mex upgraders do allied mexes; the rest go to the eco pad
             float EcoPadDriveBankShare = 0.3f;     // ... when the bank holds this share of the reactor's metal cost
             float EcoPadDriveMetalIncome = 40.0f;  // ... or metal income reaches this
+            // Owner 2026-12-28: the first fusion (none stands yet) starts a little earlier than the later reactors
+            float FirstFusionBankShare = 0.25f;
+            float FirstFusionMetalIncome = 35.0f;
             // Owner 2026-12-02: overflow AFUS sites once no bay is free (half the pad's turrets must reach), and extra pads
             int EcoPadMaxPads = 1;                 // pads per FRONT, the first included
             int EcoPadExtraFreeBays = 0;           // the next pad is reserved once the pads' free AFUS bays drop to this
