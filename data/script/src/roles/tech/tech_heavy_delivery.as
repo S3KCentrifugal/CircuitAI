@@ -10,6 +10,7 @@ namespace TechHeavyDelivery {
         bool removed = false;
         bool giving = false;
         bool landed = false;
+        bool here = false; // owner 2026-12-29: past its front drop, given to the FRONT where it stands
         int announced = -1; // owner 2026-12-18: frame the recipient's lane group was told (HeavyLaneGroup::Announce)
         int flights = 0; // forward flights tried; bounded by HeavyDeliveryFlightAttempts
         int nextFrontPlan = 0;
@@ -148,6 +149,19 @@ namespace TechHeavyDelivery {
         }
         return text;
     }
+    // Owner 2026-12-29 (forward only): the fog edge, and with it the front drop, can fall back
+    // behind a walking heavy; so can the recipient commander it walks to while there is no drop.
+    // Walking back to either wastes the rush. A heavy already past it on the delivery lane is
+    // handed over where it stands. O(lane points), at most once per front plan (10 s).
+    bool Passed(CCircuitUnit@ unit, const AIFloat3& in target) {
+        if (target.x < 0.0f) return false;
+        const array<AIFloat3> lane = Spam::DeliveryLane();
+        if (lane.length() < 2) return false;
+        float off;
+        const float at = CoverageLanes::Progress(lane, unit.GetPos(ai.frame), off);
+        const float to = CoverageLanes::Progress(lane, target, off);
+        return at > to + ArrivalRadius();
+    }
     void Finish(int index, Delivery@ delivery, const string& in outcome) {
         ReleaseRoute(delivery);
         aiTerrainMgr.SetLayoutInt(TechHeavyRush::StateKey + "sent." + index, 1);
@@ -181,7 +195,14 @@ namespace TechHeavyDelivery {
             } else if (delivery.frontDestination.x < 0.0f)
                 GenericHelpers::LogUtil("[HeavyDelivery] no front drop cargo=" + unit.id + ": "
                     + TechDeliveryFront::failure, 1);
+            const AIFloat3 toward = ArrivalAnchor(unit.id, delivery.recipient);
+            if (!delivery.here && Global::HeavyLaneGroup::Enabled && Passed(unit, toward)) {
+                delivery.here = true;
+                GenericHelpers::LogUtil("[HeavyDelivery] past its drop cargo=" + unit.id + " drop=" + int(toward.x) + ","
+                    + int(toward.z) + ": handed over where it stands", 1);
+            }
         }
+        if (delivery.here && delivery.carrier < 0) delivery.frontDestination = unit.GetPos(ai.frame);
         const AIFloat3 anchor = ArrivalAnchor(unit.id,delivery.recipient);
         if (delivery.carrier >= 0) {
             CCircuitUnit@ aircraft = ai.GetTeamUnit(delivery.carrier);

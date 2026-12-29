@@ -3,6 +3,7 @@
 #include "../../settings/shared/heavy_lane_group.as"
 #include "../world/coverage_lanes.as"
 #include "../world/lanes.as"
+#include "../world/land_route.as"
 
 /******************************************************************************
 
@@ -24,6 +25,11 @@ fight what it meets and walks on. The native commander snipe (behaviour.json
 commander_snipe: armfboy, corsumo, leginc) works on any fighter task, so it
 keeps sniping commanders. The lane end leads on to the nearest enemy start.
 
+Forward only (owner 2026-12-29, Baryon Tar Lake): the members hold position, so the
+engine's attack-move stops to shoot what is in reach but never chases it off the line
+and then walks back to it. A member joins its lane at a point ahead of it (JoinAt), and
+a lane that would be a long detour is dropped for the land route to the enemy start.
+
 Nothing else may take a member: AiUnitAdded / AiMakeTask return early for it,
 the lane reserve and defensive groups skip it (Owns), and a member found on any
 other task (not a player order or a retreat) is taken back and logged.
@@ -40,6 +46,7 @@ namespace HeavyLaneGroup {
         int joined = 0;
         array<AIFloat3> lane;       // the lane, from our side to the enemy's; fixed at joining
         string laneName;
+        float joinAt = -1.0f;       // the progress to join `lane` at, ahead of the unit; -1 once used
         float goalAt = -1.0f;       // the progress along `lane` of the current goal; only grows
         AIFloat3 goal = AIFloat3(-1.0f, 0.0f, -1.0f);
         bool pushing = false;       // past the lane's end, on to enemy starts
@@ -126,7 +133,10 @@ namespace HeavyLaneGroup {
         IFighterTask@ ft = cast<IFighterTask>(t);
         @route = ft is null ? null : cast<CRouteTask>(ft);
         // Per-member routes of one point: the last (only) point is a FIGHT order.
-        if (route !is null) route.SetTraversal(true, Global::HeavyLaneGroup::ArriveRadius, true);
+        if (route !is null) {
+            route.SetTraversal(true, Global::HeavyLaneGroup::ArriveRadius, true);
+            route.SetHoldPosition(Global::HeavyLaneGroup::HoldPosition);
+        }
         return route;
     }
 
@@ -155,24 +165,76 @@ namespace HeavyLaneGroup {
             + ", " + members.getSize() + " member(s)");
     }
 
-    // The lane nearest the unit: the FRONT lanes (ours and our FRONT allies'), else the nearest ground
-    // D-127 lane, else straight to the nearest enemy start. Fixed for the member's life. O(lanes x points).
+    // Where a unit at pos joins `path`: the progress with the least JoinLegWeight x (straight leg to it)
+    // + the lane left from there. A point beside or behind the unit always costs more than one ahead.
+    // walk: the unweighted leg + the rest of the lane. Samples every 128 elmos. O(length / 128 x points).
+    float JoinAt(const array<AIFloat3>& in path, const AIFloat3 &in pos, float &out walk)
+    {
+        const float len = CoverageLanes::Length(path);
+        float best = 1e30f, at = 0.0f;
+        walk = 1e30f;
+        for (float s = 0.0f; ; s += 128.0f) {
+            const float p = AiMin(s, len);
+            int index;
+            const float leg = sqrt(pos.SqDistance2D(CoverageLanes::PointAt(path, p, index)));
+            const float cost = leg * Global::HeavyLaneGroup::JoinLegWeight + len - p;
+            if (cost < best) { best = cost; at = p; walk = leg + len - p; }
+            if (s >= len) break;
+        }
+        return at;
+    }
+
+    // The land route from pos to the nearest enemy start; empty when there is none. O(1 grid route).
+    array<AIFloat3> StraightRoute(const AIFloat3 &in pos, float &out length)
+    {
+        array<AIFloat3> path;
+        length = -1.0f;
+        const array<AIFloat3> starts = Lanes::EnemyStarts();
+        AIFloat3 to = AIFloat3(-1.0f, 0.0f, -1.0f);
+        float best = 1e30f;
+        for (uint i = 0; i < starts.length(); ++i) {
+            const float d = pos.SqDistance2D(starts[i]);
+            if (d < best) { best = d; to = starts[i]; }
+        }
+        if (to.x < 0.0f) return path;
+        const AIFloat3 a = LandRoute::Snap(pos, Lanes::BOT), b = LandRoute::Snap(to, Lanes::BOT);
+        if (a.x < 0.0f || b.x < 0.0f) return path;
+        array<AIFloat3>@ r = aiBattle.GetTerrainRoute(a, b, Lanes::BOT, 1.0f, 1.0f, 0.0f, 1.0e9f);
+        if (r is null || r.length() == 0) return path;
+        path.insertLast(pos);
+        for (uint i = 0; i < r.length(); ++i) path.insertLast(r[i]);
+        path.insertLast(b);
+        length = CoverageLanes::Length(path);
+        return path;
+    }
+
+    // The FRONT lane (ours or a FRONT ally's) with the shortest way on to the enemy, joined ahead of the
+    // unit; the straight land route when every lane is a detour (MaxDetour); else the nearest ground
+    // D-127 lane, else the enemy starts. Fixed for the member's life. O(lanes x length / 128 x points).
     void PickLane(Member@ m, const AIFloat3 &in pos)
     {
         m.lane.resize(0);
-        float best = 1e30f;
+        float best = 1e30f, join = -1.0f, straight;
+        const array<AIFloat3> direct = StraightRoute(pos, straight);
         const array<int>@ teams = CoverageLanes::LaneTeams();
         for (uint t = 0; t < teams.length(); ++t) {
             array<AIFloat3>@ path = CoverageLanes::LaneOf(teams[t]);
             if (path is null || path.length() < 2) continue;
             float d;
-            CoverageLanes::Progress(path, pos, d);
+            const float at = JoinAt(path, pos, d);
             if (d < best) {
-                best = d; m.lane = path;
+                best = d; join = at; m.lane = path;
                 m.laneName = teams[t] == ai.teamId ? "our FRONT lane" : "team " + teams[t] + "'s FRONT lane";
             }
         }
-        if (m.lane.length() >= 2) return;
+        if (direct.length() >= 2 && (m.lane.length() < 2 || best > straight * Global::HeavyLaneGroup::MaxDetour)) {
+            m.laneName = "straight land route (" + int(straight) + (m.lane.length() < 2 ? ", no FRONT lane)"
+                : ", nearest FRONT lane " + int(best) + ")");
+            m.lane = direct;
+            m.goalAt = 0.0f;
+            return;
+        }
+        if (m.lane.length() >= 2) { m.joinAt = join; return; }
         const int lane = BattleSquads::LaneAt(pos);
         if (lane >= 0) {
             m.lane = BattleSquads::Ahead(lane, 0);
@@ -184,6 +246,7 @@ namespace HeavyLaneGroup {
             }
             if (first < last) m.lane.reverse();
             m.laneName = "ground lane " + (lane + 1);
+            m.joinAt = JoinAt(m.lane, pos, best);
             return;
         }
         m.laneName = "none (enemy starts)";
@@ -230,7 +293,10 @@ namespace HeavyLaneGroup {
             const float at = CoverageLanes::Progress(m.lane, pos, off);
             const float len = CoverageLanes::Length(m.lane);
             if (m.goalAt < len - 1.0f) {
-                m.goalAt = AiMin(len, AiMax(m.goalAt, at) + step);
+                // first the joining point (at least a step ahead of where the unit stands), then on from there
+                if (m.joinAt >= 0.0f) m.goalAt = AiMin(len, AiMax(m.joinAt, at + step));
+                else m.goalAt = AiMin(len, AiMax(m.goalAt, at) + step);
+                m.joinAt = -1.0f;
                 int index;
                 next = CoverageLanes::PointAt(m.lane, m.goalAt, index);
                 what = "lane " + int(m.goalAt) + "/" + int(len);
