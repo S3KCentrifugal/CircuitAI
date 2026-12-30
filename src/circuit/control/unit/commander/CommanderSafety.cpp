@@ -671,7 +671,9 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     d.holding=false;
     Transition(unit,s,Mode::ESCAPE,frame);
     // Spam close to D-gun reach at the jammer: step away instead of waiting.
-    const bool toJammer=spamActive && !spamClose;
+    // Owner 2026-12-29: nor turned back to a jammer 1,200 elmos away while the
+    // planned walk is unfinished and pursued (Scylla test game, 20004).
+    const bool toJammer=spamActive && !spamClose && !RetreatUnfinished(unit,s,frame);
     AIFloat3 shared;
     if(!toJammer && SharedRetreat(unit,s,reason,frame,shared)) { d.goal=shared; d.goalPlan=frame; }
     else if(frame>=d.goalPlan+FRAMES_PER_SEC && (d.goal.x<0 || (!toJammer && pos.SqDistance2D(d.goal)<SQUARE(64.f))

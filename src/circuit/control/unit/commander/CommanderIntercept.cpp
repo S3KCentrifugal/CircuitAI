@@ -293,8 +293,10 @@ bool CCommanderController::PriorityDGun(CCircuitUnit* unit,State& s,int frame) {
     if(!target) {
         s.priorityInReach=-1;
         if(chase!=nullptr) return PriorityApproach(unit,s,*chase,chaseDistance,frame);
-        // The short leash: only with the D-gun ready to fire on arrival.
-        return leash!=nullptr && unit->IsDGunReady(frame,ai->GetEconomyManager()->GetEnergyCur())
+        // The short leash: only with the D-gun ready to fire on arrival, and never
+        // on a planned retreat (owner 2026-12-29, Cells test game: two steps
+        // back towards ten raiders, dead 5 s later). A target in reach is still shot.
+        return leash!=nullptr && !RetreatPlanLive(s,frame) && unit->IsDGunReady(frame,ai->GetEconomyManager()->GetEnergyCur())
             && PriorityApproach(unit,s,*leash,leashDistance,frame,true);
     }
     if(s.priorityTarget!=target->id || s.priorityInReach<0) {
