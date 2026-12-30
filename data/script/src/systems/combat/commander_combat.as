@@ -346,7 +346,7 @@ namespace CommanderCombat {
             // Owner 2026-12-29: one cloak rule for every commander retreat (commander.json doctrine_*).
             Option("doctrine_retreat_cloak_rule",1.f);
             Option("doctrine_walkout_cloak",1.f);
-            Option("doctrine_retreat_hold_fire",1.f);
+            Option("doctrine_retreat_hold_fire",0.f); // owner 2026-12-30: the existing D-gun calculation decides
             Option("doctrine_lethal_seconds",5.f);
             Option("doctrine_hold_drop_aim",1.f);
             Option("fallback_goal_hold_seconds",Global::Commander::FallbackGoalHoldSeconds);
