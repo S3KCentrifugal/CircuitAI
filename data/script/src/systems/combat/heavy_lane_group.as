@@ -184,6 +184,37 @@ namespace HeavyLaneGroup {
         return at;
     }
 
+    // The land route from pos to `to`, pos and `to` included; empty when there is none. O(1 grid route).
+    array<AIFloat3> LandPath(const AIFloat3 &in pos, const AIFloat3 &in to)
+    {
+        array<AIFloat3> path;
+        const AIFloat3 a = LandRoute::Snap(pos, Lanes::BOT), b = LandRoute::Snap(to, Lanes::BOT);
+        if (a.x < 0.0f || b.x < 0.0f) return path;
+        array<AIFloat3>@ r = aiBattle.GetTerrainRoute(a, b, Lanes::BOT, 1.0f, 1.0f, 0.0f, 1.0e9f);
+        if (r is null || r.length() == 0) return path;
+        path.insertLast(pos);
+        for (uint i = 0; i < r.length(); ++i) path.insertLast(r[i]);
+        path.insertLast(b);
+        return path;
+    }
+
+    // Joins m.lane at progress `join`. A leg longer than a step becomes part of the lane, along the land
+    // route, so it is walked in steps too: over one long straight attack-move the unit's path bends away
+    // from the line and the engine turns it back onto the line after every fight (Baryon 2026-12-29).
+    void Join(Member@ m, const AIFloat3 &in pos, float join)
+    {
+        m.joinAt = join;
+        int index;
+        const AIFloat3 at = CoverageLanes::PointAt(m.lane, join, index);
+        if (pos.distance2D(at) <= 1.25f * Global::HeavyLaneGroup::StepElmos) return;
+        array<AIFloat3> path = LandPath(pos, at);
+        if (path.length() < 2) return;
+        for (uint i = uint(index) + 1; i < m.lane.length(); ++i) path.insertLast(m.lane[i]);
+        m.lane = path;
+        m.joinAt = -1.0f;
+        m.goalAt = 0.0f;
+    }
+
     // The land route from pos to the nearest enemy start; empty when there is none. O(1 grid route).
     array<AIFloat3> StraightRoute(const AIFloat3 &in pos, float &out length)
     {
@@ -197,14 +228,8 @@ namespace HeavyLaneGroup {
             if (d < best) { best = d; to = starts[i]; }
         }
         if (to.x < 0.0f) return path;
-        const AIFloat3 a = LandRoute::Snap(pos, Lanes::BOT), b = LandRoute::Snap(to, Lanes::BOT);
-        if (a.x < 0.0f || b.x < 0.0f) return path;
-        array<AIFloat3>@ r = aiBattle.GetTerrainRoute(a, b, Lanes::BOT, 1.0f, 1.0f, 0.0f, 1.0e9f);
-        if (r is null || r.length() == 0) return path;
-        path.insertLast(pos);
-        for (uint i = 0; i < r.length(); ++i) path.insertLast(r[i]);
-        path.insertLast(b);
-        length = CoverageLanes::Length(path);
+        path = LandPath(pos, to);
+        if (path.length() >= 2) length = CoverageLanes::Length(path);
         return path;
     }
 
@@ -234,7 +259,7 @@ namespace HeavyLaneGroup {
             m.goalAt = 0.0f;
             return;
         }
-        if (m.lane.length() >= 2) { m.joinAt = join; return; }
+        if (m.lane.length() >= 2) { Join(m, pos, join); return; }
         const int lane = BattleSquads::LaneAt(pos);
         if (lane >= 0) {
             m.lane = BattleSquads::Ahead(lane, 0);
@@ -246,7 +271,7 @@ namespace HeavyLaneGroup {
             }
             if (first < last) m.lane.reverse();
             m.laneName = "ground lane " + (lane + 1);
-            m.joinAt = JoinAt(m.lane, pos, best);
+            Join(m, pos, JoinAt(m.lane, pos, best));
             return;
         }
         m.laneName = "none (enemy starts)";
