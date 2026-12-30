@@ -151,16 +151,25 @@ namespace TechHeavyDelivery {
     }
     // Owner 2026-12-29 (forward only): the fog edge, and with it the front drop, can fall back
     // behind a walking heavy; so can the recipient commander it walks to while there is no drop.
-    // Walking back to either wastes the rush. A heavy already past it on the delivery lane is
-    // handed over where it stands. O(lane points), at most once per front plan (10 s).
-    bool Passed(CCircuitUnit@ unit, const AIFloat3& in target) {
+    // Walking back to either wastes the rush. Unless the target is still ahead on the delivery
+    // lane by more than the arrival radius, the heavy is handed over where it stands: sideways
+    // or back is no progress. With no drop planned (planned = false, the target is the commander) only a
+    // heavy already ReflyDistance up the lane: one still in the base waits for its drop and its flight.
+    // O(lane points), at most once per front plan (10 s) and per flight.
+    bool Passed(CCircuitUnit@ unit, const AIFloat3& in target, bool planned) {
         if (target.x < 0.0f) return false;
         const array<AIFloat3> lane = Spam::DeliveryLane();
         if (lane.length() < 2) return false;
         float off;
         const float at = CoverageLanes::Progress(lane, unit.GetPos(ai.frame), off);
         const float to = CoverageLanes::Progress(lane, target, off);
-        return at > to + ArrivalRadius();
+        if (!planned && at < Global::RoleSettings::Tech::HeavyDeliveryReflyDistance) return false;
+        return to < at + ArrivalRadius();
+    }
+    void HandOverHere(Delivery@ delivery, CCircuitUnit@ unit, const AIFloat3& in target, const string& in why) {
+        delivery.here = true;
+        GenericHelpers::LogUtil("[HeavyDelivery] " + why + " cargo=" + unit.id + " drop=" + int(target.x) + ","
+            + int(target.z) + ": handed over where it stands", 1);
     }
     void Finish(int index, Delivery@ delivery, const string& in outcome) {
         ReleaseRoute(delivery);
@@ -196,14 +205,11 @@ namespace TechHeavyDelivery {
                 GenericHelpers::LogUtil("[HeavyDelivery] no front drop cargo=" + unit.id + ": "
                     + TechDeliveryFront::failure, 1);
             const AIFloat3 toward = ArrivalAnchor(unit.id, delivery.recipient);
-            if (!delivery.here && Global::HeavyLaneGroup::Enabled && Passed(unit, toward)) {
-                delivery.here = true;
-                GenericHelpers::LogUtil("[HeavyDelivery] past its drop cargo=" + unit.id + " drop=" + int(toward.x) + ","
-                    + int(toward.z) + ": handed over where it stands", 1);
-            }
+            if (!delivery.here && Global::HeavyLaneGroup::Enabled && Passed(unit, toward, delivery.frontDestination.x >= 0.0f))
+                HandOverHere(delivery, unit, toward, "past its drop");
         }
         if (delivery.here && delivery.carrier < 0) delivery.frontDestination = unit.GetPos(ai.frame);
-        const AIFloat3 anchor = ArrivalAnchor(unit.id,delivery.recipient);
+        AIFloat3 anchor = ArrivalAnchor(unit.id,delivery.recipient);
         if (delivery.carrier >= 0) {
             CCircuitUnit@ aircraft = ai.GetTeamUnit(delivery.carrier);
             if (aircraft !is null && Controlled(aircraft)) return; // player took over the aircraft, possibly with cargo aboard
@@ -236,6 +242,13 @@ namespace TechHeavyDelivery {
             aiTerrainMgr.SetLayoutInt(TechHeavyRush::StateKey + "carrier." + index, -1);
             if (carrier !is null && carrier.GetCargoId() == unitId) carrier.Reset();
             @delivery.route = null;
+            // Set down near its drop, or past it (Carrot Mountains 2026-12-29: 175 elmos past, walked back).
+            if (forward && delivery.landed && !delivery.here && Global::HeavyLaneGroup::Enabled && anchor.x >= 0.0f) {
+                const float near = 4.0f * ArrivalRadius();
+                if (MapHelpers::SqDist(unit.GetPos(ai.frame), anchor) <= near * near || Passed(unit, anchor, delivery.frontDestination.x >= 0.0f))
+                    HandOverHere(delivery, unit, anchor, "landed");
+            }
+            if (delivery.here) { delivery.frontDestination = unit.GetPos(ai.frame); anchor = delivery.frontDestination; }
         }
         // The walking fallback anchor is a staging point, not the gift spot.
         if (anchor.x >= 0.0f && (!forward || delivery.frontDestination.x >= 0.0f) && TransportMath::Arrived(MapHelpers::SqDist(unit.GetPos(ai.frame), anchor),
