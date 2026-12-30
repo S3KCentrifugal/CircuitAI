@@ -97,6 +97,26 @@ namespace AirScreen {
             }
         }
     }
+    // owner 2026-12-29 (Kolmogorov, two Dragons): a heavy armed aircraft over our side takes the whole home screen,
+    // one aircraft at a time; two groups on each of two Dragons killed neither. The one under attack is kept until
+    // it is gone, then the next nearest the anchor. -1 = none. O(contacts).
+    const float FocusMetal=2000.0f;
+    int focusId=-1;
+    int FocusHeavy(const array<int> &in ids, const array<AIFloat3> &in at, const AIFloat3 &in anchor) {
+        int best=-1; float bestSq=1.0e30f;
+        for (int i=0;i<aiBattle.GetAirContactCount();++i) {
+            if (!aiBattle.IsAirContactArmed(i) || aiBattle.GetAirContactCost(i)<FocusMetal) continue;
+            const int k=ids.find(aiBattle.GetAirContactId(i));
+            if (k<0) continue;
+            if (ids[k]==focusId) return k;
+            const float sq=MapHelpers::SqDist(at[k],anchor);
+            if (sq<bestSq) { bestSq=sq; best=k; }
+        }
+        if (best>=0) GenericHelpers::LogUtil("[AIR][Screen] every fighter on heavy aircraft id="+ids[best]+" at "+int(at[best].x)+","+int(at[best].z)
+            +", home fighters "+routes.getSize(),1);
+        focusId=best<0?-1:ids[best];
+        return best;
+    }
     void Tick() {
         ConfigureSuspects();
         if (!changed && ai.frame-updated<Global::RoleSettings::Air::InterceptUpdateSeconds*SECOND) return;
@@ -128,6 +148,7 @@ namespace AirScreen {
             contactPos.insertLast(aiBattle.GetAirContactPos(i)); contactIds.insertLast(aiBattle.GetAirContactId(i)); suspect.insertLast(false);
             remaining.insertLast(aiBattle.GetAirContactCost(i)*Global::RoleSettings::Air::InterceptCostRatio);
         }
+        const int focus=FocusHeavy(contactIds,contactPos,anchor);
         AddSuspects(contactIds,contactPos,remaining,suspect);
         if (int(interceptIds.length())!=cells) { interceptIds.resize(cells); for(int c=0;c<cells;++c) interceptIds[c]=-1; }
         array<int> selected(cells,-1);
@@ -135,6 +156,7 @@ namespace AirScreen {
         // contacts. Moving/reordered contacts must not churn all 200 fighters.
         for (int c=0;c<cells && c<int(groups.length());++c) {
             if (groups[c] is null || groups[c].IsDead() || value[c]<=0) { interceptIds[c]=-1; continue; }
+            if (focus>=0) { selected[c]=focus; continue; }   // owner 2026-12-29: every group on the one heavy aircraft
             const int kept=AirMath::RetainedContact(interceptIds[c],contactIds,remaining);
             if (kept>=0) { selected[c]=kept; remaining[kept]-=value[c]; }
         }
@@ -184,5 +206,5 @@ namespace AirScreen {
         routes.set(key,@task); cellByUnit.set(key,cell); registeredFrames.set(key,ai.frame); changed=true; Tick(); return task;
     }
     void Removed(int id) { routes.delete(""+id); cellByUnit.delete(""+id); registeredFrames.delete(""+id); changed=true; }
-    void Reset() { suspectConfigured=false; suspectLogged.deleteAll(); routes.deleteAll(); cellByUnit.deleteAll(); registeredFrames.deleteAll(); AirPerimeter::Reset(); groups.resize(0); interceptIds.resize(0); updated=-100000; screenLog=-100000; responding=false; changed=true; }
+    void Reset() { suspectConfigured=false; focusId=-1; suspectLogged.deleteAll(); routes.deleteAll(); cellByUnit.deleteAll(); registeredFrames.deleteAll(); AirPerimeter::Reset(); groups.resize(0); interceptIds.resize(0); updated=-100000; screenLog=-100000; responding=false; changed=true; }
 }
