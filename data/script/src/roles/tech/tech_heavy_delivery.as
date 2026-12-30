@@ -166,6 +166,15 @@ namespace TechHeavyDelivery {
         if (!planned && at < Global::RoleSettings::Tech::HeavyDeliveryReflyDistance) return false;
         return to < at + ArrivalRadius();
     }
+    // A heavy that will not fly again and is already ReflyDistance up the lane goes on in the recipient's
+    // lane group, by attack-moves. The walk to the drop is refused while enemies threaten the drop, so it
+    // stood 100 s short of it, and its hold route called it back from the fight (Coastlines Dry 2026-12-29).
+    bool UpLane(CCircuitUnit@ unit) {
+        const array<AIFloat3> lane = Spam::DeliveryLane();
+        if (lane.length() < 2) return false;
+        float off;
+        return CoverageLanes::Progress(lane, unit.GetPos(ai.frame), off) >= Global::RoleSettings::Tech::HeavyDeliveryReflyDistance;
+    }
     void HandOverHere(Delivery@ delivery, CCircuitUnit@ unit, const AIFloat3& in target, const string& in why) {
         delivery.here = true;
         GenericHelpers::LogUtil("[HeavyDelivery] " + why + " cargo=" + unit.id + " drop=" + int(target.x) + ","
@@ -208,6 +217,8 @@ namespace TechHeavyDelivery {
             if (!delivery.here && Global::HeavyLaneGroup::Enabled && Passed(unit, toward, delivery.frontDestination.x >= 0.0f))
                 HandOverHere(delivery, unit, toward, "past its drop");
         }
+        if (forward && Global::HeavyLaneGroup::Enabled && delivery.landed && !delivery.here && delivery.carrier < 0 && UpLane(unit))
+            HandOverHere(delivery, unit, unit.GetPos(ai.frame), "on foot up the lane");
         if (delivery.here && delivery.carrier < 0) delivery.frontDestination = unit.GetPos(ai.frame);
         AIFloat3 anchor = ArrivalAnchor(unit.id,delivery.recipient);
         if (delivery.carrier >= 0) {
@@ -245,7 +256,7 @@ namespace TechHeavyDelivery {
             // Set down near its drop, or past it (Carrot Mountains 2026-12-29: 175 elmos past, walked back).
             if (forward && delivery.landed && !delivery.here && Global::HeavyLaneGroup::Enabled && anchor.x >= 0.0f) {
                 const float near = 4.0f * ArrivalRadius();
-                if (MapHelpers::SqDist(unit.GetPos(ai.frame), anchor) <= near * near || Passed(unit, anchor, delivery.frontDestination.x >= 0.0f))
+                if (MapHelpers::SqDist(unit.GetPos(ai.frame), anchor) <= near * near || Passed(unit, anchor, delivery.frontDestination.x >= 0.0f) || UpLane(unit))
                     HandOverHere(delivery, unit, anchor, "landed");
             }
             if (delivery.here) { delivery.frontDestination = unit.GetPos(ai.frame); anchor = delivery.frontDestination; }
