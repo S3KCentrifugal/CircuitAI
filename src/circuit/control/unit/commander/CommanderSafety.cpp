@@ -117,7 +117,8 @@ bool CCommanderController::HealthControl(CCircuitUnit* unit,State& s,int frame) 
     if(!s.retreat.health) ai->LOG("[CommanderSafety] unit=%i action=health_retreat hp=%.3f frame=%i",
         unit->GetId(),unit->GetHealthPercent(),frame);
     s.retreat.health=true;s.budget=0;s.fundingBudget=0;s.pending=-1;s.leaseUntil=0;
-    s.deployed=false;s.work.task=nullptr;s.work.reach=0;s.route.clear();
+    s.deployed=false;s.work.task=nullptr;s.work.reach=0;
+    if(!RetreatDrives(s,frame)) s.route.clear();
     ai->GetAllyTeam()->GetCommanderShots().Release(ai->GetTeamId(),unit->GetId());
     EndT3(unit,s,frame,"low_health");
     auto* battle=ai->GetBattle();
@@ -186,6 +187,7 @@ bool CCommanderController::HealthControl(CCircuitUnit* unit,State& s,int frame) 
     }
     if(unit->GetTask()->GetType()!=IUnitTask::Type::RETREAT)
         ai->GetBuilderManager()->AssignTask(unit,ai->GetBuilderManager()->EnqueueRetreat());
+    if(RetreatDrives(s,frame) && pos.SqDistance2D(s.plan.goal)>SQUARE(32.f)) Move(unit,s,RetreatLeg(s,s.plan.goal),frame,true);
     return true;
 }
 
@@ -623,16 +625,19 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     // A retreat runs at least doctrine_hit_hold seconds once started (Glitters
     // 1d52d5cd: outranged then clear 3 frames later, 8 starts a minute).
     if(!reason && d.active && std::strcmp(d.reason,"t3_approach")!=0 && frame-d.since<hold) reason=d.reason;
+    // Owner 2026-12-29: the rule ended, the pursuers did not: walk on to the goal.
+    if(!reason && (d.active || frame-s.plan.used>=6) && !s.retreat.energy && !FallbackActive(s,frame)
+        && RetreatUnfinished(unit,s,frame)) reason="finish";
     if(!reason) return release("clear",true);
     // 3. Retreat (or stand still cloaked).
     if(!task) {
         // Drop the work that held us here; the ladder offers new work later.
+        const bool walking=RetreatWalking(unit,s,frame);
         task=ai->GetBuilderManager()->EnqueueLease(this,nullptr);
         ai->GetBuilderManager()->AssignTask(unit,task);
         if(unit->GetTask()!=task) { ai->GetBuilderManager()->AbortTask(task); return false; }
         s.started=frame; s.conceal.requested=cloaked; ++operation;
-        TRY_UNIT(ai,unit,unit->CmdStop();)
-        s.route.clear();
+        if(!walking) { TRY_UNIT(ai,unit,unit->CmdStop();) s.route.clear(); }
     }
     if(!d.active || std::strcmp(d.reason,reason)!=0) {
         ai->LOG("[CommanderDoctrine] unit=%i action=retreat reason=%s spam=%i hp=%.2f x=%.0f z=%.0f frame=%i",

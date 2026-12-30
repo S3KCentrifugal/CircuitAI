@@ -88,6 +88,13 @@ int main() {
         assert(retreat::Cover({gun},{99,0},0,w)==1 && retreat::Cover({gun},{100+w.skirt,0},0,w)==0);
         const float half=retreat::Cover({gun},{100+w.skirt*.5f,0},0,w); assert(half>.2f && half<.3f);
     }
+    // Pursuit: a moving gun near or on its way in; a tower or one walking off is none.
+    {
+        const Point at{0,0};
+        const std::vector<retreat::Gun> in{{{900,0},{-100,0},350,1}},off{{{900,0},{100,0},350,1}},tower{{{500,0},{},350,1}};
+        assert(!retreat::Closing(in,at,3,w) && retreat::Closing(in,at,6,w) && !retreat::Closing(off,at,6,w));
+        assert(retreat::Pursued(off,at,600,3,w) && !retreat::Pursued(off,at,400,3,w) && !retreat::Pursued(tower,at,400,9,w));
+    }
     // Pressure: guns with slack less allies near.
     {
         const std::vector<retreat::Gun> guns(5,retreat::Gun{{500,0},{},350,1});

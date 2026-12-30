@@ -108,6 +108,7 @@ struct CommanderPlanState {
     std::vector<commander::retreat::Gun> guns;
     int planned=-10000,used=-10000,moved=-10000,logNext=0;
     int pressedSince=-1; // outgunned here since this frame
+    int trigger=-10000;  // a retreat rule last asked for the goal (not "finish")
 };
 struct CommanderFallbackState {
     // D-293 fallback: held until `until`, porc line replanned once/second.
@@ -360,6 +361,7 @@ struct CommanderRetreatPlanConfig {
     // Leave early: enemy guns within reach + pressureSlack less armed allies
     // within pressureAllies is at least `pressure` for pressureSeconds. 0 = off.
     float pressure=3,pressureSeconds=2,pressureSlack=200,pressureAllies=700;
+    float finish=10;         // seconds a retreat runs on to its goal while pursued, after its rule ended (0 = off)
     float resume=10;         // seconds work in reach of the guns it fled stays refused
 };
 // D-389 cloak posture levers (commander-cloak-policy.md section 4.4).
@@ -670,6 +672,8 @@ public:
     commander::JammerPlan GroupJammerCoverage(CCircuitUnit* unit,CCircuitDef* def,
         const springai::AIFloat3& center,float searchRadius,const IUnitTask* ignore=nullptr);
     bool RetreatStation(CCircuitUnit* unit,springai::AIFloat3& goal) const;
+    // The controller itself walks this native retreat along the shared plan: CRetreatTask orders no move.
+    bool RetreatDriven(CCircuitUnit* unit) const;
     float GetReserve() const { return reserve; }
     float GetDeficit() const;
     int GetOperation() const { return operation; }
@@ -1138,6 +1142,9 @@ private:
     std::vector<commander::retreat::Ally> retreatAllies; // ObserveRetreat buffer
     bool RetreatPlanOn(CCircuitUnit* unit,int frame) const;
     bool RetreatPlanLive(const State& s,int frame) const;
+    bool RetreatDrives(const State& s,int frame) const;
+    bool RetreatWalking(CCircuitUnit* unit,const State& s,int frame) const;
+    bool RetreatUnfinished(CCircuitUnit* unit,const State& s,int frame) const;
     void ObserveRetreat(CCircuitUnit* unit,State& s,const springai::AIFloat3& pos,int frame);
     bool RetreatCovered(const State& s,commander::Point at,bool home) const;
     // False: the plan is off or no spot is clear; the owner picks as before.

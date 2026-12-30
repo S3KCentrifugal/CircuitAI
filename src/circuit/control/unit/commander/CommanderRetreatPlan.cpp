@@ -16,6 +16,7 @@
 #include "util/math/Geometry.h"
 #include "util/Utils.h"
 #include "Log.h"
+#include <cstring>
 #include <unordered_set>
 
 // Owner 2026-12-29 (Scylla, 12 early middle-lane commander deaths): one shared,
@@ -32,7 +33,9 @@
 //    stay with their owners.
 //  - Work inside the reach of the guns it fled is refused for
 //    retreat_plan_resume seconds, so the old order does not walk it back.
-//  - Hit and not moving for a second: the move is sent again.
+//  - Hit and not moving for a second (3 s when not hit): the move is sent again.
+//  - A change of owner does not stop the walk, energy and health retreats are
+//    walked along the plan too, and a pursued commander walks on to its goal.
 // Kernel and its cost: CommanderRetreatPlan.h, commander_retreat_plan_test.
 // Here: one local enemy and one local friendly query plus <=57x57 sector reads,
 // at most once a second per retreating commander (16 AIs: 16/s worst case, zero
@@ -48,6 +51,8 @@ constexpr float HOME_RADIUS=700.f;       // as the keep-out rules: the base is t
 constexpr int LIVE_FRAMES=45;            // an owner asked for the goal this recently
 constexpr int STALE_FRAMES=5*FRAMES_PER_SEC;
 constexpr float TURRET_WEIGHT=1.6f;
+constexpr float PURSUIT_SLACK=400.f;     // a moving gun this close to reaching us is after us
+constexpr float CLOSING_SECONDS=3.f;
 constexpr float UNKNOWN_RANGE=450.f;     // as Observe: a radar dot of unknown type
 }
 
@@ -59,6 +64,37 @@ bool CCommanderController::RetreatPlanOn(CCircuitUnit* unit,int frame) const {
 
 bool CCommanderController::RetreatPlanLive(const State& s,int frame) const {
     return s.plan.goal.x>=0 && frame-s.plan.used<=LIVE_FRAMES;
+}
+
+// An energy or health retreat whose goal is the shared one: the controller
+// walks it. CRetreatTask's own threat path took its first step towards the
+// raiders and stood there (Dec 29 test game r3, 14658: 5 s, 1,500 hp).
+bool CCommanderController::RetreatDrives(const State& s,int frame) const {
+    return RetreatPlanLive(s,frame) && ((s.retreat.energy && s.retreat.energyGoal==s.plan.goal)
+        || (s.retreat.health && s.retreat.healthGoal==s.plan.goal));
+}
+bool CCommanderController::RetreatDriven(CCircuitUnit* unit) const {
+    const State* s=unit?states.Find(unit->GetId()):nullptr;
+    return s && RetreatDrives(*s,ai->GetLastFrame());
+}
+// The live order is already the walk to the shared goal: a new owner need not stop it.
+bool CCommanderController::RetreatWalking(CCircuitUnit* unit,const State& s,int frame) const {
+    return RetreatPlanLive(s,frame) && !s.route.empty() && s.goal==RetreatLeg(s,s.plan.goal)
+        && ai->GetUnitAPI()->HasRouteIntent(unit->GetId(),s.route,frame);
+}
+// The rule that started the retreat has ended with pursuers still on the
+// commander: it stopped, went back to work and was caught (r3, 11762 and
+// 14443). It walks on, at most retreat_plan_finish seconds past the last rule.
+bool CCommanderController::RetreatUnfinished(CCircuitUnit* unit,const State& s,int frame) const {
+    const auto& p=s.plan;
+    if(cfg->retreat.finish<=0 || !RetreatPlanOn(unit,frame) || !RetreatPlanLive(s,frame)
+        || frame-p.trigger>int(cfg->retreat.finish*FRAMES_PER_SEC)) return false;
+    const AIFloat3 pos=unit->GetPos(frame);
+    if(pos.SqDistance2D(ai->GetSetupManager()->GetBasePos())<SQUARE(HOME_RADIUS)) return false;
+    const commander::retreat::Weights w;
+    return pos.SqDistance2D(p.goal)<SQUARE(ARRIVED)
+        ?commander::retreat::Closing(p.guns,P(pos),CLOSING_SECONDS,w)
+        :commander::retreat::Pursued(p.guns,P(pos),PURSUIT_SLACK,CLOSING_SECONDS,w);
 }
 
 // Enemy guns and armed allies the planner may know: LOS contacts as they are, a
@@ -124,6 +160,7 @@ bool CCommanderController::SharedRetreat(CCircuitUnit* unit,State& s,const char*
     const bool home=pos.SqDistance2D(ai->GetSetupManager()->GetBasePos())<SQUARE(HOME_RADIUS);
     if(frame-p.used>STALE_FRAMES) p.goal={-1,0,-1};
     p.used=frame;
+    if(std::strcmp(owner,"finish")!=0) p.trigger=frame;
     // The guns are looked at again once a second; between looks the goal stands.
     if(frame<p.planned+FRAMES_PER_SEC) { goal=p.goal; return p.goal.x>=0; }
     p.planned=frame;
@@ -134,6 +171,8 @@ bool CCommanderController::SharedRetreat(CCircuitUnit* unit,State& s,const char*
         const bool arrived=pos.SqDistance2D(p.goal)<SQUARE(ARRIVED);
         if(RetreatCovered(s,P(p.goal),home)) why="covered";
         else if(arrived && hit) why="hit_there";
+        // Leave before the pursuers arrive, not once they shoot.
+        else if(arrived && !home && commander::retreat::Closing(s.plan.guns,P(pos),CLOSING_SECONDS,{})) why="closing";
         else { goal=p.goal; return true; }
     }
     // The terrain window round the commander, from its own movement area.
@@ -201,14 +240,14 @@ void CCommanderController::AdvanceRetreat(CCircuitUnit* unit,State& s,const AIFl
     while(p.leg+1<p.route.size() && commander::Length(p.route[p.leg]-P(pos))<CORNER) ++p.leg;
     if(pos.SqDistance2D(p.movedPos)>SQUARE(12.f)) { p.movedPos=pos; p.moved=frame; return; }
     const bool hit=s.lastDamage>=0 && frame-s.lastDamage<FRAMES_PER_SEC;
-    if(!hit || frame-p.moved<FRAMES_PER_SEC+6 || s.pending>=0 || s.doctrine.holding
+    if(frame-p.moved<(hit?FRAMES_PER_SEC+6:3*FRAMES_PER_SEC) || s.pending>=0 || s.doctrine.holding
         || pos.SqDistance2D(p.goal)<SQUARE(ARRIVED)) return;
     p.moved=frame;
     // The order was lost, or a finished route holds the retreat task (Dec 26,
     // AI 13: 12 s under fire without a move). Forget it; the owner sends again.
     s.route.clear(); s.moveSent=-10000; s.moveResends=0;
     auto* task=unit->GetTask();
-    const bool native=task && task->GetType()==IUnitTask::Type::RETREAT;
+    const bool native=task && task->GetType()==IUnitTask::Type::RETREAT && !RetreatDrives(s,frame);
     ai->LOG("[CommanderRetreat] unit=%i action=resend native=%i x=%.0f z=%.0f goal=%.0f,%.0f hp=%.2f frame=%i",
         unit->GetId(),int(native),pos.x,pos.z,p.goal.x,p.goal.z,unit->GetHealthPercent(),frame);
     if(native) {

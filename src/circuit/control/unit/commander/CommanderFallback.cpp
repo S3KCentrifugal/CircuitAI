@@ -326,12 +326,13 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
     const auto seize=[&]() {
         // A safety withdrawal, like a defensive shot, may interrupt
         // no-disrupt construction; enemy reclaim was excluded by Tick.
+        const bool walking=RetreatWalking(unit,s,frame);
         task=ai->GetBuilderManager()->EnqueueLease(this,current);
         ai->GetBuilderManager()->AssignTask(unit,task);
         if(unit->GetTask()!=task) { ai->GetBuilderManager()->AbortTask(task); task=nullptr; return false; }
         s.started=frame; s.exit=s.fallback.goal; s.failed=0; s.conceal.requested=unit->GetUnit()->IsCloaked(); ++operation;
         writer.MoveState(unit,CCircuitDef::MoveType::HOLD_POS,"engage");
-        TRY_UNIT(ai,unit,unit->CmdStop();)
+        if(!walking) { TRY_UNIT(ai,unit,unit->CmdStop();) }
         return true;
     };
     if(!task && !working && !seize()) return true;
@@ -420,7 +421,7 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
         }
         return true;
     }
-    if(s.fallback.goal.SqDistance2D(pos)>64.f*64.f) { Move(unit,s,RetreatLeg(s,s.fallback.goal),frame); return true; }
+    if(s.fallback.goal.SqDistance2D(pos)>64.f*64.f) { Move(unit,s,RetreatLeg(s,s.fallback.goal),frame,RetreatPlanLive(s,frame)); return true; }
     if(LadderActive() && inside && s.pending<0 && frame>=s.work.lineRetry) {
         // Bounded hand-over: if the ladder offers nothing inside the
         // perimeter the next tick seizes back, and the next yield waits

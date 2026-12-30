@@ -131,9 +131,23 @@ bool CRetreatTask::HoldInJam(CCircuitUnit* unit)
     return true;
 }
 
+// Owner 2026-12-29: a commander on its controller's planned retreat is walked
+// by the controller; this task keeps the repairer and orders no move.
+static bool ControllerWalks(CCircuitAI* circuit, CCircuitUnit* unit)
+{
+	if (circuit->GetCommanderController() == nullptr || !circuit->GetCommanderController()->RetreatDriven(unit)) {
+		return false;
+	}
+	if ((unit->GetTravelAct() != nullptr) && !unit->GetTravelAct()->IsFinished()) {
+		unit->GetTravelAct()->StateFinish();
+	}
+	return true;
+}
+
 void CRetreatTask::Start(CCircuitUnit* unit)
 {
     if(HoldInJam(unit)) return;
+	if (ControllerWalks(manager->GetCircuit(), unit)) return;
 	if (unit->GetTravelAct() == nullptr) {
 		return;
 	}
@@ -297,6 +311,7 @@ bool CRetreatTask::HoldValid(CCircuitUnit* unit, int frame)
 void CRetreatTask::OnUnitIdle(CCircuitUnit* unit)
 {
     if(HoldInJam(unit)) return;
+	if (ControllerWalks(manager->GetCircuit(), unit)) return;
 	CCircuitAI* circuit = manager->GetCircuit();
 	const int frame = circuit->GetLastFrame();
 	// D-346: at the forward repair point, wait there (idle heal plus the
@@ -512,6 +527,7 @@ void CRetreatTask::ApplyPath(const CQueryPathSingle* query)
 		return;
 	}
     if(HoldInJam(unit)) return;
+	if (ControllerWalks(manager->GetCircuit(), unit)) return;
 
 	if (pPath->posPath.empty()) {
 		pPath->PushPos(query->GetEndPos(), manager->GetCircuit()->GetPathfinder());

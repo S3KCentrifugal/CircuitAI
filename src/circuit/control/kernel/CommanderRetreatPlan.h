@@ -167,6 +167,17 @@ inline Plan Choose(const Grid& grid,Point here,Point home,const std::vector<Gun>
     if(plan.route.empty()) plan.route.push_back(plan.goal);
     return plan;
 }
+// Will a moving gun reach p within `seconds` at its present course?
+inline bool Closing(const std::vector<Gun>& guns,Point p,float seconds,Weights w) {
+    w.settle=seconds;
+    for(const auto& g:guns) if(Length(g.velocity)>5.f && Gap({g},p,0,w)<=0) return true;
+    return false;
+}
+// Is a moving gun still after a commander at `here`: within `slack` of reaching it, or closing?
+inline bool Pursued(const std::vector<Gun>& guns,Point here,float slack,float seconds,const Weights& w) {
+    for(const auto& g:guns) if(Length(g.velocity)>5.f && Length(g.pos-here)-g.range<slack) return true;
+    return Closing(guns,here,seconds,w);
+}
 // Local odds: guns that reach the commander within `slack`, less armed allies near it.
 inline float Pressure(const std::vector<Gun>& guns,const std::vector<Ally>& allies,Point here,float slack,float allyRadius) {
     float sum=0;

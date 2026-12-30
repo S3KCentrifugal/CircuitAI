@@ -138,7 +138,7 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Plan<&PC::lead>("retreat_plan_lead",0,20),Plan<&PC::skirt>("retreat_plan_skirt",0,1000),
         Plan<&PC::pressure>("retreat_plan_pressure",0,100),Plan<&PC::pressureSeconds>("retreat_plan_pressure_seconds",0,30),
         Plan<&PC::pressureSlack>("retreat_plan_pressure_slack",0,1000),Plan<&PC::pressureAllies>("retreat_plan_pressure_allies",0,3000),
-        Plan<&PC::resume>("retreat_plan_resume",0,120),
+        Plan<&PC::resume>("retreat_plan_resume",0,120),Plan<&PC::finish>("retreat_plan_finish",0,60),
         Doc<&DC::baseRadius>("doctrine_base_radius",0,6000),Doc<&DC::baseApproach>("doctrine_base_approach",0,2000),
         Group<&GC::combatDistance>("commander_group_combat_distance",0,4000),
         Group<&GC::combatMemory>("commander_group_combat_memory",0,120),
@@ -1152,6 +1152,7 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
 
         if(current->GetType()!=IUnitTask::Type::RETREAT)
             ai->GetBuilderManager()->AssignTask(unit,ai->GetBuilderManager()->EnqueueRetreat());
+        if(RetreatDrives(s,frame) && pos.SqDistance2D(s.plan.goal)>SQUARE(32.f)) Move(unit,s,RetreatLeg(s,s.plan.goal),frame,true);
         return;
     }
     if(s.retreat.energy) ai->LOG("[Commander] unit=%i cloak_energy_retreat_end frame=%i bank=%.0f/%.0f calm=%i",

@@ -419,7 +419,10 @@ bool CCommanderController::SafetyWithdraw(CCircuitUnit* unit,State& s,int frame)
     const auto* zone=KeepOutAt(P(pos),0,!atHome);
     const bool shelled=frame<s.keep.shelledUntil;
     const bool droned=frame<s.keep.droneUntil;
-    if(!zone && !shelled && !droned) return release("clear",true);
+    // Owner 2026-12-29: clear of the zone but still pursued: walk on to the shared goal.
+    const bool finish=!zone && !shelled && !droned && s.keep.active && task && RetreatUnfinished(unit,s,frame);
+    if(!zone && !shelled && !droned && !finish) return release("clear",true);
+    const bool walking=RetreatWalking(unit,s,frame);
     if(zone && zone->tower && !shelled && !droned && !s.keep.active && TowerDive(unit,s,*zone,frame)) {
         // The dive is held under a controlled task like any engagement.
         if(!task) {
@@ -438,14 +441,14 @@ bool CCommanderController::SafetyWithdraw(CCircuitUnit* unit,State& s,int frame)
         ai->GetBuilderManager()->AssignTask(unit,task);
         if(unit->GetTask()!=task) { ai->GetBuilderManager()->AbortTask(task); return false; }
         s.started=frame; s.conceal.requested=unit->GetUnit()->IsCloaked(); ++operation;
-        TRY_UNIT(ai,unit,unit->CmdStop();)
+        if(!walking) { TRY_UNIT(ai,unit,unit->CmdStop();) }
     }
-    const char* reason=zone && zone->heavy?"heavy_unit":zone && zone->porc?(zone->ghost?"porc_ghost":"porc_heavy")
+    const char* reason=finish?"finish":zone && zone->heavy?"heavy_unit":zone && zone->porc?(zone->ghost?"porc_ghost":"porc_heavy")
         :zone && zone->tower?"tower":shelled?"shelled":droned?"drones":"shell_zone";
     if(!s.keep.active || std::strcmp(s.keep.reason,reason)!=0)
         ai->LOG("[CommanderSafety] unit=%i action=keep_out reason=%s tower=%i hp=%.2f x=%.0f z=%.0f",
             unit->GetId(),reason,zone && (zone->tower || zone->heavy)?zone->id:-1,unit->GetHealthPercent(),pos.x,pos.z);
-    if(!s.keep.active) { s.route.clear(); s.keep.goal={-1,0,-1}; }
+    if(!s.keep.active) { if(!walking) s.route.clear(); s.keep.goal={-1,0,-1}; }
     s.keep.active=true; s.keep.reason=reason;
     s.budget=0; s.deployed=false;
     Transition(unit,s,Mode::ESCAPE,frame);
@@ -459,7 +462,7 @@ bool CCommanderController::SafetyWithdraw(CCircuitUnit* unit,State& s,int frame)
         }
     }
     AIFloat3 shared;
-    if(SharedRetreat(unit,s,"keep_out",frame,shared)) { s.keep.goal=shared; s.keep.goalPlan=frame; }
+    if(SharedRetreat(unit,s,finish?"finish":"keep_out",frame,shared)) { s.keep.goal=shared; s.keep.goalPlan=frame; }
     else if(frame>=s.keep.goalPlan+FRAMES_PER_SEC || s.keep.goal.x<0 || pos.SqDistance2D(s.keep.goal)<SQUARE(48.f)
         || KeepOutAt(P(s.keep.goal))) {
         s.keep.goalPlan=frame;

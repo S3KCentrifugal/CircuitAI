@@ -374,6 +374,8 @@
 		"retreat_plan_pressure_slack": 200, "retreat_plan_pressure_allies": 700,
 		// Work in reach of the guns it fled stays refused this many seconds.
 		"retreat_plan_resume": 10,
+		// Still pursued when the retreat's own rule ends: walk on to the goal, at most this long.
+		"retreat_plan_finish": 10,
 		"t3_bait_count": 4, "t3_bait_margin": 150, "t3_bait_distance": 120, "t3_bait_spacing": 80, "t3_bait_timeout": 5,
 		// D-299 FRONT commander work ladder: fallback line turrets (1 per line_income metal
 		// income in [line_min, line_max], per line, no stacking), timed LLT + light AA
