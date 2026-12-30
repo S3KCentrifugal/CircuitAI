@@ -221,6 +221,7 @@ namespace EcoFlak {
     IUnitTask@ Work(CCircuitUnit@ worker) {
         if (!Enabled() || worker is null) return null;
         if (Busy()) return worker.id == constructorId ? construction : null;
+        if (HeavyAirFlak::Busy()) return null;   // owner 2026-12-29: one flak at a time (heavy_air_flak.as)
         Tick();
         CCircuitDef@ def=Definition();
         if (def is null || !worker.circuitDef.CanBuild(def)) return null;

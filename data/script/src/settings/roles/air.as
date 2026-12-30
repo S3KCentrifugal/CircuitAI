@@ -440,6 +440,12 @@ int FusionsBeforeAfus = 2;
             int TransitionOverflowSeconds = 120;
             int HomeFighterFloor = 6;
             int HomeFighterCeiling = 60;
+            // owner 2026-12-29 (Kolmogorov: 2 home fighters at 27:30 on +90 metal when two Dragons came): with an
+            // advanced plant AIR keeps this many fighters at home per metal of income, whatever enemy air was seen
+            // (AirProduction::StandingTarget). Below half of it the plant builds nothing else but its crew; above
+            // it every other order is a fighter until it is full.
+            float StandingFightersPerMetal = 0.28f;
+            int StandingFighterMax = 30;
             int OpeningAirConstructors = 4;   // owner 2026-12-06: was 3 (more air constructors)
             // Owner 2026-12-06 (Forge: no air constructor until 2:15, then 3 for four minutes): the first
             // EarlyAirConstructors right after the opening scout, before the edge scouts; the first-lab crew

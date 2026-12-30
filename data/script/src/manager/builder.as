@@ -2059,6 +2059,8 @@ namespace Builder {
 		// owner, 2026-11-18: crew released from a lolcannon site abandoned for its casualties fly home first
 		{ IUnitTask@ ev = LolCannon::EvacWork(u); if (ev !is null) return ev; }
 		// owner, 2026-11-24: a builder that sees enemy air drops one AA turret, then resumes (air_sight_aa.as)
+		// owner, 2026-12-29: heavy aircraft are coming: AIR and TECH constructors on the one emergency flak (heavy_air_flak.as)
+		{ IUnitTask@ hf = HeavyAirFlak::Work(u); if (hf !is null) return hf; }
 		{ IUnitTask@ aa = AirSightAA::Work(u); if (aa !is null) return aa; }
 		// owner 2026-12-29: the builder of an advanced fusion shield keeps its order (eco_shields.as)
 		{ IUnitTask@ es = EcoShields::Crew(u); if (es !is null) return es; }
@@ -2476,6 +2478,7 @@ namespace Builder {
 	{
 		T1FactoryLock::OrderRemoved(task);   // owner, 2026-12-25: a backup-rule T2 order ended
 		FrontT2LabCrew::TaskRemoved(task, done);   // owner, 2026-11-23: drops the crew's order handles
+		HeavyAirFlak::TaskRemoved(task, done);     // owner, 2026-12-29: the emergency flak order ended
 		AirSightAA::TaskRemoved(task, done);       // owner, 2026-11-24: AA interrupt order ended, resume marked
 		TechBuild::ReactorTaskRemoved(task);
 		SeaEconomy::Removed(task);

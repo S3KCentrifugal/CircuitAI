@@ -184,6 +184,12 @@ namespace AirProduction {
         const bool airEmergency = AirMath::Emergency(intrusion, homeValue, Global::RoleSettings::Air::InterceptCostRatio);
         const bool emergency = AirBaseResponse::Emergency() || airEmergency;
         if (emergency) emergencyFrame = ai.frame;
+        // owner 2026-12-29 (Kolmogorov replay: gunships for ground contacts and radar planes for scout waves took
+        // every order of the T2 plant from 17 to 28 min): the standing fighter force comes first
+        if (advanced && affordable && !AirEconomy::recovery && fighterDef !is null) {
+            @t = StandingFighter(u, fighterDef, homeValue + futureValue);
+            if (t !is null) return t;
+        }
         // owner 2026-12-16 (Salt Reef): a T2 plant finishes its batch of fighters, bombers or
         // scouts before the workforce, picket and discretionary orders below.
         if (advanced && affordable && !AirEconomy::recovery) {
@@ -393,6 +399,34 @@ namespace AirProduction {
         if (fundedProduction && t is null && fd !is null && fd.IsAvailable(ai.frame) && u.circuitDef.CanBuild(fd))
             Invariants::Violation("INV-187", "" + u.id, "funded T2 AIR factory failed to queue its available fallback fighter");
         return t is null ? Hold(advanced, "fallbackFailed") : t;
+    }
+    // owner 2026-12-29: fighters an AIR with an advanced plant keeps at home (settings StandingFightersPerMetal).
+    // Enemy air already seen raises it, up to the same maximum.
+    int StandingTarget()
+    {
+        return AiMin(Global::RoleSettings::Air::StandingFighterMax, AiMax(AirEconomy::HomeTarget(),
+            int(AirEconomy::metal * Global::RoleSettings::Air::StandingFightersPerMetal)));
+    }
+    int standingLog = -100000;
+    IUnitTask@ StandingFighter(CCircuitUnit@ plant, CCircuitDef@ d, float value)
+    {
+        const float target = float(StandingTarget()) * d.costM;
+        if (value >= target) return null;
+        const string key = "air.standing.turn." + plant.id;
+        const bool half = value * 2.0f >= target;
+        if (half || AirScoutSweep::NukeWaveForming()) {
+            // every other order: the plant's other work (nuke scouts, gunships, crew) keeps the rest
+            const int turn = aiTerrainMgr.GetLayoutInt(key, 0);
+            aiTerrainMgr.SetLayoutInt(key, 1 - turn);
+            if (turn != 0) return null;
+        }
+        IUnitTask@ t = Recruit(plant, d.GetName(), Projected(d) + 1, "standing.fighter", half ? Task::Priority::NORMAL : Task::Priority::HIGH);
+        if (t !is null && ai.frame - standingLog >= 30 * SECOND) {
+            standingLog = ai.frame;
+            GenericHelpers::LogUtil("[AIR][Standing] home fighters worth " + int(value) + " of " + int(target) + " metal ("
+                + StandingTarget() + " " + d.GetName() + "), +" + int(AirEconomy::metal) + " metal", 1);
+        }
+        return t;
     }
     // owner 2026-12-16 (Salt Reef: "too much downtime on t2 air factories ... groups of 5 fighters
     // when building fighters, and 5 bombers when building bombers, and 5 scouts when building

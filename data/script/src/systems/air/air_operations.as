@@ -56,6 +56,7 @@ namespace AirOperations {
     void ForgetFighter(int id) { fighterBorn.delete("" + id); }
     bool CanEscort(CCircuitUnit@ u, bool built = false) {
         return u !is null && u.GetBuildProgress() >= 1.0f && AirScreen::IsFighter(u.circuitDef)
+            && !AirDropIntercept::Owns(u.id)   // owner 2026-12-29: its own squad, neither home screen nor escort (Kolmogorov: its 10 Valiants passed for the home fighters)
             && !(built && Fresh(u.id)) && !Committed(u.id) && !AirScoutSweep::Flying(u.id) && (u.task is null || (u.task.GetType() != int(Task::Type::PLAYER)
                 && u.task.GetType() != int(Task::Type::RETREAT) && !u.task.IsExternalControlled()));
     }

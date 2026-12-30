@@ -31,6 +31,7 @@
 #include "manager/economy.as"
 #include "systems/construction/metal_economy.as"
 #include "systems/construction/air_sight_aa.as"
+#include "systems/construction/heavy_air_flak.as"
 #include "systems/combat/commander_combat.as"
 #include "systems/combat/battle_group_size.as"  // D-501
 #include "systems/combat/battle_group_air.as"   // D-509

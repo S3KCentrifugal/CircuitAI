@@ -240,6 +240,7 @@ namespace AirBuild {
                 // dies. Such links are tombstones, not newly available work.
                 if (pending[i] is null || pending[i].IsDead()) continue;
                 if (projects.findByRef(pending[i]) >= 0) continue;
+                if (HeavyAirFlak::Ours(pending[i])) continue; // owner 2026-12-29: the emergency flak (heavy_air_flak.as)
                 if (AirSightAA::Ours(pending[i])) continue;   // owner 2026-11-24: a builder's AA interrupt order (air_sight_aa.as)
                 // owner 2026-12-02: a FRONT ally's high-ground gun (air_artillery.as); cancelling it here killed every
                 // air-built gun 1-3 s after the ack (mescaline 12-01, "never placed")

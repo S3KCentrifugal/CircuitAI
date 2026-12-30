@@ -316,6 +316,7 @@ namespace Main {
         Team::AllyPaths::Tick(); // owner 2026-11-27: publish our T2 lab / gantry exit paths to the allies (systems/team/ally_paths.as)
         T3Unstick::Tick();      // free T3 units penned in by our T1 porc, eco and construction turrets
         SeaConSafety::Tick();   // owner 2026-12-12: naval constructors withdraw from seen enemy ships' reach (systems/sea/sea_con_safety.as)
+        HeavyAirFlak::Update(); // owner 2026-12-29: AIR and TECH drop one flak at once when heavy aircraft or a big raid come near (systems/construction/heavy_air_flak.as)
         AirSightAA::Update();   // owner 2026-11-24: builders that see enemy air drop one AA turret (systems/construction/air_sight_aa.as)
         BattleGroupSize::Update();  // D-501: battle group size target from the army
 

@@ -116,6 +116,9 @@ namespace AirDefence {
             CCircuitDef@ d = ai.GetCircuitDef(Name(anti ? Global::AISettings::Side : side, i));
             const int cap = i == 1 ? AiMin(4, 1 + AirEconomy::t2) : 1;
             if (!AirBuild::Can(u, d) || Planned(i) >= cap) continue;
+            // owner 2026-12-29 (Kolmogorov: two flak ordered together under two Dragons, neither finished): the next
+            // flak waits for the last one to stand, and in an air alarm heavy_air_flak.as builds them
+            if (i == 1 && (HeavyAirFlak::Alarm() || HeavyAirFlak::Busy() || Planned(i) > Finished(d.GetName()))) continue;
             if (anti) {
                 if (ai.frame < Global::RoleSettings::Air::AntiNukeAfterSeconds * SECOND
                     || AirEconomy::metal < Global::RoleSettings::Air::AntiNukeMetalIncome

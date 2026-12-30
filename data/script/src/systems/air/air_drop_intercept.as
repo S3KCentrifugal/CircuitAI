@@ -401,6 +401,18 @@ namespace AirDropIntercept {
                     if (IsPlantDef(aiBattle.GetGhostDefId(i))) RaiseAlert(aiBattle.GetGhostPos(i), "enemy aircraft plant seen");
             }
         }
+        // owner 2026-12-29 (Kolmogorov: the radar dot it chased was a Dragon, ten Valiants died on it in 3 s): a
+        // track that turns out to be an armed aircraft is no transport, the squad leaves it
+        for (int i = 0; i < aiBattle.GetAirContactCount() && tracks.length() > 0; ++i) {
+            if (!aiBattle.IsAirContactArmed(i)) continue;
+            for (int k = int(tracks.length()) - 1; k >= 0; --k) {
+                if (tracks[k].id != aiBattle.GetAirContactId(i)) continue;
+                GenericHelpers::LogUtil("[AIR][DropIntercept] track id=" + tracks[k].id + " dropped (an armed aircraft worth "
+                    + int(aiBattle.GetAirContactCost(i)) + " metal) " + Clock(ai.frame), 1);
+                if (target == tracks[k].id) target = -1;
+                tracks.removeAt(k);
+            }
+        }
         const int keep = Global::RoleSettings::Air::DropInterceptTrackSeconds * SECOND;
         for (int k = int(tracks.length()) - 1; k >= 0; --k) {
             Track@ t = tracks[k];
