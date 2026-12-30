@@ -236,8 +236,11 @@ AIFloat3 CCommanderController::RetreatLeg(const State& s,const AIFloat3& goal) c
 // Every tick (3 frames), O(corners): next corner, and the stand-still rule.
 void CCommanderController::AdvanceRetreat(CCircuitUnit* unit,State& s,const AIFloat3& pos,int frame) {
     auto& p=s.plan;
-    if(!RetreatPlanLive(s,frame)) return;
+    if(p.goal.x<0) return;
+    // Also while its owner has not asked for a moment and still walks to it (a
+    // spam retreat stood 20 s on a corner it had reached, Dec 29 test game).
     while(p.leg+1<p.route.size() && commander::Length(p.route[p.leg]-P(pos))<CORNER) ++p.leg;
+    if(!RetreatPlanLive(s,frame)) return;
     if(pos.SqDistance2D(p.movedPos)>SQUARE(12.f)) { p.movedPos=pos; p.moved=frame; return; }
     const bool hit=s.lastDamage>=0 && frame-s.lastDamage<FRAMES_PER_SEC;
     if(frame-p.moved<(hit?FRAMES_PER_SEC+6:3*FRAMES_PER_SEC) || s.pending>=0 || s.doctrine.holding
