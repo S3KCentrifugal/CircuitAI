@@ -499,7 +499,7 @@ namespace AirLayout {
     {
         if (index >= bays.length() || nano is null || bays[index].factoryId < 0) return false;
         Bay@ bay = bays[index];
-        const int wanted = UnitHelpers::IsT2AircraftPlant(bay.defName) ? 20 : AiMin(5, Global::RoleSettings::Air::T1NanoLimit);
+        const int wanted = UnitHelpers::IsT2AircraftPlant(bay.defName) ? 20 : AiMax(AiMin(5, Global::RoleSettings::Air::T1NanoLimit), TurretAim::Enabled() ? Global::RoleSettings::Tech::PlantTurrets : 0);
         int usable = 0;
         for (uint s = 0; s < bay.nanos.length(); ++s) {
             const int state = aiTerrainMgr.GetReservationState(bay.nanos[s]);

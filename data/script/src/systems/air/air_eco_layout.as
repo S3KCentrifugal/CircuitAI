@@ -1103,9 +1103,33 @@ namespace AirEcoLayout {
         }
         return built;
     }
+    // Owner 2026-12-29: the block's turrets fill from its advanced fusions (the reactor in work, else the next bay, with
+    // those that stand), no longer from wherever the builder came from.
+    AIFloat3 TurretAnchor(Block@ b, CCircuitUnit@ u)
+    {
+        const AIFloat3 here = u is null ? AIFloat3(-1.0f, 0.0f, -1.0f) : u.GetPos(ai.frame);
+        if (!TurretAim::Enabled() || b is null) return here;
+        AIFloat3 work(-1.0f, 0.0f, -1.0f);
+        for (uint i = 0; i < b.work.length() && work.x < 0.0f; ++i) {
+            CCircuitUnit@ r = aiTerrainMgr.GetReservationUnit(b.work[i]);
+            if (r !is null && r.circuitDef !is null && AirBuild::IsReactor(r.circuitDef)) work = r.GetPos(ai.frame);
+        }
+        if (work.x < 0.0f) {
+            const int bay = b.spine ? aiTerrainMgr.NextSlotAny(b.reactorGroup, b.centre) : b.afusSlot;
+            if (bay >= 0) work = aiTerrainMgr.GetReservationPos(bay);
+        }
+        TurretAim::Refresh();
+        AIFloat3 sum(0.0f, 0.0f, 0.0f);
+        int n = 0;
+        for (uint i = 0; i < TurretAim::reactors.length(); ++i)
+            if (MapHelpers::SqDist(TurretAim::reactors[i], b.centre) < 800.0f * 800.0f) { sum = sum + TurretAim::reactors[i]; ++n; }
+        if (n == 0) return work.x >= 0.0f ? work : here;
+        sum = sum * (1.0f / float(n));
+        return work.x >= 0.0f ? (work + sum) * 0.5f : sum;
+    }
     IUnitTask@ BlockTurret(CCircuitUnit@ u, Block@ b, CCircuitDef@ nano)
     {
-        return BlockTurret(u, b, nano, u is null ? AIFloat3(-1.0f, 0.0f, -1.0f) : u.GetPos(ai.frame));
+        return BlockTurret(u, b, nano, TurretAnchor(b, u));
     }
     // anchor: the turret slot nearest this point (the half pad: its reactor under way).
     IUnitTask@ BlockTurret(CCircuitUnit@ u, Block@ b, CCircuitDef@ nano, const AIFloat3 &in anchor)

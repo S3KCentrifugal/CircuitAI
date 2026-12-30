@@ -71,6 +71,26 @@ namespace Tech {
             int EcoFlakMinimum = 1, EcoFlakMaximum = 15;
             float EcoFlakCooldownSeconds = 30.f, EcoFlakBaseRadius = 1000.f;
             float EcoFlakStartSeconds = 120.f;   // new flak frame not begun by then: site dropped
+            // Owner 2026-12-29 (turret_aim.as): the next construction turret goes beside the advanced fusions; the T2 lab
+            // and the aircraft plants get PlantTurrets in reach first when the main block does not reach them.
+            bool TurretsNearAfus = true;
+            int PlantTurrets = 6;                // turrets in reach of the T2 lab, the T2 and the T1 aircraft plant
+            int PlantTurretsMainFirst = 6;       // the advanced fusions have this many in reach before the aircraft plants get theirs
+            float PlantTurretReach = 340.0f;     // a turret this near a plant's or a reactor's centre serves it (build distance 400)
+            float TurretAimRadius = 1000.0f;     // advanced fusions further than this from the block are another block's
+            int PlantTurretProbes = 48;          // placement tests per search for a plant's own turret site
+            int PlantTurretRetrySeconds = 30;
+            // Owner 2026-12-29 (eco_shields.as): plasma shields for the advanced fusions, TECH and AIR: only with
+            // EcoShieldMinAfus standing AND an enemy long-range plasma cannon seen that reaches them; outside the economy
+            // ground, with EcoShieldAfusBetween reactor bays between the shield and the turrets.
+            bool EcoShields = true;
+            int EcoShieldMinAfus = 2;
+            int EcoShieldMaximum = 4;            // shields this rule builds
+            int EcoShieldAfusBetween = 2;        // 1 after EcoShieldRelaxSeconds without a site
+            int EcoShieldRelaxSeconds = 60;
+            float EcoShieldCover = 460.0f;       // an advanced fusion this near a shield is covered (550 radius less the hull)
+            int EcoShieldScanSeconds = 5;
+            int EcoShieldProbes = 48;            // placement tests per site search
             // D-306: loss recovery is asked only by idle builders, with bounded
             // native slot queries. Production refill uses the existing event path.
             bool EconomyRecoveryEnabled = true;
@@ -570,6 +590,17 @@ namespace Tech {
             int NukeRushT2Constructors = 2;                 // ordinary constructor scaling resumes when the silo stands
             int NukeRushTurrets = 5;                        // concentrated build power for fusion and silo
             int NukeRushFusionTurrets = 2;                  // start fusion while T1 workers finish the remaining support
+            // Owner 2026-12-29: the lab's refund goes into turrets and T2 constructors before any metal goes to allies.
+            // Played (Coastlines Dry 12-29): 2,600 refunded at 7:26, the T1 workers stayed on wind until 8:33, the fifth
+            // turret stood at 10:45, and five gifts of 1,160 metal left between 9:53 and 12:55.
+            bool NukeRushSpendRefund = true;
+            int NukeRushTurretsMax = 12;                    // the turret target climbs to this out of metal the fusion and silo can spare
+            float NukeRushTurretBank = 700.0f;              // spare metal for one more turret past NukeRushTurrets
+            int NukeRushSiloIncomeSeconds = 120;            // income counted toward the silo's metal before a bank is spare
+            int NukeRushTurretParallel = 3;                 // turrets under way at once after the refund (2 before)
+            int NukeRushExtraT2Constructors = 1;            // T2 constructors past NukeRushT2Constructors while the bank pays for them
+            int NukeRushExtraT2Seconds = 60;                // the lab waits at most this long for them before its refund
+            int NukeRushShareHoldSeconds = 420;             // no gifts this long after the refund while turrets or constructors are owed
             // Live Proving Grounds 12-05 AI 8: no packed silo site within the 5 standing turrets' reach for
             // 8+ min (layout reservations fill the ground there); every constructor idled, metal at 95%.
             // After this many failed searches the silo goes to native placement beside the turrets.

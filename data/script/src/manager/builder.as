@@ -2060,6 +2060,8 @@ namespace Builder {
 		{ IUnitTask@ ev = LolCannon::EvacWork(u); if (ev !is null) return ev; }
 		// owner, 2026-11-24: a builder that sees enemy air drops one AA turret, then resumes (air_sight_aa.as)
 		{ IUnitTask@ aa = AirSightAA::Work(u); if (aa !is null) return aa; }
+		// owner 2026-12-29: the builder of an advanced fusion shield keeps its order (eco_shields.as)
+		{ IUnitTask@ es = EcoShields::Crew(u); if (es !is null) return es; }
 		// owner 2026-12-10: after a base wipe a small crew rebuilds the factory, mexes, then energy (eco_recovery.as)
 		{ IUnitTask@ er = EcoRecovery::Work(u); if (er !is null) return er; }
 		// owner 2026-12-19 (frame finish): a started frame is completed by default. A builder that left an

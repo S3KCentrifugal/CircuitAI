@@ -435,6 +435,7 @@ namespace CompactEco {
             aiTerrainMgr.GetReservationPos(slot), 0.0f, true, timeout));
         if (task is null) { if (fresh) aiTerrainMgr.ReleaseReservation(slot); return null; }
         if (!AiPinReservation(task, slot)) { aiBuilderMgr.AbortTask(task); return null; }
+        if (type == Task::BuildType::NANO) TurretAim::Ordered(slot);
         return task;
     }
 

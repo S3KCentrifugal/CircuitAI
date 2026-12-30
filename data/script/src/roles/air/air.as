@@ -393,6 +393,7 @@ namespace RoleAir {
         if (AirEconomy::Active()) {
             if (AiPerfEnabled) AiPerfBeginLabel("air-build");
             AirBuild::Tick();
+            EcoShields::Tick();
             if (AiPerfEnabled) { AiPerfEndLabel(); AiPerfBeginLabel("air-economy"); }
             AirEconomy::Tick();
             if (AiPerfEnabled) { AiPerfEndLabel(); AiPerfBeginLabel("air-production"); }

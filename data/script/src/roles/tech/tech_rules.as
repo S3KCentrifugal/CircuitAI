@@ -336,7 +336,11 @@ namespace TechRules {
     }
     IUnitTask@ DoRecovery(Ctx@ c)       { return TechBuild::RecoverEconomy(c.u); }
     IUnitTask@ DoAirConvertAssist(Ctx@ c) { return TechConverterAssist::Work(c.u); }
-    IUnitTask@ DoEcoFlak(Ctx@ c)        { return EcoFlak::Work(c.u); }
+    IUnitTask@ DoEcoFlak(Ctx@ c)
+    {
+        IUnitTask@ shield = EcoShields::Work(c.u);   // owner 2026-12-29
+        return shield !is null ? shield : EcoFlak::Work(c.u);
+    }
     // Owner 2026-11-24 (Baryon Tar Lake): the AFUS and converter seats never leave for Pinpointers or
     // antinukes, and while the defence crew lives it alone builds them (one T2 constructor each job)
     bool DefenceWorkBarred(CCircuitUnit@ u)
@@ -355,6 +359,7 @@ namespace TechRules {
         // or energy it stalls on, so the interceptor is stocked by fourteen.
         CCircuitUnit@ frame = Layout::AntiNukeFrame();
         if (frame !is null) {
+            if (!anyDistance && TechChain::SiloOpen(u)) return null;   // owner 2026-12-29: one of them orders the rush's silo
             if (!aiTerrainMgr.CanReachAt(u, frame.GetPos(ai.frame), u.circuitDef.GetBuildDistance())) return null;
             return RoleTech::Tech_TurretRepair(frame, false, Task::Priority::HIGH);
         }

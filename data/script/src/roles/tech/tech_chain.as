@@ -372,6 +372,90 @@ namespace TechChain
         return ready >= (wanted < 0 ? wantAck : wanted);
     }
 
+    // ------------------------------------------------ the refund's spending (owner 2026-12-29)
+    int extraT2Since = -1;      // frame the rush's own T2 constructors were complete
+    int nukeReleaseFrame = -1;  // frame the lab was retired
+    int nukeTurretTarget = 0;
+    int nukeShareLog = -100000;
+    bool SpendRefund() { return Global::RoleSettings::Tech::NukeRushSpendRefund && NukeRush(); }
+    int TurretsUnderWay(CCircuitDef@ nd)
+    {
+        return aiBuilderMgr.GetUnfinishedCount(nd) + aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::NANO), nd);
+    }
+    // Metal the rush still owes this project: nothing once one stands, else its cost less what its frame has eaten.
+    float RushOwes(const string &in key)
+    {
+        CCircuitDef@ d = ai.GetCircuitDef(DefFor(key));
+        if (d is null) return 0.0f;
+        const int unfinished = aiBuilderMgr.GetUnfinishedCount(d);
+        if (d.count - unfinished > 0) return 0.0f;
+        CCircuitUnit@ frame = unfinished > 0 ? aiBuilderMgr.FindUnfinishedNear(Layout::BaseCentre(),
+            Global::RoleSettings::Tech::ChainAssistRadius, d) : null;
+        return frame is null ? d.costM : d.costM * (1.0f - frame.GetBuildProgress());
+    }
+    // Metal in the bank that neither the fusion nor (with NukeRushSiloIncomeSeconds of income) the silo needs. Headless
+    // Scylla 12-29: 12 turrets out of a 4,000 bank at +27 metal left the silo starved at 0 for 5 minutes (16:41 against 11:29).
+    float RushSpare()
+    {
+        const float bank = aiEconomyMgr.metal.current - RushOwes("fusion");
+        return AiMin(bank, bank + aiEconomyMgr.metal.income * float(Global::RoleSettings::Tech::NukeRushSiloIncomeSeconds) - RushOwes("silo"));
+    }
+    // NukeRushTurrets, and past the refund one more each time they all stand or are under way with NukeRushTurretBank
+    // per turret to spare and energy to build them. Never falls. Two frame lookups at most, only when one more is due.
+    int NukeTurretTarget()
+    {
+        const int base = Global::RoleSettings::Tech::NukeRushTurrets;
+        if (nukeTurretTarget < base) nukeTurretTarget = base;
+        CCircuitDef@ nd = Layout::nano;
+        if (!SpendRefund() || !nukeLabReleased || nd is null || nukeTurretTarget >= Global::RoleSettings::Tech::NukeRushTurretsMax) return nukeTurretTarget;
+        const int under = TurretsUnderWay(nd);
+        if (nd.count - aiBuilderMgr.GetUnfinishedCount(nd) + under >= nukeTurretTarget && !aiEconomyMgr.isEnergyStalling
+            && aiEconomyMgr.energy.current >= nd.costE * 0.5f
+            && RushSpare() >= Global::RoleSettings::Tech::NukeRushTurretBank * float(1 + under)) {
+            ++nukeTurretTarget;
+            GenericHelpers::LogUtil("[TECH][NukeRush] turret target " + nukeTurretTarget + ": bank " + int(aiEconomyMgr.metal.current) + " metal, "
+                + int(aiEconomyMgr.energy.current) + " energy", 1);
+        }
+        return nukeTurretTarget;
+    }
+    int NukeTurretParallel() { return SpendRefund() && nukeLabReleased ? AiMax(2, Global::RoleSettings::Tech::NukeRushTurretParallel) : 2; }
+    // The factory's T2 constructor target: one or more past the rush's own while the bank pays for each.
+    int NukeT2Target()
+    {
+        if (!SpendRefund() || extraT2Since < 0 || ai.frame - extraT2Since >= Global::RoleSettings::Tech::NukeRushExtraT2Seconds * SECOND) return wantAck;
+        return wantAck + Global::RoleSettings::Tech::NukeRushExtraT2Constructors;
+    }
+    // True while the lab still has a paid extra T2 constructor to make: its refund waits, NukeRushExtraT2Seconds at most.
+    bool ExtraT2Owed(CCircuitUnit@ lab)
+    {
+        if (!SpendRefund() || lab is null || Global::RoleSettings::Tech::NukeRushExtraT2Constructors <= 0) return false;
+        if (extraT2Since < 0) extraT2Since = ai.frame;
+        if (ai.frame - extraT2Since >= Global::RoleSettings::Tech::NukeRushExtraT2Seconds * SECOND) return false;
+        const array<string> names = UnitHelpers::GetT2BotConstructors(UnitHelpers::GetSideForUnitName(lab.circuitDef.GetName()));
+        CCircuitDef@ con = names.length() > 0 ? ai.GetCircuitDef(names[0]) : null;
+        if (con is null || NukeConstructorsReady(wantAck + Global::RoleSettings::Tech::NukeRushExtraT2Constructors)) return false;
+        // one on the bench is finished; none is begun that the bank cannot pay
+        return aiFactoryMgr.GetPendingRecruitCount(con) > 0 || con.count > wantAck || (aiEconomyMgr.metal.current >= con.costM && !aiEconomyMgr.isEnergyStalling);
+    }
+    // Turrets are owed out of the refund: gifts to allies wait (TeamEconomy::ShareOverflow, INV-033).
+    bool HoldGifts()
+    {
+        if (!SpendRefund() || Layout::nano is null) return false;
+        const bool lab = Factory::primaryT2BotLab !is null && !nukeLabReleased;
+        if (!lab && !(nukeLabReleased && nukeReleaseFrame >= 0
+            && ai.frame - nukeReleaseFrame < Global::RoleSettings::Tech::NukeRushShareHoldSeconds * SECOND)) return false;
+        // the fusion's and silo's own metal is kept too while the storage has room for it
+        const bool owed = Layout::nano.count - aiBuilderMgr.GetUnfinishedCount(Layout::nano) < NukeTurretTarget()
+            || (lab && !NukeConstructorsReady(wantAck))
+            || (aiEconomyMgr.metal.current < aiEconomyMgr.metal.storage * 0.95f && RushSpare() <= 0.0f);
+        if (owed && ai.frame - nukeShareLog > 60 * SECOND) {
+            nukeShareLog = ai.frame;
+            GenericHelpers::LogUtil("[TECH][NukeRush] metal kept: " + Layout::nano.count + "/" + nukeTurretTarget + " turrets, bank "
+                + int(aiEconomyMgr.metal.current), 1);
+        }
+        return owed;
+    }
+
     // D-084: a dear step (fusion, advanced lab, advanced fusion, silo, gantry)
     // has an order out and no frame yet: every builder belongs to it until
     // its frame exists (played: the advanced lab's order waited 95 s while
@@ -575,6 +659,7 @@ namespace TechChain
         steps.resize(0);
         active = false; done = false;
         nukeLabReleased = false;
+        extraT2Since = -1; nukeReleaseFrame = -1; nukeTurretTarget = 0;
         nukeRetiredLabId = -1;
         nukeBayReleased = false;
         nukeOpening = false;
@@ -880,6 +965,23 @@ namespace TechChain
                 + " (" + (buffer.count - aiBuilderMgr.GetUnfinishedCount(buffer)) + "/" + nukeSiloEnergyCount + " " + buffer.GetName() + ")", 1);
         }
         return true;
+    }
+    // The silo could be ordered now and nobody has: the fusion, generators and turrets stand and the bank with its next
+    // income pays for it. Headless Pawn Retreat and Tartar Steppe 12-29: every T2 constructor helped the antinuke's frame
+    // for 2 to 4.5 minutes after the fusion while the full storage gave 7,800 metal away. One constructor of two or more
+    // then orders the silo first; its order ends this. Counts only.
+    bool SiloOpen(CCircuitUnit@ u)
+    {
+        if (!SpendRefund() || !nukeLabReleased || u is null || ai.frame < powerSiteRetry || aiEconomyMgr.isEnergyStalling) return false;
+        CCircuitDef@ silo = ai.GetCircuitDef(DefFor("silo"));
+        CCircuitDef@ fusion = ai.GetCircuitDef(DefFor("fusion"));
+        CCircuitDef@ nd = Layout::nano;
+        if (silo is null || fusion is null || nd is null || !u.circuitDef.CanBuild(silo) || u.circuitDef.count < 2 || silo.count > 0
+            || aiBuilderMgr.GetUnfinishedCount(silo) > 0 || aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::BIG_GUN), silo) > 0
+            || fusion.count - aiBuilderMgr.GetUnfinishedCount(fusion) <= 0
+            || nd.count - aiBuilderMgr.GetUnfinishedCount(nd) < Global::RoleSettings::Tech::NukeRushTurrets || RushSpare() < 0.0f) return false;
+        CCircuitDef@ buffer = ai.GetCircuitDef(nukeEnergyDef);
+        return buffer !is null && (EnergyStanding(buffer) >= nukeSiloEnergyCount || SiloPowerMet(fusion, buffer));
     }
     IUnitTask@ SupportedProject(CCircuitDef@ d, Task::BuildType type)
     {
@@ -1246,6 +1348,16 @@ namespace TechChain
                 if (frame is null) continue;
                 Trace("finishes the frame beside it", int(i), s, have, u);
                 return aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::HIGH, frame, 60 * SECOND));
+            }
+        }
+        // Owner 2026-12-29: with the lab's refund in the bank the T1 workers raise the rush's turrets before more wind.
+        if (SpendRefund() && nukeLabReleased && UnitHelpers::GetConstructorTier(u.circuitDef) < 2 && Layout::nano !is null
+            && u.circuitDef.CanBuild(Layout::nano) && !aiEconomyMgr.isEnergyStalling
+            && aiEconomyMgr.metal.current >= Layout::nano.costM * 2.0f) {
+            const int under = TurretsUnderWay(Layout::nano);
+            if (Layout::nano.count - aiBuilderMgr.GetUnfinishedCount(Layout::nano) + under < NukeTurretTarget() && under < NukeTurretParallel()) {
+                IUnitTask@ turret = RushBootstrap::Work(u);
+                if (turret !is null) return turret;
             }
         }
         bool unmet = false;   // some step is not met, whether or not this builder could help

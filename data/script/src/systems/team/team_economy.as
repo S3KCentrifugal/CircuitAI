@@ -145,6 +145,7 @@ namespace TeamEconomy {
     void ShareOverflow()
     {
         VerifyShare();
+        if (Global::AISettings::Role == AiRole::TECH && TechChain::HoldGifts()) return;   // owner 2026-12-29
         const float stor = aiEconomyMgr.metal.storage;
         const float cur = aiEconomyMgr.metal.current;
         float budget = TeamShareMath::Budget(cur, stor,

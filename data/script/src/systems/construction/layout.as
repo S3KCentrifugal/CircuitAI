@@ -1,4 +1,6 @@
 #include "../../helpers/construction/support_site_helpers.as"
+#include "turret_aim.as"
+#include "eco_shields.as"
 // TECH base layout policy: dynamic economy districts (D-431), with the
 // factory-pair/turret-box fallback (D-060/D-063).
 #include "../../define.as"
@@ -575,6 +577,8 @@ namespace Layout {
     {
         EconomyCluster::Clear();
         RushBootstrap::Clear();
+        TurretAim::Clear();
+        EcoShields::Clear();
         @Global::energyAllowed = null;   // D-077: TECH's energy veto must not follow the AI into another role
         homeCentre = AIFloat3(-1.0f, 0.0f, -1.0f); labSlot = -1;   // D-085/D-086
         if (!planned && !aiTerrainMgr.IsLayoutEnabled()) return;
@@ -2666,6 +2670,14 @@ namespace Layout {
             if (!aiTerrainMgr.CanReachAtSafe(unit,aiTerrainMgr.GetReservationPos(preferredSlot),unit.circuitDef.GetBuildDistance())) return null;
             return EnqueueNanoSlot(unit,priority,preferredSlot);
         }
+        // Owner 2026-12-29: a far T2 lab or aircraft plant short of turrets first, then the slots nearest the advanced
+        // fusions (turret_aim.as). An open forward cluster still weighs in below, against the main block's slot.
+        const bool forwardOpen = fwdGroup > 0 && (forceForwardSlot || ForwardTurretsOpen() || ForwardDemandOpen());
+        if (!forceForwardSlot) {
+            IUnitTask@ aimed = EnqueueNanoSlot(unit, priority, TurretAim::ForPlant(unit, nano));
+            if (aimed is null && !forwardOpen) @aimed = EnqueueNanoSlot(unit, priority, TurretAim::ForMain(unit));
+            if (aimed !is null) return aimed;
+        }
         if (CompactEco::Active()) return CompactEco::NanoTask(unit, priority);
         if (crampedLayout) return CrampedNanoTask(unit, priority);
         // Fill recovered interior intent before extending into overflow groups.
@@ -2697,13 +2709,14 @@ namespace Layout {
         if (aiTerrainMgr.GetGroupCount(nanoGroup, true) == 0 && !fwdFree && !GrowBox()) return null;   // D-072: more rows behind
         // D-069: the slot nearest a standing lab, whichever lab that is, so
         // every turret reaches a lab; the pair's centre only when no lab stands.
-        int id = forceForwardSlot ? -1 : PreferredLandSupportSlot(unit);
+        int id = forceForwardSlot ? -1 : TurretAim::ForMain(unit);
+        if (id < 0 && !forceForwardSlot) id = PreferredLandSupportSlot(unit);
         // Owner 2026-10-19/20 (forward cluster, ported onto Cent's safe-reach
         // slots in the 2026-11-02 merge): once the economy stands there, the
         // asking constructor takes the nearer block's next slot; while the
         // forward cluster has less static build power than the main block, its
         // slot whatever the distance. fwd.turrets: the forward slot or none.
-        if (fwdGroup > 0 && (forceForwardSlot || ForwardTurretsOpen() || ForwardDemandOpen())) {
+        if (forwardOpen) {
             const AIFloat3 at = unit.GetPos(ai.frame);
             const int fid = aiTerrainMgr.NextSupportSlot(unit,nano,fwdGroup,fwdCentre,8);
             const bool weaker = ForwardWeaker();

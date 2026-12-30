@@ -701,6 +701,7 @@ namespace RoleTech
         EcoFlak::Tick();
         EconomyCluster::Tick();
         RushBootstrap::Tick();
+        EcoShields::Tick();
 
 		// --- Unlock advanced storages when economy is strong enough ---
 		if (!hasUnlockedAdvancedStorage && metalIncome >= 100.0f)
@@ -1059,7 +1060,7 @@ namespace RoleTech
             if (names.length() > 0) {
                 CCircuitDef@ conDef = ai.GetCircuitDef(names[0]);
                 const int wanted = advanced
-                    ? TechEconomyMath::ConstructorOpeningTarget(TechChain::wantAck,
+                    ? TechEconomyMath::ConstructorOpeningTarget(TechChain::NukeT2Target(),
                         Global::RoleSettings::Tech::DonationKeepT2Constructors, int(Team::Donation::pendingRequests.length()))
                     : TechChain::wantCk;
                 if (conDef !is null && conDef.count + aiFactoryMgr.GetPendingRecruitCount(conDef) < wanted) {

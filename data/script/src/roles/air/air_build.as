@@ -1352,6 +1352,44 @@ namespace AirBuild {
         }
         return null;
     }
+    // Owner 2026-12-29: "at least 6 turrets" by the T2, then the T1 aircraft plant when the pad's block is too far to help
+    // it, once the pad has PlantTurretsMainFirst turrets of its own and before it takes more. O(bays) per ask.
+    int plantShareLog = -100000;
+    IUnitTask@ PlantShare(CCircuitUnit@ u)
+    {
+        CCircuitDef@ d = ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Global::AISettings::Side));
+        AirEcoLayout::Block@ pad = AirEcoLayout::Pad();
+        if (!TurretAim::Enabled() || pad is null || !Can(u, d) || AirEconomy::recovery || aiEconomyMgr.isEnergyStalling
+            || aiEconomyMgr.metal.current < d.costM) return null;
+        int inFlight = 0, free = 0;
+        if (AirEcoLayout::BlockTurrets(pad, inFlight, free) + inFlight < Global::RoleSettings::Tech::PlantTurretsMainFirst) return null;
+        TurretAim::Refresh();
+        for (int advanced = 1; advanced >= 0; --advanced) for (uint b = 0; b < AirLayout::bays.length(); ++b) {
+            AirLayout::Bay@ bay = AirLayout::bays[b];
+            if (bay.factoryId < 0 || (advanced == 1 ? !UnitHelpers::IsT2AircraftPlant(bay.defName) : !UnitHelpers::IsT1AircraftPlant(bay.defName))) continue;
+            CCircuitUnit@ plant = ai.GetTeamUnit(bay.factoryId);
+            if (plant is null || plant.GetBuildProgress() < 1.0f || Lifecycle::IsRetiring(plant)) continue;
+            // counted whoever ordered them; an order without a frame counts through the bay
+            const int have = AiMax(TurretAim::Near(plant.GetPos(ai.frame), TurretAim::Reach()), SupportCommitted(b));
+            if (have >= Global::RoleSettings::Tech::PlantTurrets) continue;
+            AirLayout::RepairSupport(b, d);
+            for (uint s = 0; s < bay.nanos.length(); ++s) {
+                const int slot = bay.nanos[s];
+                if (aiTerrainMgr.GetReservationState(slot) != 0
+                    || !aiTerrainMgr.CanReachAt(u, aiTerrainMgr.GetReservationPos(slot), u.circuitDef.GetBuildDistance())) continue;
+                IUnitTask@ t = AirLayout::Pinned(Task::BuildType::NANO, Task::Priority::HIGH, d, slot);
+                if (t is null) continue;
+                AirWorkforce::Admit(d, true);
+                if (ai.frame - plantShareLog > 10 * SECOND) {
+                    plantShareLog = ai.frame;
+                    GenericHelpers::LogUtil("[TurretAim] turret " + (have + 1) + "/" + Global::RoleSettings::Tech::PlantTurrets + " for "
+                        + bay.defName + " " + bay.factoryId + " away from the pad", 1);
+                }
+                return t;
+            }
+        }
+        return null;
+    }
     IUnitTask@ Utility(CCircuitUnit@ u, const string &in name, Task::BuildType type, int cap)
     {
         CCircuitDef@ d = ai.GetCircuitDef(name);

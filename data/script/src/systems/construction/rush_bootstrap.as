@@ -29,9 +29,11 @@ namespace RushBootstrap {
         if(!Enabled() || Layout::nano is null) return false;
         CCircuitDef@ def=Layout::nano;
         const int unfinished=aiBuilderMgr.GetUnfinishedCount(def);
-        return RushBootstrapMath::Needed(def.count-unfinished,
-            aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::NANO),def),unfinished,
-            Global::RoleSettings::Tech::NukeRushTurrets);
+        // Owner 2026-12-29: after the lab's refund several workers may be on the way or building at once.
+        const int queued=aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::NANO),def);
+        if(TechChain::NukeTurretParallel()>2 && queued+unfinished<TechChain::NukeTurretParallel())
+            return def.count-unfinished+queued+unfinished<TechChain::NukeTurretTarget();
+        return RushBootstrapMath::Needed(def.count-unfinished,queued,unfinished,TechChain::NukeTurretTarget());
     }
     bool Eligible(CCircuitUnit@ u) {
         if(!TechGrowth::Available(u) || UnitHelpers::GetConstructorTier(u.circuitDef)!=1
@@ -114,16 +116,16 @@ namespace RushBootstrap {
         return travel !is null && !travel.IsDead() && u.task is travel ? travel : null;
     }
     IUnitTask@ Work(CCircuitUnit@ u) {
-        if(!Enabled()) return Layout::NanoTask(u,Task::Priority::HIGH,2);
+        if(!Enabled()) return Layout::NanoTask(u,Task::Priority::HIGH,TechChain::NukeTurretParallel());
         if(!Eligible(u)) {Diagnostic(u,"worker");return null;}
         if(CompactEco::Active() && CompactEco::LocalWorker(u.GetPos(ai.frame),Global::RoleSettings::Tech::RushBootstrapLocalRadius))
-            return Layout::NanoTask(u,Task::Priority::HIGH,2);
+            return Layout::NanoTask(u,Task::Priority::HIGH,TechChain::NukeTurretParallel());
         const int site=FindSite(u);
         if(site<0) {Diagnostic(u,"site");return null;}
         const AIFloat3 position=aiTerrainMgr.GetReservationPos(site);
         const float radius=Global::RoleSettings::Tech::RushBootstrapLocalRadius;
         if(MapHelpers::SqDist(u.GetPos(ai.frame),position)<=radius*radius) {
-            IUnitTask@ task=Layout::NanoTask(u,Task::Priority::HIGH,2,site);
+            IUnitTask@ task=Layout::NanoTask(u,Task::Priority::HIGH,TechChain::NukeTurretParallel(),site);
             if(task !is null) {Clear(u.id!=worker);return task;}
         }
         if(!Needed()) return TravelTask(u);
@@ -188,7 +190,7 @@ namespace RushBootstrap {
         // The native task owns the final approach. Keep completed-support and
         // parallel-project admission intact, and claim only after arrival.
         if(distance<=u.circuitDef.GetBuildDistance()+64.f) {
-            IUnitTask@ task=Layout::NanoTask(u,Task::Priority::HIGH,2,slot);
+            IUnitTask@ task=Layout::NanoTask(u,Task::Priority::HIGH,TechChain::NukeTurretParallel(),slot);
             if(task !is null) {
                 GenericHelpers::LogUtil("[TECH][Bootstrap] build worker="+worker+" slot="+slot,1);
                 Clear(false);aiBuilderMgr.AssignTask(u,task);

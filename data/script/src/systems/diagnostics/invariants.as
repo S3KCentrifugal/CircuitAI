@@ -228,7 +228,7 @@ namespace Invariants {
     void CheckTeamShare()
     {
         const float mStor = aiEconomyMgr.metal.storage;
-        const bool high = TeamEconomy::OpeningReady() && mStor > 0.0f
+        const bool high = TeamEconomy::OpeningReady() && mStor > 0.0f && !TechChain::HoldGifts()
             && aiEconomyMgr.metal.current >= Global::RoleSettings::Tech::TeamShareMetalAbove * mStor;
         if (!high) overflowSince = -1;
         else if (overflowSince < 0) overflowSince = ai.frame;

@@ -98,8 +98,14 @@ namespace AirRules {
         }
         // Owner 2026-11-30 (half pad): the pad's reactor chain and its turrets come before
         // reclaim, converters and the shared chooser.
+        // Owner 2026-12-29: 2 advanced fusions stand and an enemy long-range cannon reaches them
+        @t = EcoShields::Work(u);
+        if (t !is null) return AirBuild::Record(t, "eco.shield", u);
         @t = AirGrowth::PadReactor(u);
         if (t !is null) return AirBuild::Record(t, "pad.reactor", u);
+        // Owner 2026-12-29: a far aircraft plant has its PlantTurrets before the pad's block takes every turret
+        @t = AirBuild::PlantShare(u);
+        if (t !is null) return AirBuild::Record(t, "plant.share", u);
         @t = AirEcoLayout::PadSupport(u);
         if (t !is null) return AirBuild::Record(t, "pad.support", u);
         @t = AirReclaim::MakeTask(u);

@@ -199,6 +199,7 @@ namespace EconomyCluster {
         return c.zone!=batchZone || c.inFlight<Global::RoleSettings::Tech::ClusterTurretParallel;
     }
     void NanoAdmitted(int slot) {
+        TurretAim::Ordered(slot);
         if(!Enabled()) return;
         int ci=-1;
         if(!freeNanoClusters.get(""+slot,ci)) return;
@@ -218,7 +219,8 @@ namespace EconomyCluster {
             if(batchZone>0 && c.zone!=batchZone) continue;
             if(!Near(u,c) || !BatchFunded(c) || c.slots.length()==0
                 || c.inFlight>=Global::RoleSettings::Tech::ClusterTurretParallel) continue;
-            const int slot=aiTerrainMgr.NextReachableSlot(u,defs[0],c.zone,0,8);
+            int slot=TurretAim::Among(u,c.slots);   // owner 2026-12-29: nearest the advanced fusions
+            if(slot<0) slot=aiTerrainMgr.NextReachableSlot(u,defs[0],c.zone,0,8);
             if(!EconomyClusterMath::CanStart(c.inFlight,Global::RoleSettings::Tech::ClusterTurretParallel,
                 BatchFunded(c),slot>=0)) continue;
             IUnitTask@ task=aiBuilderMgr.Enqueue(TaskB::Common(Task::BuildType::NANO,Task::Priority::HIGH,

@@ -622,6 +622,8 @@ namespace Commands {
         if (openerBatchQueued) FrontOpener::MarkQueued("batch");
         TechWeapons::OnRoleLeave();   // D-126
         EcoFlak::Clear();
+        EcoShields::Clear();
+        TurretAim::Clear();
         Lanes::OnRoleLeave();         // D-127
         NativeState::Restore();
         DefState::Restore();

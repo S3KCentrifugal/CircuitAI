@@ -384,6 +384,8 @@ namespace TechGrowth {
             // enemy air near a cluster; 30 s cooldown, one order at a time): headless 12-01, candidate
             // bases fell to 5-7 bomber raids at 22-30 min while the seats held the T2 constructors.
             if(seat==3) {   // owner 2026-12-12: the AFUS seat builds no flak
+                @work=EcoShields::Work(u);   // owner 2026-12-29: an enemy long-range cannon reaches the AFUS
+                if(work !is null) return Note(seat,u,"shield for the advanced fusions",work);
                 @work=EcoFlak::Work(u);
                 if(work !is null) return Note(seat,u,"flak for the economy block",work);
             }

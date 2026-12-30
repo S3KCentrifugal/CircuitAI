@@ -872,7 +872,8 @@ namespace TechBuild {
             // refund can fund mex upgrades and fusion without overflowing.
             CCircuitDef@ rushStore = TechChain::NukeRush() ? ai.GetCircuitDef(TechChain::DefFor("mstor")) : null;
             const bool rushRelease = rushStore !is null && rushStore.count - aiBuilderMgr.GetUnfinishedCount(rushStore) > 0
-                && t2 !is null && !Lifecycle::IsRetiring(t2) && TechChain::NukeConstructorsReady();
+                && t2 !is null && !Lifecycle::IsRetiring(t2) && TechChain::NukeConstructorsReady()
+                && !TechChain::ExtraT2Owed(t2);   // owner 2026-12-29
             // D-290 (owner): the heavy-rush batch keeps its lab on every path, the
             // nuke opening's included (it used to override ProtectLab), and a lab
             // retires only when its refund fits the bank (TechReclaim::Fits; it
@@ -895,6 +896,7 @@ namespace TechBuild {
                     : "an advanced fusion is under construction and the bank has room for the lab's metal (D-078)");
                 if (rushRelease) {
                     TechChain::nukeLabReleased = true;
+                    TechChain::nukeReleaseFrame = ai.frame;
                     TechChain::nukeRetiredLabId = t2.id;
                 }
             }
