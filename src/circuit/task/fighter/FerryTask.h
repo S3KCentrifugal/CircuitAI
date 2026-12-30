@@ -91,8 +91,14 @@ private:
     int flightBlockedTimeout = 90 * FRAMES_PER_SEC;
 	// The engine refuses an unload onto occupied ground and says nothing; a
 	// recipient's start position is its base. Ask the engine for the nearest
-	// clear footprint for the cargo instead; `around` when it finds none.
+	// clear footprint for the cargo instead, on ground it can walk out of; invalid when it finds none.
 	springai::AIFloat3 FindLandingSpot(CCircuitUnit* cargo, const springai::AIFloat3& around, float radius) const;
+	// Owner 2026-12-30: DUMPING's one way to put the cargo down after a stopped drop. Orders the unload at
+	// the nearest usable ground, or flies toward home while there is none; asked again every FERRY_REDROP.
+	void SetDown(CCircuitUnit* transport, CCircuitUnit* cargo, int frame);
+	// True while the engine still works on our unload and the transport gets closer to the ground there.
+	bool SetDownLive(CCircuitUnit* transport, int frame);
+	std::vector<springai::AIFloat3> Reach() const;
 	// Park the cargo in a builder Wait so it stops taking build orders and
 	// walking away from the pickup.
 	void HoldCargo(CCircuitUnit* cargo);
@@ -112,6 +118,14 @@ private:
 	int unloadRetries;
 	int landedTicks = 0;  // consecutive updates the cargo was seen on the ground while unloading
 	int missingUnloadTicks = 0; // empty carrier queue while cargo still follows it
+	springai::AIFloat3 pickupPos{-1.f, -1.f, -1.f};  // where the run's cargo stood
+	int dumpSince = -1;         // the frame this run's drop was stopped with the cargo aboard
+	int setDownFrame = -1;      // last SetDown
+	int setDownTries = 0;
+	int withdrawLog = -1;
+	float landRadius = 0.f;     // the unload disc ordered at landPos
+	float setDownLeft = 0.f;    // elmos still to go (across + down) at the last progress
+	int setDownMoved = -1;      // frame of the last progress
 	bool leaveProbe = false;    // 12-02: DUMPING flew off to see whether the cargo stays behind
 	bool OnFactoryYard(CCircuitUnit* cargo, int frame);
 	springai::AIFloat3 yardPos;

@@ -521,7 +521,15 @@ public:
 	// `avoid` (spots the engine already refused). -RgtVector when none.
 	springai::AIFloat3 FindDropSpot(CCircuitUnit* cargo, const springai::AIFloat3& around, float maxRadius,
 			const std::vector<springai::AIFloat3>& avoid, float avoidRadius, float maxSurfaceThreat = -1.f, float maxAirThreat = -1.f,
-			bool walkOnly = false);
+			bool walkOnly = false, const std::vector<springai::AIFloat3>& reach = {});
+	// Owner 2026-12-30 (a stopped drop is tried again on ground the cargo can walk out of, never a
+	// butte or ledge): with `reach` (where the cargo came from, where it was going), FindDropSpot takes only
+	// spots whose whole footprint is on the ground island of one of those points, by the cargo's own move
+	// type (GetGroundIslands). A point on a patch smaller than DROP_ISLAND_CELLS (and than a quarter of the
+	// map's largest) does not count; when none counts, the largest island does.
+	// DropRadius: the widest unload disc round `spot`, at most `wanted`, that touches no other island: the
+	// engine lands at a random legal point of the disc. O(disc cells), once per unload order.
+	float DropRadius(CCircuitUnit* cargo, const springai::AIFloat3& spot, float wanted, const std::vector<springai::AIFloat3>& reach);
 	// 12-02 (constructor 21584 never left its lab pad: every spot near a TECH lab
 	// was planned ground, so the strict search found none and nothing moved it):
 	// where a ground unit on factory `factory`'s yard walks to, out the door and
@@ -901,6 +909,8 @@ private:
 	// and whether every cell within `half` elmos of pos carries it.
 	std::uint16_t HomeIsland(CCircuitUnit* unit, const SGroundIslands*& gi);
 	bool FootprintOnIsland(const SGroundIslands* gi, std::uint16_t home, float x, float z, float half) const;
+	// The islands a drop may use (see FindDropSpot); nullptr = no filter (air, ships, no move type, unknown)
+	const SGroundIslands* DropIslands(CCircuitUnit* cargo, const std::vector<springai::AIFloat3>& reach, std::vector<std::uint16_t>& islands);
 	static float FootprintHalf(const CCircuitDef* cdef);
 	std::unordered_map<int, SGroundIslands> groundIslands;
 	std::vector<int> groundIslandQueue;

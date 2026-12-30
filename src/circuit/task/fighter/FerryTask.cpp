@@ -78,6 +78,16 @@ constexpr float FERRY_WAYPOINT_DIST = FERRY_DROP_DIST;
 #define FERRY_LAND_SEARCH_MAX	(SQUARE_SIZE * 200)
 // Landing-spot search around the drop; doubled per unload retry.
 #define FERRY_LAND_SEARCH		(SQUARE_SIZE * 40)
+// Owner 2026-12-30 (T2 rush test games: a transport whose drop was stopped hung over the front with its heavy
+// for 30-700 s: the recovery asked for an AA-free route from a spot already under AA, or picked the same
+// refused spot again, and looked for another one only after 90 s): after a stopped drop the transport looks
+// for ground again this often, and gives a spot up when it got no closer to landing for this long.
+#define FERRY_REDROP			(FRAMES_PER_SEC)
+#define FERRY_REDROP_STALL		(FRAMES_PER_SEC * 4)
+#define FERRY_REDROP_NEAR		(SQUARE_SIZE * 60)
+#define FERRY_REDROP_FAR		(SQUARE_SIZE * 120)
+// No calm ground on the way home for this long: any ground it can walk out of
+#define FERRY_REDROP_ANY		(FRAMES_PER_SEC * 10)
 // How long the cargo is parked once a run starts. Longer than any run: the
 // script gives the unit away at the end of every path, which ends the wait.
 // Longer than every state deadline of a run added up (travel 90 + 3 x load 20
@@ -224,13 +234,79 @@ AIFloat3 CFerryTask::FindLandingSpot(CCircuitUnit* cargo, const AIFloat3& around
 	// retry (played: `dump retry 9 ... at (11488, 4720)`). Our search: the
 	// cargo's move type reaches it, no structure covers it, and never a spot
 	// the engine already refused.
-	const AIFloat3 spot = circuit->GetTerrainManager()->FindDropSpot(cargo, around, radius, refusedDrops, SQUARE_SIZE * 8, maxSurfaceThreat, maxAirThreat);
+	const AIFloat3 spot = circuit->GetTerrainManager()->FindDropSpot(cargo, around, radius, refusedDrops, SQUARE_SIZE * 8, maxSurfaceThreat, maxAirThreat, false, Reach());
 	if (geom::is_valid(spot)) {
 		return spot;
 	}
 	circuit->LOG("FERRY: no standing room for cargo %i within %.0f of (%.0f, %.0f)", cargoId, radius, around.x, around.z);
-	if (maxSurfaceThreat >= 0.f || maxAirThreat >= 0.f) return -RgtVector;
-	return around;
+	return -RgtVector;
+}
+
+std::vector<AIFloat3> CFerryTask::Reach() const
+{
+	std::vector<AIFloat3> reach;
+	if (geom::is_valid(pickupPos)) reach.push_back(pickupPos);
+	if (geom::is_valid(firstDrop)) reach.push_back(firstDrop);
+	return reach;
+}
+
+bool CFerryTask::SetDownLive(CCircuitUnit* transport, int frame)
+{
+	const int command = transport->GetCurrentCommand()->GetId();
+	if (!geom::is_valid(landPos) || ((command != CMD_UNLOAD_UNITS) && (command != CMD_UNLOAD_UNIT))) {
+		return false;
+	}
+	// the engine lands at a random point of the disc, so inside it only the height counts
+	const AIFloat3& p = transport->GetPos(frame);
+	const float left = std::max(0.f, std::sqrt(p.SqDistance2D(landPos)) - landRadius)
+			+ std::max(0.f, p.y - manager->GetCircuit()->GetMap()->GetElevationAt(p.x, p.z));
+	if ((setDownMoved < 0) || (left < setDownLeft - SQUARE_SIZE)) {
+		setDownLeft = left;
+		setDownMoved = frame;
+	}
+	return frame - setDownMoved < FERRY_REDROP_STALL;
+}
+
+void CFerryTask::SetDown(CCircuitUnit* transport, CCircuitUnit* cargo, int frame)
+{
+	CCircuitAI* circuit = manager->GetCircuit();
+	CTerrainManager* terrainMgr = circuit->GetTerrainManager();
+	const AIFloat3& here = transport->GetPos(frame);
+	const std::vector<AIFloat3> reach = Reach();
+	const bool any = frame - dumpSince >= FERRY_REDROP_ANY;
+	setDownFrame = frame;
+	setDownMoved = -1;
+	// Nearest first, at most four bounded ring searches a second and only while a stopped drop still
+	// hangs. A route clear of AA is wanted, not required: hovering under AA with the cargo aboard loses both,
+	// and a unit on the ground is out of AA's reach.
+	auto find = [&](float radius, float surface, float air) {
+		return terrainMgr->FindDropSpot(cargo, here, radius, refusedDrops, SQUARE_SIZE * 8, surface, air, false, reach);
+	};
+	const char* how = "clear of AA";
+	landPos = find(FERRY_REDROP_NEAR, maxSurfaceThreat, maxAirThreat);
+	if (geom::is_valid(landPos) && routed && (circuit->GetBattle()->AirThreatAlong(here, landPos, flightPadding) > maxAirThreat)) {
+		landPos = -RgtVector;
+	}
+	if (!geom::is_valid(landPos)) { how = "under AA"; landPos = find(FERRY_REDROP_NEAR, maxSurfaceThreat, -1.f); }
+	if (!geom::is_valid(landPos)) { how = "farther"; landPos = find(FERRY_REDROP_FAR, maxSurfaceThreat, -1.f); }
+	if (!geom::is_valid(landPos) && any) { how = "any reachable ground"; landPos = find(FERRY_REDROP_FAR, -1.f, -1.f); }
+	if (!geom::is_valid(landPos)) {
+		refusedDrops.clear();  // what was refused may be free by the next look
+		if ((withdrawLog < 0) || (frame - withdrawLog >= FRAMES_PER_SEC * 5)) {
+			withdrawLog = frame;
+			circuit->LOG("FERRY: no ground to set cargo %i down near (%.0f, %.0f), %i s after the drop stopped; back toward home", cargoId,
+					here.x, here.z, (frame - dumpSince) / FRAMES_PER_SEC);
+		}
+		if (geom::is_valid(holdPos)) GoTo(transport, holdPos);
+		return;
+	}
+	landRadius = terrainMgr->DropRadius(cargo, landPos, routed ? 64.f : FERRY_UNLOAD_RADIUS, reach);
+	circuit->LOG("FERRY: set-down try %i for cargo %i at (%.0f, %.0f) radius %.0f, %.0f away, %i s after the drop stopped (%s)", ++setDownTries, cargoId,
+			landPos.x, landPos.z, landRadius, std::sqrt(here.SqDistance2D(landPos)), (frame - dumpSince) / FRAMES_PER_SEC, how);
+	flight.clear(); flightOrdered = false;  // the unload replaces any routed move
+	TRY_UNIT(circuit, transport,
+		transport->CmdUnloadUnitsInArea(landPos, landRadius, 0, frame + FERRY_UNLOAD_TIMEOUT);
+	)
 }
 
 // D-091: the cargo stands on a factory's footprint (just rolled out, or parked
@@ -353,21 +429,13 @@ void CFerryTask::Fail(const char* why)
 	// was - the recipient owned a constructor it could not use and we kept
 	// flying it around.
 	if ((state_ != EState::DUMPING) && (transport != nullptr) && (cargo != nullptr) && IsAboard(cargo, transport, frame)) {
-		landPos = FindLandingSpot(cargo, transport->GetPos(frame), FERRY_LAND_SEARCH * 3);
-		if (!geom::is_valid(landPos)) landPos = FindLandingSpot(cargo, holdPos, FERRY_LAND_SEARCH * 3);
-		if (!geom::is_valid(landPos)) { Enter(EState::DUMPING); GoTo(transport, holdPos); return; }
-        if (routed) {
-            circuit->LOG("FERRY: routed run failed (%s) | cargo=%i; safe recovery",why,cargoId);
-            Enter(EState::DUMPING);
-            GoTo(transport,landPos);
-            return;
-        }
-		circuit->LOG("FERRY: run failed (%s) | cargo=%i state=%i; setting it down at (%.0f, %.0f)",
-				why, cargoId, int(state_), landPos.x, landPos.z);
-		TRY_UNIT(circuit, transport,
-			transport->CmdUnloadUnitsInArea(landPos, FERRY_UNLOAD_RADIUS, 0, frame + FERRY_UNLOAD_TIMEOUT * 2);  // D-110
-		)
+		circuit->LOG("FERRY: %s failed (%s) | cargo=%i state=%i; setting it down near (%.0f, %.0f)", routed ? "routed run" : "run",
+				why, cargoId, int(state_), transport->GetPos(frame).x, transport->GetPos(frame).z);
 		Enter(EState::DUMPING);
+		dumpSince = frame;
+		withdrawLog = -1;
+		setDownTries = 0;
+		SetDown(transport, cargo, frame);
 		return;
 	}
 	circuit->LOG("FERRY: run failed (%s) | cargo=%i state=%i", why, cargoId, int(state_));
@@ -394,11 +462,18 @@ void CFerryTask::GoTo(CCircuitUnit* unit, const AIFloat3& pos)
                     cargoId,int(state_),here.x,here.z,pos.x,pos.z,
                     battle->AirThreatAlong(here,here,flightPadding)>maxAirThreat);
             }
-            // Script chooses the wait; a covered origin needs KI-632's
-            // separate escape rule. Recovery retains the cargo until unload.
-            if (state_==EState::TO_DROP && frame-flightBlockedFrame>=flightBlockedTimeout
-                && battle->AirThreatAlong(here,here,flightPadding)<=maxAirThreat) {
+            // Script chooses the wait. A covered origin counts too (owner
+            // 2026-12-30: it hovered under AA to the 90 s travel deadline):
+            // the recovery lands from where it is and needs no clear route.
+            if (state_==EState::TO_DROP && frame-flightBlockedFrame>=flightBlockedTimeout) {
                 Fail("blocked flight corridor"); return;
+            }
+            // Withdrawing with a stopped drop's cargo: straight on, never a hover.
+            if (state_==EState::DUMPING) {
+                TRY_UNIT(circuit,unit,
+                    unit->CmdMoveTo(pos,0,frame+FERRY_TRAVEL_TIMEOUT);
+                )
+                return;
             }
             if (circuit->GetUnitAPI()->GetCMDQueueSize(unit->GetId())>0) unit->CmdStop();
         };
@@ -557,6 +632,8 @@ bool CFerryTask::BeginCargo(int id, const AIFloat3& pos, float surfaceThreat, fl
 	maxAirThreat = airThreat;
 	dropPos = pos;
 	firstDrop = pos;  // 12-02: every retry searches out from here
+	pickupPos = cargo->GetPos(manager->GetCircuit()->GetLastFrame());
+	dumpSince = -1;
 	landPos = -RgtVector;
 	baseLift = -1.f;  // D-112: measured when the load is issued
 	loadDoneFrame = -1;
@@ -582,7 +659,8 @@ void CFerryTask::Reset()
 {
     if (routed && InRun() && GetTransport()!=nullptr && GetCargo()!=nullptr
         && IsAboard(GetCargo(),GetTransport(),manager->GetCircuit()->GetLastFrame())) {
-        Fail("reset requested while carrying");
+        // a stopped drop is already being set down; failing it again would let go of a cargo in the air
+        if (state_!=EState::DUMPING) Fail("reset requested while carrying");
         return;
     }
 	cargoId = -1;
@@ -771,7 +849,8 @@ void CFerryTask::Update()
                     Fail("landing approach became unsafe"); return;
                 }
 				TRY_UNIT(circuit, transport,
-					transport->CmdUnloadUnitsInArea(landPos, routed ? 64.f : FERRY_UNLOAD_RADIUS, 0, frame + FERRY_UNLOAD_TIMEOUT);
+					transport->CmdUnloadUnitsInArea(landPos, circuit->GetTerrainManager()->DropRadius(cargo, landPos,
+							routed ? 64.f : FERRY_UNLOAD_RADIUS, Reach()), 0, frame + FERRY_UNLOAD_TIMEOUT);
 				)
 				Enter(EState::UNLOADING);
 			} else if (IsExpired(frame)) {
@@ -859,24 +938,12 @@ void CFerryTask::Update()
                     return;
                 }
                 if (landedTicks>0) return; // reconcile release, never reissue an unload here
-                if (!geom::is_valid(landPos) || IsExpired(frame)) {
-                    landPos=FindLandingSpot(cargo,transport->GetPos(frame),FERRY_LAND_SEARCH*3);
-                    if (!geom::is_valid(landPos)) landPos=FindLandingSpot(cargo,holdPos,FERRY_LAND_SEARCH*3);
-                    Enter(EState::DUMPING);
-                }
-                if (!geom::is_valid(landPos)) { GoTo(transport,holdPos); return; }
-                if (transport->GetPos(frame).SqDistance2D(landPos)>SQUARE(FERRY_DROP_DIST)) {
-                    GoTo(transport,landPos); return;
-                }
-                if (circuit->GetBattle()->AirThreatAlong(transport->GetPos(frame),landPos,flightPadding)>maxAirThreat) {
-                    landPos=-RgtVector; return;
-                }
-                const int command=transport->GetCurrentCommand()->GetId();
-                if (command!=CMD_UNLOAD_UNITS && command!=CMD_UNLOAD_UNIT) {
-                    TRY_UNIT(circuit,transport,
-                        transport->CmdUnloadUnitsInArea(landPos,64.f,0,frame+FERRY_UNLOAD_TIMEOUT);
-                    )
-                }
+                // An unload under way is left alone while it gets closer to the
+                // ground; a stopped or stuck one is tried again at the next spot.
+                if (SetDownLive(transport,frame)) return;
+                if (frame-setDownFrame<FERRY_REDROP) return;
+                if (geom::is_valid(landPos)) refusedDrops.push_back(landPos);  // D-091
+                SetDown(transport,cargo,frame);
                 return;
             }
 			ReportUnload(transport, cargo, frame);  // D-110 diagnostic
@@ -887,6 +954,7 @@ void CFerryTask::Update()
 				if (geom::is_valid(holdPos)) GoTo(transport, holdPos);
 				return;
 			}
+			bool released = false;
 			{
 				// 12-02 (Pyroclast test: constructor 15454 read "not aboard" while the
 				// transport was still lowering it, was given to its ally hanging under
@@ -917,33 +985,23 @@ void CFerryTask::Update()
 					if (geom::is_valid(holdPos)) GoTo(transport, holdPos);
 					return;
 				}
-				// the engine dropped the unload (empty queue, cargo still aboard): try the
-				// next spot at once instead of hovering out the 90 s deadline
-				missingUnloadTicks = (unloadOver && aboard) ? (missingUnloadTicks + 1) : 0;
-				if (landedTicks > 0 || (!IsExpired(frame) && missingUnloadTicks < FERRY_MISSING_UNLOAD_TICKS)) {
+				if (landedTicks > 0) {
 					return;
 				}
+				released = !aboard && (unloadOver || leaveProbe);
 			}
-			{
-				// Still lifted: FAILED is never entered with live cargo under the
-				// transport, since the script gives the cargo away on FAILED and
-				// the engine does not detach a unit that changes team (CR-004).
-				// 12-02: the next legal spot nearest the original drop, wider each
-				// try; past the widest ring, nearest where the transport hovers, then home
-				++unloadRetries;
-				if (geom::is_valid(landPos)) refusedDrops.push_back(landPos);  // D-091
-				const float r = std::min<float>(FERRY_LAND_SEARCH * (unloadRetries + 1), FERRY_LAND_SEARCH_MAX);
-				landPos = FindLandingSpot(cargo, firstDrop, r);
-				if (!geom::is_valid(landPos)) landPos = FindLandingSpot(cargo, transport->GetPos(frame), r);
-				if (!geom::is_valid(landPos)) landPos = FindLandingSpot(cargo, holdPos, FERRY_LAND_SEARCH * 3);
-				if (!geom::is_valid(landPos)) { GoTo(transport, holdPos); Enter(EState::DUMPING); return; }
-				circuit->LOG("FERRY: dump retry %i for cargo %i at (%.0f, %.0f) (%s); still lifted, not given", unloadRetries, cargoId,
-						landPos.x, landPos.z, IsExpired(frame) ? "timed out" : "the engine dropped the unload");
-				TRY_UNIT(circuit, transport,
-					transport->CmdUnloadUnitsInArea(landPos, FERRY_UNLOAD_RADIUS, 0, frame + FERRY_UNLOAD_TIMEOUT * 2);  // D-110
-				)
+			// off the transport by every sign but not seen left behind yet: no new unload order meanwhile
+			if (released) {
+				if (!IsExpired(frame)) return;
 				Enter(EState::DUMPING);
 			}
+			// Still aboard: FAILED is never entered with live cargo under the transport, since the script gives
+			// the cargo away on FAILED and the engine does not detach a unit that changes team (CR-004).
+			if (SetDownLive(transport, frame) || (frame - setDownFrame < FERRY_REDROP)) {
+				return;
+			}
+			if (geom::is_valid(landPos)) refusedDrops.push_back(landPos);  // D-091
+			SetDown(transport, cargo, frame);
 		} break;
 
 		default: break;

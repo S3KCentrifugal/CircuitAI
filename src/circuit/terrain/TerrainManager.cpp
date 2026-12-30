@@ -4904,11 +4904,15 @@ AIFloat3 CTerrainManager::PackNearPoint(CCircuitDef* cdef, const AIFloat3& pos, 
 }
 
 AIFloat3 CTerrainManager::FindDropSpot(CCircuitUnit* cargo, const AIFloat3& around, float maxRadius,
-		const std::vector<AIFloat3>& avoid, float avoidRadius, float maxSurfaceThreat, float maxAirThreat, bool walkOnly)
+		const std::vector<AIFloat3>& avoid, float avoidRadius, float maxSurfaceThreat, float maxAirThreat, bool walkOnly,
+		const std::vector<AIFloat3>& reach)
 {
 	if (cargo == nullptr) {
 		return -RgtVector;
 	}
+	std::vector<std::uint16_t> islands;
+	const SGroundIslands* gi = DropIslands(cargo, reach, islands);
+	const float half = (gi != nullptr) ? FootprintHalf(cargo->GetCircuitDef()) : 0.f;
 	// walkOnly: a unit walking out of the way may stand on planned ground
 	const SBlockingMap::SM solid = walkOnly
 			? static_cast<SBlockingMap::SM>(static_cast<unsigned short>(SBlockingMap::StructMask::ALL)
@@ -4932,6 +4936,9 @@ AIFloat3 CTerrainManager::FindDropSpot(CCircuitUnit* cargo, const AIFloat3& arou
 			}
 			if (!layout_rank::ClearOf(ToPt(p), refused, avoidRadius)) {
 				continue;
+			}
+			if ((gi != nullptr) && std::none_of(islands.begin(), islands.end(), [&](std::uint16_t id) { return FootprintOnIsland(gi, id, p.x, p.z, half); })) {
+				continue;  // a butte, a ledge or a pit the cargo could not walk out of
 			}
 			// the cell and its neighbours free of structures and reservations (a
 			// unit set down needs room; the engine refused spots between buildings)
@@ -9156,6 +9163,56 @@ std::uint16_t CTerrainManager::HomeIsland(CCircuitUnit* unit, const SGroundIslan
 		}
 	}
 	return home;
+}
+
+const CTerrainManager::SGroundIslands* CTerrainManager::DropIslands(CCircuitUnit* cargo,
+		const std::vector<AIFloat3>& reach, std::vector<std::uint16_t>& islands)
+{
+	constexpr int DROP_ISLAND_CELLS = 4096;  // 16-elmo cells: 1024 x 1024 elmos
+	islands.clear();
+	if ((cargo == nullptr) || reach.empty() || cargo->GetCircuitDef()->IsAbleToFly()) return nullptr;
+	const SMobileType* mt = GetMobileTypeById(cargo->GetCircuitDef()->GetMobileId());
+	if ((mt == nullptr) || (!mt->canHover && (mt->maxElevation < 0.f))) return nullptr;  // ships: not for them
+	const SGroundIslands* gi = GetGroundIslands(cargo->GetCircuitDef()->GetMobileId());
+	if ((gi == nullptr) || (gi->size.size() < 2)) return nullptr;
+	const int w = terrainData->GetSlopeMapXSize(), h = int(gi->label.size()) / std::max(1, w);
+	const auto largest = std::max_element(gi->size.begin() + 1, gi->size.end());
+	const int floorCells = std::min(DROP_ISLAND_CELLS, *largest / 4);
+	for (const AIFloat3& q : reach) {
+		if (!geom::is_in_map(q)) continue;
+		// its own cell, or a standable neighbour on a slope edge
+		const int cx = int(q.x) / GR_CELL, cz = int(q.z) / GR_CELL;
+		std::uint16_t id = 0;
+		for (int r = 0; (r <= 2) && (id == 0); ++r) {
+			for (int z = std::max(0, cz - r); (z <= std::min(h - 1, cz + r)) && (id == 0); ++z) {
+				for (int x = std::max(0, cx - r); (x <= std::min(w - 1, cx + r)) && (id == 0); ++x) id = gi->label[z * w + x];
+			}
+		}
+		if (id == 65535) return nullptr;  // too many islands to tell apart
+		if ((id != 0) && (gi->size[id] >= floorCells) && (std::find(islands.begin(), islands.end(), id) == islands.end())) {
+			islands.push_back(id);
+		}
+	}
+	if (islands.empty()) islands.push_back(std::uint16_t(largest - gi->size.begin()));
+	return gi;
+}
+
+float CTerrainManager::DropRadius(CCircuitUnit* cargo, const AIFloat3& spot, float wanted, const std::vector<AIFloat3>& reach)
+{
+	std::vector<std::uint16_t> islands;
+	const SGroundIslands* gi = DropIslands(cargo, reach, islands);
+	if (gi == nullptr) return wanted;
+	const int w = terrainData->GetSlopeMapXSize(), h = int(gi->label.size()) / std::max(1, w);
+	const int cx = int(spot.x) / GR_CELL, cz = int(spot.z) / GR_CELL, r = int(wanted) / GR_CELL + 1;
+	float nearest = SQUARE(wanted + GR_CELL);
+	for (int z = std::max(0, cz - r); z <= std::min(h - 1, cz + r); ++z) {
+		for (int x = std::max(0, cx - r); x <= std::min(w - 1, cx + r); ++x) {
+			const std::uint16_t id = gi->label[z * w + x];
+			if ((id == 0) || (std::find(islands.begin(), islands.end(), id) != islands.end())) continue;
+			nearest = std::min(nearest, SQUARE((x + 0.5f) * GR_CELL - spot.x) + SQUARE((z + 0.5f) * GR_CELL - spot.z));
+		}
+	}
+	return std::clamp(std::sqrt(nearest) - GR_CELL, float(SQUARE_SIZE), wanted);
 }
 
 bool CTerrainManager::FootprintOnIsland(const SGroundIslands* gi, std::uint16_t home, float x, float z, float half) const
