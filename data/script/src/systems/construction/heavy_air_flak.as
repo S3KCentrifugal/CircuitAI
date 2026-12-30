@@ -24,15 +24,15 @@ namespace HeavyAirFlak {
     const float BaseRadius = 1400.0f;    // flak standing this near home counts; the site is inside it
     const float HelpRadius = 1200.0f;
     const int HoldSeconds = 40;          // the alarm outlives the last sighting this long
-    const int StartSeconds = 25;         // an order without a frame after this goes to another constructor
-    const int MaxProbes = 80;
+    const int StartSeconds = 10;         // an order without a frame this long after twice the way there goes to another constructor
+    const int MaxProbes = 200;
 
     int next = 0, lastSeen = -100000, orderFrame = -1, leadId = -1, retry = 0;
     float raid = 0.0f;
     bool alarm = false, pulled = false;
     IUnitTask@ order;                    // the one flak under way
     IUnitTask@ assist;                   // the other constructors' shared work on its frame
-    int slot = -1;
+    int slot = -1, startLimit = StartSeconds;
     dictionary failed;                   // constructor id -> frame until which it gets no order
 
     bool Role() { return Global::AISettings::Role == AiRole::AIR || Global::AISettings::Role == AiRole::TECH; }
@@ -145,12 +145,14 @@ namespace HeavyAirFlak {
             return;
         }
         @order = t; @assist = null; pulled = false; leadId = lead.id; orderFrame = ai.frame;
+        const float way = AiMax(0.0f, sqrt(MapHelpers::SqDist(at, lead.GetPos(ai.frame))) - lead.circuitDef.GetBuildDistance());
+        startLimit = StartSeconds + int(2.0f * way / AiMax(20.0f, lead.circuitDef.GetSpeed()));
         aiBuilderMgr.AssignTask(lead, t);
         int reach = 0;
         const float r = TurretReach();
         for (uint k = 0; k < turrets.length(); ++k) if (MapHelpers::SqDist(turrets[k], at) <= r * r) ++reach;
         GenericHelpers::LogUtil("[HeavyAirFlak] order " + def.GetName() + " at (" + int(at.x) + "," + int(at.z) + ") by "
-            + lead.circuitDef.GetName() + " " + lead.id + ", turrets in reach " + reach + ", raid " + int(raid) + " metal", 1);
+            + lead.circuitDef.GetName() + " " + lead.id + " " + int(way) + " elmos away, turrets in reach " + reach + ", raid " + int(raid) + " metal", 1);
     }
     int said = -100000;
     void Say(const string &in what) {
@@ -163,17 +165,24 @@ namespace HeavyAirFlak {
         return d is null ? 380.0f : AiMax(100.0f, d.GetBuildDistance() - 10.0f);
     }
 
-    // The free ground most turrets reach (up to 12 count), nearer home on a tie.
+    // The free ground where the flak stands soonest: the constructor's way there plus the build with the turrets in
+    // reach (up to 12 count). Arena 2026-12-29: TECH's bot was sent 750 elmos to the most turrets and never got there.
     AIFloat3 Site(CCircuitDef@ def, CCircuitUnit@ lead, const AIFloat3 &in home, const array<AIFloat3> &in turrets) {
         array<AIFloat3> spots; array<float> scores;
         const float r = TurretReach();
+        CCircuitDef@ nano = ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Global::AISettings::Side));
+        const float turretPower = nano is null ? 200.0f : nano.GetBuildSpeed();
+        const float speed = AiMax(20.0f, lead.circuitDef.GetSpeed()), arm = lead.circuitDef.GetBuildDistance();
+        const AIFloat3 from = lead.GetPos(ai.frame);
         for (int gx = -14; gx <= 14; ++gx) for (int gz = -14; gz <= 14; ++gz) {
             const AIFloat3 p(home.x + gx * 96.0f, 0.0f, home.z + gz * 96.0f);
             const float dist = sqrt(MapHelpers::SqDist(p, home));
             if (dist > BaseRadius - 50.0f || p.x < 96.0f || p.z < 96.0f || p.x > AiTerrainWidth() - 96.0f || p.z > AiTerrainHeight() - 96.0f) continue;
             int reach = 0;
             for (uint k = 0; k < turrets.length() && reach < 12; ++k) if (MapHelpers::SqDist(turrets[k], p) <= r * r) ++reach;
-            spots.insertLast(p); scores.insertLast(reach * 200.0f - dist);
+            spots.insertLast(p); 
+            const float walk = AiMax(0.0f, sqrt(MapHelpers::SqDist(p, from)) - arm) * 1.4f / speed;   // detours round the base
+            scores.insertLast(-walk - def.GetBuildTime() / (lead.circuitDef.GetBuildSpeed() + reach * turretPower) - dist * 0.002f);
         }
         for (int probe = 0; probe < MaxProbes && spots.length() > 0; ++probe) {
             uint best = 0;
@@ -191,7 +200,7 @@ namespace HeavyAirFlak {
         CCircuitUnit@ frame = Frame();
         if (frame is null) {
             // no frame yet: the constructor was lost, or cannot get there
-            if (ai.GetTeamUnit(leadId) is null || ai.frame - orderFrame > StartSeconds * SECOND) {
+            if (ai.GetTeamUnit(leadId) is null || ai.frame - orderFrame > startLimit * SECOND) {
                 GenericHelpers::LogUtil("[HeavyAirFlak] order dropped: constructor " + leadId
                     + (ai.GetTeamUnit(leadId) is null ? " lost" : " never started it"), 1);
                 failed.set("" + leadId, int64(ai.frame + 60 * SECOND));
