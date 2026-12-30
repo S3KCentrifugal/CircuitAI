@@ -887,8 +887,8 @@ IUnitTask* CCommanderController::GroupRadar(CCircuitUnit* unit,CCircuitDef* rada
     const int count=int(radars.size());
     // The nearest untaken order this builder may do, clear of the radars already here.
     IBuilderTask* claim=nullptr;
+    const float apart=std::min(cfg->group.radarSpread,cfg->group.radius)*.6f;
     if(underWay==0) {
-        const float apart=std::min(cfg->group.radarSpread,cfg->group.radius)*.6f;
         for(auto* task:unclaimed) {
             const auto at=task->GetPosition();
             if(!OnMap(at) || at.SqDistance2D(center)>SQUARE(cfg->group.radius)
@@ -901,6 +901,16 @@ IUnitTask* CCommanderController::GroupRadar(CCircuitUnit* unit,CCircuitDef* rada
         }
     }
     const int queued=int(unclaimed.size());
+    // The group's radar replaces the untaken orders beside it, else another builder
+    // puts a second one next to it (Scylla test 2026-12-29: 32 elmos apart).
+    const auto replace=[&](const IUnitTask* keep,const AIFloat3& at) {
+        for(auto* task:unclaimed) if(task!=keep && !task->IsDead() && task->GetAssignees().empty()
+            && task->GetPosition().SqDistance2D(at)<SQUARE(apart)) {
+            ai->LOG("[CommanderGroup] radar_replaced team=%i site=%.0f,%.0f by=%.0f,%.0f",ai->GetTeamId(),
+                task->GetPosition().x,task->GetPosition().z,at.x,at.z);
+            ai->GetBuilderManager()->AbortTask(task);
+        }
+    };
     switch(commander::SelectRadarStep(count-underWay,underWay,queued,claim!=nullptr,int(cfg->group.radarCap))) {
     case commander::RadarStep::CAP: return skip("cap",count+queued,5);
     case commander::RadarStep::PENDING: return skip("pending",count,5);
@@ -909,6 +919,7 @@ IUnitTask* CCommanderController::GroupRadar(CCircuitUnit* unit,CCircuitDef* rada
         const auto at=claim->GetPosition();
         ai->LOG("[CommanderGroup] radar_claim n=%i cap=%.0f def=%s team=%i site=%.0f,%.0f anchor=%.0f,%.0f queued=%i",
             count+1,cfg->group.radarCap,claim->GetBuildDef()->GetDef()->GetName(),ai->GetTeamId(),at.x,at.z,center.x,center.z,queued);
+        replace(claim,at);
         return claim;
     }
     case commander::RadarStep::BUILD: break;
@@ -945,6 +956,8 @@ IUnitTask* CCommanderController::GroupRadar(CCircuitUnit* unit,CCircuitDef* rada
     groupRadarNext=frame+int(cfg->group.radarSeconds*FRAMES_PER_SEC);
     ai->LOG("[CommanderGroup] radar_order n=%i cap=%.0f def=%s team=%i site=%.0f,%.0f anchor=%.0f,%.0f probe=%.0f,%.0f sight=%.0f queued=%i",
         count+1,cfg->group.radarCap,radar->GetDef()->GetName(),ai->GetTeamId(),site.x,site.z,center.x,center.z,probe.x,probe.z,sight,queued);
+    auto* build=dynamic_cast<IBuilderTask*>(task);
+    replace(task,build?build->GetPosition():site);
     return task;
 }
 // Owner 2026-11-02: the group keeps at least cfg->group.lightFloor light towers
