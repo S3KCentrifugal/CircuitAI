@@ -332,6 +332,7 @@ namespace CommanderCombat {
             Option("retreat_plan",0.f);
             Option("retreat_plan_minutes",15.f);
             Option("retreat_plan_home",1.5f);
+            Option("retreat_plan_home_max",450.0f);
             Option("retreat_plan_ally",60.f);
             Option("retreat_plan_danger",2.f);
             Option("retreat_plan_search",1800.f);

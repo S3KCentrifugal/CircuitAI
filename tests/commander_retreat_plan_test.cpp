@@ -58,6 +58,17 @@ int main() {
         assert(moving.goal.x<=standing.goal.x && moving.gap>0);
         assert(retreat::Gap(guns,moving.goal,moving.walk/37,w)>0);
     }
+    // Nothing near: a short step back, not a walk all the way home (Dec 29 test
+    // games: 1500 elmos and a minute away from the front per fallback).
+    {
+        const auto p=retreat::Choose(Open(64,64),here,home,{},{},37,w);
+        assert(p.found && p.walk>=w.minWalk && p.walk<=w.homeMax+150);
+        auto far=w; far.homeMax=1e9f;
+        assert(retreat::Choose(Open(64,64),here,home,{},{},37,far).walk>=p.walk);
+        // Guns still push it on: the end point is clear of a reach that covers the short step.
+        const auto pushed=retreat::Choose(Open(64,64),here,home,{{{here.x,here.z},{},900,1}},{},37,w);
+        assert(pushed.found && pushed.gap>0 && pushed.walk>800);
+    }
     // Every spot covered: no goal, the caller keeps its own rule.
     assert(!retreat::Choose(Open(64,64),here,home,{{{2000,2000},{},6000,1}},{},37,w).found);
     // Boxed in, off the window, empty window, size mismatch.

@@ -158,7 +158,7 @@ bool CCommanderController::SharedRetreat(CCircuitUnit* unit,State& s,const char*
         grid.cost[size_t(z)*grid.w+x]=1.f+.5f*(sector.S?std::clamp(sector.S->maxSlope/steep,0.f,1.f):0.f);
     }
     commander::retreat::Weights w;
-    w.home=cfg->retreat.home; w.ally=cfg->retreat.ally; w.danger=cfg->retreat.danger;
+    w.home=cfg->retreat.home; w.homeMax=cfg->retreat.homeMax; w.ally=cfg->retreat.ally; w.danger=cfg->retreat.danger;
     w.search=cfg->retreat.search; w.lead=cfg->retreat.lead; w.skirt=cfg->retreat.skirt;
     const float speed=ai->GetMilitaryManager()->GetRangedWorld()->CapabilitiesFor(unit->GetCircuitDef()).speed;
     const auto plan=commander::retreat::Choose(grid,P(pos),P(ai->GetSetupManager()->GetBasePos()),p.guns,retreatAllies,speed,w);

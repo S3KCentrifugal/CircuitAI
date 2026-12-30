@@ -356,7 +356,7 @@ struct CommanderDoctrineConfig {
 struct CommanderRetreatPlanConfig {
     float plan=0;            // 1: all five retreat owners use it; 0: their own headings
     float minutes=15;        // only this early in the game (0: always)
-    float home=1.5f,ally=60,danger=2,search=1800,lead=3,skirt=200; // see retreat::Weights
+    float home=1.5f,homeMax=450,ally=60,danger=2,search=1800,lead=3,skirt=200; // see retreat::Weights
     // Leave early: enemy guns within reach + pressureSlack less armed allies
     // within pressureAllies is at least `pressure` for pressureSeconds. 0 = off.
     float pressure=3,pressureSeconds=2,pressureSlack=200,pressureAllies=700;

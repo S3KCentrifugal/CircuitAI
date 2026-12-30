@@ -24,7 +24,8 @@ namespace circuit::commander::retreat {
 struct Gun { Point pos,velocity; float range=0,weight=1; };   // range: reach to the commander's edge
 struct Ally { Point pos; float weight=1; };                    // armed ally; a turret weighs more
 struct Weights {
-    float home=1.5f;        // per elmo nearer home
+    float home=1.5f;        // per elmo nearer home, counted for the first homeMax only
+    float homeMax=450;      // beyond it home is no reason to walk on: only guns and allies are
     float ally=60;          // per ally within allyRadius of the end point, at most allyMax
     float allyRadius=450,allyMax=10;
     float danger=2;         // extra cost of a step per gun covering it
@@ -114,7 +115,7 @@ inline Plan Choose(const Grid& grid,Point here,Point home,const std::vector<Gun>
             if(gap>0) {
                 float support=0;
                 for(const auto& a:allies) if(Length(a.pos-p)<w.allyRadius) support+=a.weight;
-                const float score=c-w.ally*std::min(support,w.allyMax)-w.home*(homeHere-Length(p-home))
+                const float score=c-w.ally*std::min(support,w.allyMax)-w.home*std::min(homeHere-Length(p-home),w.homeMax)
                     +std::max(0.f,w.clearance-gap)*w.clearanceWeight;
                 if(score<bestScore) { bestScore=score; best=i; plan.allies=support; plan.gap=gap; }
             }

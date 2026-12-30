@@ -133,7 +133,7 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Doc<&DC::jammerSearch>("doctrine_jammer_search",0,10000),Doc<&DC::step>("doctrine_step",128,2000),
         Doc<&DC::supportHoldFire>("doctrine_support_hold_fire",0,1),
         Plan<&PC::plan>("retreat_plan",0,1),Plan<&PC::minutes>("retreat_plan_minutes",0,600),
-        Plan<&PC::home>("retreat_plan_home",0,20),Plan<&PC::ally>("retreat_plan_ally",0,1000),
+        Plan<&PC::home>("retreat_plan_home",0,20),Plan<&PC::homeMax>("retreat_plan_home_max",0,20000),Plan<&PC::ally>("retreat_plan_ally",0,1000),
         Plan<&PC::danger>("retreat_plan_danger",0,50),Plan<&PC::search>("retreat_plan_search",400,3000),
         Plan<&PC::lead>("retreat_plan_lead",0,20),Plan<&PC::skirt>("retreat_plan_skirt",0,1000),
         Plan<&PC::pressure>("retreat_plan_pressure",0,100),Plan<&PC::pressureSeconds>("retreat_plan_pressure_seconds",0,30),

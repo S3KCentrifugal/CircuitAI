@@ -366,7 +366,7 @@
 		// nearer home and beside allies, and is held until reached or covered. Cloaking and D-gun
 		// shots on the way are decided as before. retreat_plan 0 = the old eight headings.
 		"retreat_plan": 1, "retreat_plan_minutes": 15,
-		"retreat_plan_home": 1.5, "retreat_plan_ally": 60, "retreat_plan_danger": 2,
+		"retreat_plan_home": 1.5, "retreat_plan_home_max": 450, "retreat_plan_ally": 60, "retreat_plan_danger": 2,
 		"retreat_plan_search": 1800, "retreat_plan_lead": 3, "retreat_plan_skirt": 200,
 		// Leave before the first hit: enemy guns within reach + slack less armed allies within
 		// pressure_allies >= pressure for pressure_seconds (pressure 0 = off).
