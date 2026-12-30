@@ -100,8 +100,17 @@ namespace AirScreen {
     // owner 2026-12-29 (Kolmogorov, two Dragons): a heavy armed aircraft over our side takes the whole home screen,
     // one aircraft at a time; two groups on each of two Dragons killed neither. The one under attack is kept until
     // it is gone, then the next nearest the anchor. -1 = none. O(contacts).
+    // Once over our side it stays the target within FocusHold of an allied start: arena 2026-12-29, a Dragon crossed
+    // the line for one second, the screen turned back and came 16 s later.
     const float FocusMetal=2000.0f;
+    const float FocusHold=4500.0f;
     int focusId=-1;
+    bool Held(int id, const AIFloat3 &in p) {
+        if (id!=focusId || focusId<0) return false;
+        array<AIFloat3> allies=Lanes::AllyStarts();
+        for (uint a=0;a<allies.length();++a) if (MapHelpers::SqDist(p,allies[a])<=FocusHold*FocusHold) return true;
+        return false;
+    }
     int FocusHeavy(const array<int> &in ids, const array<AIFloat3> &in at, const AIFloat3 &in anchor) {
         int best=-1; float bestSq=1.0e30f;
         for (int i=0;i<aiBattle.GetAirContactCount();++i) {
@@ -144,7 +153,8 @@ namespace AirScreen {
         for (uint i=0;i<ids.length();++i) { int c=0; cellByUnit.get(ids[i],c); CCircuitUnit@ u=ai.GetTeamUnit(parseInt(ids[i])); if (u !is null && c>=0 && c<cells) value[c]+=u.circuitDef.costM; }
         array<float> remaining; array<int> contactIds; array<AIFloat3> contactPos; array<bool> suspect;
         for (int i=0;i<aiBattle.GetAirContactCount();++i) {
-            if (!aiBattle.IsAirContactArmed(i) || !AirHome::Friendly(aiBattle.GetAirContactPos(i))) continue;
+            if (!aiBattle.IsAirContactArmed(i) || (!AirHome::Friendly(aiBattle.GetAirContactPos(i))
+                && !Held(aiBattle.GetAirContactId(i),aiBattle.GetAirContactPos(i)))) continue;
             contactPos.insertLast(aiBattle.GetAirContactPos(i)); contactIds.insertLast(aiBattle.GetAirContactId(i)); suspect.insertLast(false);
             remaining.insertLast(aiBattle.GetAirContactCost(i)*Global::RoleSettings::Air::InterceptCostRatio);
         }
@@ -175,7 +185,7 @@ namespace AirScreen {
             }
             // Commit only the final desired mission: never patrol-then-intercept.
             if (target>=0) {
-                if (!suspect[target] && !AirHome::Friendly(contactPos[target]))
+                if (!suspect[target] && target!=focus && !AirHome::Friendly(contactPos[target]))
                     Invariants::Violation("INV-093", "AIR", "defensive interception selected outside friendly territory");
                 interceptIds[c]=contactIds[target]; task.SetAirTarget(interceptIds[c]);
                 if (selected[c]<0) remaining[target]-=value[c]; responding=true;

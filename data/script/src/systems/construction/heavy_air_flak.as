@@ -25,7 +25,7 @@ namespace HeavyAirFlak {
     const float HelpRadius = 1200.0f;
     const int HoldSeconds = 40;          // the alarm outlives the last sighting this long
     const int StartSeconds = 10;         // an order without a frame this long after twice the way there goes to another constructor
-    const int MaxProbes = 200;
+    const int MaxProbes = 900;          // the whole base when it is full (arena 2026-12-29: TECH's 200 nearest spots were all taken)
 
     int next = 0, lastSeen = -100000, orderFrame = -1, leadId = -1, retry = 0;
     float raid = 0.0f;
@@ -133,7 +133,7 @@ namespace HeavyAirFlak {
         }
         if (lead is null) { retry = ai.frame + 3 * SECOND; Say("no constructor that can build " + def.GetName()); return; }
         const AIFloat3 site = Site(def, lead, home, turrets);
-        if (site.x < 0.0f) { retry = ai.frame + 5 * SECOND; Say("no site for " + def.GetName()); return; }
+        if (site.x < 0.0f) { failed.set("" + lead.id, int64(ai.frame + 60 * SECOND)); retry = ai.frame + 2 * SECOND; return; }   // the next one tries
         slot = aiTerrainMgr.ReserveBuilding(def, site, 0);
         if (slot < 0) { retry = ai.frame + 2 * SECOND; return; }
         if (def.maxThisUnit >= 0 && def.maxThisUnit <= def.count) def.maxThisUnit = def.count + 1;
@@ -184,15 +184,22 @@ namespace HeavyAirFlak {
             const float walk = AiMax(0.0f, sqrt(MapHelpers::SqDist(p, from)) - arm) * 1.4f / speed;   // detours round the base
             scores.insertLast(-walk - def.GetBuildTime() / (lead.circuitDef.GetBuildSpeed() + reach * turretPower) - dist * 0.002f);
         }
+        int zone = 0, taken = 0, space = 0, cut = 0;
         for (int probe = 0; probe < MaxProbes && spots.length() > 0; ++probe) {
             uint best = 0;
-            for (uint i = 1; i < spots.length(); ++i) if (scores[i] > scores[best]) best = i;
+            // the best 150 in order, then whatever is left as it comes: ranking all 841 would cost a frame
+            for (uint i = 1; probe < 150 && i < spots.length(); ++i) if (scores[i] > scores[best]) best = i;
+            if (probe >= 150) best = spots.length() - 1;
             const AIFloat3 p = spots[best];
             spots.removeAt(best); scores.removeAt(best);
-            if (aiTerrainMgr.IsZoneAlly(p) || !aiTerrainMgr.CanReserveBuilding(def, p, 0) || !aiTerrainMgr.IsAlliedSpaceFree(def, p, 0)
-                || !aiTerrainMgr.CanReachAt(lead, p, lead.circuitDef.GetBuildDistance())) continue;
+            if (aiTerrainMgr.IsZoneAlly(p)) { ++zone; continue; }
+            if (!aiTerrainMgr.CanReserveBuilding(def, p, 0)) { ++taken; continue; }
+            if (!aiTerrainMgr.IsAlliedSpaceFree(def, p, 0)) { ++space; continue; }
+            if (!aiTerrainMgr.CanReachAt(lead, p, lead.circuitDef.GetBuildDistance())) { ++cut; continue; }
             return p;
         }
+        Say("no site for " + def.GetName() + " by " + lead.circuitDef.GetName() + " " + lead.id + " at " + int(from.x) + "," + int(from.z) + " round "
+            + int(home.x) + "," + int(home.z) + ": ally zone " + zone + ", taken " + taken + ", ally space " + space + ", out of reach " + cut);
         return AIFloat3(-1.0f, 0.0f, -1.0f);
     }
 
