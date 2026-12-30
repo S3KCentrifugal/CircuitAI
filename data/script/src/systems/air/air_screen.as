@@ -105,6 +105,23 @@ namespace AirScreen {
     const float FocusMetal=2000.0f;
     const float FocusHold=4500.0f;
     int focusId=-1;
+    // Out of sight and radar for a moment (three times in 20 s in the arena, each one sent the screen home): the
+    // groups fly on to where it will be, for FocusLostSeconds.
+    const int FocusLostSeconds=10;
+    int focusSeen=-100000;
+    AIFloat3 focusPos(-1.0f,0.0f,-1.0f), focusVel(0.0f,0.0f,0.0f);
+    void FocusSeen(int id, const AIFloat3 &in p) {
+        const int gap=ai.frame-focusSeen;
+        if (id!=focusId || focusPos.x<0.0f || gap>FocusLostSeconds*SECOND) focusVel=AIFloat3(0.0f,0.0f,0.0f);
+        else if (gap>=SECOND/2) focusVel=AIFloat3((p.x-focusPos.x)/gap,0.0f,(p.z-focusPos.z)/gap);
+        else return;
+        focusPos=p; focusSeen=ai.frame;
+    }
+    AIFloat3 FocusAhead(int frames) {
+        const float t=float(ai.frame-focusSeen+frames);
+        return AIFloat3(AiMax(100.0f,AiMin(float(AiTerrainWidth())-100.0f,focusPos.x+focusVel.x*t)),0.0f,
+            AiMax(100.0f,AiMin(float(AiTerrainHeight())-100.0f,focusPos.z+focusVel.z*t)));
+    }
     bool Held(int id, const AIFloat3 &in p) {
         if (id!=focusId || focusId<0) return false;
         array<AIFloat3> allies=Lanes::AllyStarts();
@@ -117,10 +134,12 @@ namespace AirScreen {
             if (!aiBattle.IsAirContactArmed(i) || aiBattle.GetAirContactCost(i)<FocusMetal) continue;
             const int k=ids.find(aiBattle.GetAirContactId(i));
             if (k<0) continue;
-            if (ids[k]==focusId) return k;
+            if (ids[k]==focusId) { FocusSeen(ids[k],at[k]); return k; }
             const float sq=MapHelpers::SqDist(at[k],anchor);
             if (sq<bestSq) { bestSq=sq; best=k; }
         }
+        if (best<0 && focusId>=0 && ai.frame-focusSeen<=FocusLostSeconds*SECOND && Held(focusId,FocusAhead(0))) return -2;   // lost for a moment
+        if (best>=0) FocusSeen(ids[best],at[best]);
         if (best>=0) GenericHelpers::LogUtil("[AIR][Screen] every fighter on heavy aircraft id="+ids[best]+" at "+int(at[best].x)+","+int(at[best].z)
             +", home fighters "+routes.getSize(),1);
         focusId=best<0?-1:ids[best];
@@ -173,6 +192,10 @@ namespace AirScreen {
         responding=false;
         for (int c=0;c<cells && c<int(groups.length());++c) {
             CRouteTask@ task=groups[c]; if (task is null || task.IsDead() || value[c]<=0) continue;
+            if (focus==-2) {
+                array<AIFloat3> ahead={FocusAhead(3*SECOND),FocusAhead(6*SECOND)};
+                interceptIds[c]=-1; task.SetAirTarget(-1); task.SetRoute(ahead); responding=true; continue;
+            }
             array<AIFloat3> points={AirPerimeter::vertices[c],AirPerimeter::vertices[c+1]};
             for (uint p=0;p<points.length();++p)
                 if (!ProductionMath::Inside(points[p].x,points[p].z,float(AiTerrainWidth()),float(AiTerrainHeight()),0))
@@ -216,5 +239,5 @@ namespace AirScreen {
         routes.set(key,@task); cellByUnit.set(key,cell); registeredFrames.set(key,ai.frame); changed=true; Tick(); return task;
     }
     void Removed(int id) { routes.delete(""+id); cellByUnit.delete(""+id); registeredFrames.delete(""+id); changed=true; }
-    void Reset() { suspectConfigured=false; focusId=-1; suspectLogged.deleteAll(); routes.deleteAll(); cellByUnit.deleteAll(); registeredFrames.deleteAll(); AirPerimeter::Reset(); groups.resize(0); interceptIds.resize(0); updated=-100000; screenLog=-100000; responding=false; changed=true; }
+    void Reset() { suspectConfigured=false; focusId=-1; focusSeen=-100000; focusPos=AIFloat3(-1.0f,0.0f,-1.0f); suspectLogged.deleteAll(); routes.deleteAll(); cellByUnit.deleteAll(); registeredFrames.deleteAll(); AirPerimeter::Reset(); groups.resize(0); interceptIds.resize(0); updated=-100000; screenLog=-100000; responding=false; changed=true; }
 }
