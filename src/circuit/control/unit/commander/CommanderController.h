@@ -14,6 +14,7 @@
 #include "control/kernel/ArtilleryT1Gate.h"
 #include "control/kernel/CommanderCombat.h"
 #include "control/kernel/CommanderRetreatPlan.h"
+#include "control/kernel/CommanderRetreatShot.h"
 #include "control/kernel/CommanderFortification.h"
 #include "control/kernel/CommanderGroupWork.h"
 #include "control/kernel/CommanderIdleWork.h"
@@ -218,6 +219,11 @@ struct CommanderState : control::ControlledState {
     CommanderMode mode=CommanderMode::SUPPORT;
     int generation=0,seen=-10000,started=0,pending=-1,fired=-1,failed=0;
     int retry=0,target=-1,leaseUntil=0,next=0,lastLog=0,lastDamage=-1;
+    // Owner 2026-12-30 retreat shots (CommanderRetreatShot.cpp): the last frame the doctrine
+    // saw a retreat, whether the pending shot is one, whether its order has been seen in the
+    // queue, and the T3s that stood in reach during this retreat.
+    int leaving=-10000,shotWindow=30; bool shotRetreat=false,shotArrived=false; // shotWindow: frames an order may take
+    std::vector<int> reached;
     // Throttles (owner 2026-10-19): a failed detour or a declined T3 waits
     // 1 s, +1 s per failure in a row, at most 3 s; success resets.
     int detourNext=0,detourFails=0;
@@ -362,6 +368,7 @@ struct CommanderDoctrineConfig {
     // retreatHoldFire: a retreat that can fund its cloak D-guns only a T3, or enemies in reach
     // that would kill it within lethalSeconds (each shot blocks the cloak for 128 frames).
     float retreatRule=1,walkoutCloak=1,retreatHoldFire=1,lethalSeconds=5;
+    float retreatShot=1; // 1: retreat shots aim at the enemy, let go once it leaves range, never chase
     float holdDropAim=1; // a hiding retreat clears its weapons' targets once fire is held (DropHeldAim)
 };
 // Owner 2026-12-29 shared terrain-aware retreat goal (CommanderRetreatPlan.cpp).
@@ -1152,6 +1159,14 @@ private:
     float ReachDps(CCircuitUnit* unit,const commander::Contact& c,commander::Point here);
     bool LethalInReach(CCircuitUnit* unit,commander::Point here,float range);
     void DropHeldAim(CCircuitUnit* unit,State& s,int frame);
+    // ---- owner 2026-12-30 retreat shots (CommanderRetreatShot.cpp) ----
+    struct ShotView { bool retreat; commander::Point origin; const std::vector<commander::Contact>* contacts; };
+    std::vector<commander::Contact> shotContacts; // ViewShot buffer
+    commander::retreatshot::Delay shotDelay;
+    bool Leaving(CCircuitUnit* unit,const State& s,int frame) const;
+    ShotView ViewShot(CCircuitUnit* unit,const State& s,int frame);
+    void WatchShot(CCircuitUnit* unit,State& s,int frame);
+    bool LeftReach(CCircuitUnit* unit,const State& s,const commander::Contact& c,int frame) const;
     float LaserRange(CCircuitDef* def);
     std::map<int,float> laserRanges;
     std::set<int> spamDefs; bool spamResolved=false;

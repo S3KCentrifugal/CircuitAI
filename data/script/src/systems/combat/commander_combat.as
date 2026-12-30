@@ -349,6 +349,7 @@ namespace CommanderCombat {
             Option("doctrine_retreat_hold_fire",0.f); // owner 2026-12-30: the existing D-gun calculation decides
             Option("doctrine_lethal_seconds",5.f);
             Option("doctrine_hold_drop_aim",1.f);
+            Option("doctrine_retreat_shot",1.f);
             Option("fallback_goal_hold_seconds",Global::Commander::FallbackGoalHoldSeconds);
             Option("t3_immediate_shot",0.f);
             Option("t3_position_seconds",0.f);

@@ -66,7 +66,8 @@ inline bool PreferDefenceTarget(int tier,int id,float distance,int bestTier,int 
     if(id==current || bestId==current) return id==current;
     return distance==bestDistance?id<bestId:distance<bestDistance;
 }
-struct Line { float value=0; int kills=0, target=-1; bool blocked=false; Point direction; bool requiredHit=false; };
+struct Line { float value=0; int kills=0, target=-1; bool blocked=false; Point direction; bool requiredHit=false;
+    Point aim{-1,-1}; }; // aim: the ground spot to order (a retreat shot); x<0: the far end of the lane
 // Exposure counts impacts inside the decision window, not launches. Reload
 // evidence also bounds salvos already in flight; beams use zero flight time.
 inline float BeamIntensity(float distance,float range,float minimum) {

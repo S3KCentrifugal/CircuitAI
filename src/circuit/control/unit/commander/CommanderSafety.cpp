@@ -400,6 +400,7 @@ bool CCommanderController::DoctrineShot(CCircuitUnit* unit,State& s,int frame,bo
     // metal, and the 4.3 s without a cloak after them cost most of the health
     // lost on retreats. Exception: what stands in reach would kill it first.
     const bool lethal=held && LethalInReach(unit,P(pos),range);
+    const auto view=ViewShot(unit,s,frame);
     for(const auto& c:contacts) {
         if(c.friendly || c.blocker || !c.targetable || c.reserved) continue;
         if(t3Only && !c.t3 && !(lethal && ReachDps(unit,c,P(pos))>0)) {
@@ -415,9 +416,13 @@ bool CCommanderController::DoctrineShot(CCircuitUnit* unit,State& s,int frame,bo
         if(!ed || !ed->IsMobile()) continue; // pursuers, not structures
         const float distance=commander::Length(c.pos-P(pos));
         if(distance>range+c.radius*.5f || std::abs(c.height-std::max(0.f,pos.y))>range*.5f) continue;
-        const Point lead=c.pos+c.velocity*(distance/speed);
-        if(commander::Length(lead-P(pos))<.5f) continue;
-        auto line=commander::ScoreLine(contacts,P(pos),lead-P(pos),range,speed,width,
+        // Owner 2026-12-30, on a retreat: in range now and still when the shot leaves;
+        // both sides where they will be then (else view = now). Same worth, same vetoes.
+        const auto& at=(*view.contacts)[&c-contacts.data()];
+        if(view.retreat && !commander::retreatshot::InReach(at,view.origin,range)) { if(c.t3) t3Why="leaving_reach"; continue; }
+        const Point lead=at.pos+at.velocity*(commander::Length(at.pos-view.origin)/speed);
+        if(commander::Length(lead-view.origin)<.5f) continue;
+        auto line=commander::ScoreLine(*view.contacts,view.origin,lead-view.origin,range,speed,width,
             cfg->combat.killReward,cfg->combat.friendlyMargin,c.id);
         // A T3 is worth friendly losses in the lane (the priority D-gun rule);
         // anything else is not. Owner 2026-12-04: ScoreLine returns at the
@@ -430,15 +435,16 @@ bool CCommanderController::DoctrineShot(CCircuitUnit* unit,State& s,int frame,bo
         // commander in it vetoes (checked below).
         if(c.t3 && line.blocked) {
             line=commander::Line{};
-            line.direction=commander::Normal(lead-P(pos));
+            line.direction=commander::Normal(lead-view.origin);
             line.value=c.cost; line.target=c.id; line.requiredHit=true;
         }
         if(!line.requiredHit || (line.blocked && !c.t3)) { if(c.t3) t3Why="no_hit"; continue; }
+        if(view.retreat) line.aim=commander::retreatshot::Aim(view.origin,lead,range);
         bool commanderInLane=false;
-        for(const auto& f:contacts) {
+        for(const auto& f:*view.contacts) {
             if(!f.friendly || !f.blocker) continue;
-            const float along=commander::Dot(f.pos-P(pos),line.direction);
-            const Point dd=f.pos+f.velocity*(std::max(0.f,along)/speed)-P(pos);
+            const float along=commander::Dot(f.pos-view.origin,line.direction);
+            const Point dd=f.pos+f.velocity*(std::max(0.f,along)/speed)-view.origin;
             if(commander::Dot(dd,line.direction)>=0 && commander::Intersects(dd,line.direction,range,f.radius+width+cfg->combat.friendlyMargin)) {
                 commanderInLane=true; break;
             }
@@ -549,7 +555,7 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
         if(s.pending<0 || unit->GetDGunReloadFrame()>frame) {
             if(s.pending>=0) { s.fired=frame; s.pending=-1; }
             d.shot=-1;
-        } else if(frame-s.pending>30) {
+        } else if(frame-s.pending>s.shotWindow) {
             ai->LOG("[CommanderDoctrine] unit=%i action=dgun_timeout target=%i frame=%i",unit->GetId(),d.shotTarget,frame);
             s.pending=-1; s.leaseUntil=0; d.shot=-1;
             ai->GetAllyTeam()->GetCommanderShots().Release(ai->GetTeamId(),unit->GetId());
@@ -662,11 +668,18 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     const bool cloakFunded=t3Near && CloakAllowed(unit,s,true);
     const bool retreating=reason || health;
     const bool held=cfg->doctrine.retreatHoldFire>0 && retreating && (cloakFunded || CloakAllowed(unit,s,true));
-    const bool t3OnlyShot=!retreating || held || (cfg->doctrine.t3OnlyShots>0 && cloakFunded);
+    // Owner 2026-12-30: every retreat D-guns what is in range, an energy, tower or porc
+    // retreat as well, not only the ones this doctrine started.
+    const bool leaving=retreating || Leaving(unit,s,frame);
+    if(leaving) s.leaving=frame;
+    const bool t3OnlyShot=!(retreating || (leaving && cfg->doctrine.retreatShot>0)) || held
+        || (cfg->doctrine.t3OnlyShots>0 && cloakFunded);
+    const AIFloat3* walk=reason?after:health?after:nullptr; AIFloat3 leg;
+    if(!walk && leaving && cfg->doctrine.retreatShot>0 && RetreatPlanLive(s,frame)) { leg=RetreatLeg(s,s.plan.goal); walk=&leg; }
     // 1. A T3 in D-gun reach always; while retreating (or at low health) any
     //    enemy in reach when the cloak cannot be funded, else only a T3 or what
     //    is about to kill the commander. The walk resumes behind the shot.
-    if(dry && DoctrineShot(unit,s,frame,t3OnlyShot,reason?after:health?after:nullptr,held)) return true;
+    if(dry && DoctrineShot(unit,s,frame,t3OnlyShot,walk,held)) return true;
     // A low-health commander keeps its own retreat (HealthControl), now cloaked.
     if(health) return release("health_retreat",false);
     // 2. The T3 two-second rule: close only when reach is that near, never on
@@ -674,6 +687,13 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     // Base defence walks in visible when the bank cannot fund the cloak (the
     // old priority approach did; 5931a5c9 waited for 5 s of cloak and lost).
     bool homeDefence=false;
+    // Owner 2026-12-30: a T3 that stood in reach during this retreat and left is not gone after.
+    if(!leaving) s.reached.clear();
+    else for(const auto& c:contacts)
+        if(c.t3 && !c.friendly && commander::retreatshot::InReach(c,here,range)
+            && s.reached.size()<16 && std::find(s.reached.begin(),s.reached.end(),c.id)==s.reached.end()) s.reached.push_back(c.id);
+    if(approach && LeftReach(unit,s,*approach,frame)) approach=nullptr;
+    if(baseT3 && LeftReach(unit,s,*baseT3,frame)) baseT3=nullptr;
     if(!approach && baseT3) {
         approach=baseT3; approachTime=std::min(3.f,baseDistance/speed); homeDefence=true;
     }
@@ -683,7 +703,7 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     if(latched && (!approach || approach->id!=d.approachTarget)) {
         for(const auto& c:contacts) if(c.id==d.approachTarget && !c.friendly && c.targetable) {
             const float gap=commander::Length(c.pos-here)-(range+c.radius*.5f);
-            if(gap>0) { approach=&c; approachTime=std::min(3.f,gap/speed); homeDefence=true; }
+            if(gap>0 && !LeftReach(unit,s,c,frame)) { approach=&c; approachTime=std::min(3.f,gap/speed); homeDefence=true; }
             break;
         }
     }

@@ -134,7 +134,7 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Doc<&DC::supportHoldFire>("doctrine_support_hold_fire",0,1),
         Doc<&DC::retreatRule>("doctrine_retreat_cloak_rule",0,1),Doc<&DC::walkoutCloak>("doctrine_walkout_cloak",0,1),
         Doc<&DC::retreatHoldFire>("doctrine_retreat_hold_fire",0,1),Doc<&DC::lethalSeconds>("doctrine_lethal_seconds",0,60),
-        Doc<&DC::holdDropAim>("doctrine_hold_drop_aim",0,1),
+        Doc<&DC::holdDropAim>("doctrine_hold_drop_aim",0,1),Doc<&DC::retreatShot>("doctrine_retreat_shot",0,1),
         Plan<&PC::plan>("retreat_plan",0,1),Plan<&PC::minutes>("retreat_plan_minutes",0,600),
         Plan<&PC::home>("retreat_plan_home",0,20),Plan<&PC::homeMax>("retreat_plan_home_max",0,20000),Plan<&PC::ally>("retreat_plan_ally",0,1000),
         Plan<&PC::danger>("retreat_plan_danger",0,50),Plan<&PC::search>("retreat_plan_search",400,3000),
@@ -543,7 +543,12 @@ void CCommanderController::WeaponFired(int id,int weapon) {
     State* found=states.Find(id); auto* unit=ai->GetTeamUnit(id);
     if(!found || !Handles(unit) || !unit->GetCircuitDef()->GetDGunDef()
         || unit->GetCircuitDef()->GetDGunDef()->GetDef()->GetWeaponDefId()!=weapon) return;
-    auto& s=*found; s.fired=ai->GetLastFrame(); s.pending=-1; s.immediatePending=false; s.next=0;
+    auto& s=*found; s.fired=ai->GetLastFrame();
+    if(s.pending>=0) {
+        if(!s.shotArrived && s.fired-s.pending<shotDelay.arrive) shotDelay.Arrived(s.fired-s.pending);
+        shotDelay.Fired(s.fired-s.pending);
+    }
+    s.pending=-1; s.immediatePending=false; s.next=0;
     // Shot event confirms dispatch, not a kill. Every repeat uses fresh HP.
     if(dynamic_cast<CLeaseTask*>(unit->GetTask()))
         Transition(unit,s,Mode::ESCAPE,s.fired);
@@ -1079,6 +1084,7 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
     Observe(unit,frame);
     if(trace) ai->LOG("[CommanderTrace] observation unit=%i contacts=%i seeds=%i threats=%i y=%.0f",unit->GetId(),int(contacts.size()),int(seeds.size()),int(threats.size()),pos.y);
     AdvanceRetreat(unit,s,pos,frame);
+    WatchShot(unit,s,frame);
     // Owner 2026-11-06 retreat doctrine: fire it cannot answer, outranging
     // T2/T3, spam and the T3 two-second rule come before every other owner.
     if(Doctrine(unit,s,frame)) return;

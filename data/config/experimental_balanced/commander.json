@@ -388,6 +388,9 @@
 		"doctrine_retreat_hold_fire": 0, "doctrine_lethal_seconds": 5,
 		// Hold fire leaves a weapon on the target it has: 1 = a hiding retreat clears it (STOP + the same walk).
 		"doctrine_hold_drop_aim": 1,
+		// Owner 2026-12-30, retreats only: 1 = the D-gun is ordered at an enemy in range (not at the far
+		// end of its range), let go once that enemy leaves range, and no step is taken towards it.
+		"doctrine_retreat_shot": 1,
 		"t3_bait_count": 4, "t3_bait_margin": 150, "t3_bait_distance": 120, "t3_bait_spacing": 80, "t3_bait_timeout": 5,
 		// D-299 FRONT commander work ladder: fallback line turrets (1 per line_income metal
 		// income in [line_min, line_max], per line, no stacking), timed LLT + light AA

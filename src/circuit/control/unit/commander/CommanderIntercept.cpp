@@ -186,18 +186,23 @@ bool CCommanderController::Fire(CCircuitUnit* unit,State& s,const commander::Lin
         }
     }
     AIFloat3 aim(pos.x+line.direction.x*(range-4),0,pos.z+line.direction.z*(range-4));
+    if(line.aim.x>=0) aim=F(line.aim); // a retreat shot: the enemy itself, not a spot the walk leaves behind
     aim.y=std::max(0.f,ai->GetMap()->GetElevationAt(aim.x,aim.z));
-    s.target=line.target; s.pending=frame; s.leaseUntil=frame+30;
+    // A late order expired on arrival at 30 frames; a retreat shot gets its own delay on
+    // top (it is let go as soon as its target leaves range, WatchShot).
+    s.shotRetreat=line.aim.x>=0; s.shotArrived=false;
+    s.shotWindow=30+(s.shotRetreat?int(shotDelay.arrive):0);
+    s.target=line.target; s.pending=frame; s.leaseUntil=frame+s.shotWindow;
     auto& claims=ai->GetAllyTeam()->GetCommanderShots(); claims.Release(ai->GetTeamId(),unit->GetId());
     for(const auto& c:contacts) {
         if(c.friendly || c.blocker || !c.targetable) continue;
         const float along=commander::Dot(c.pos-P(pos),line.direction);
         const Point d=c.pos+c.velocity*(std::max(0.f,along)/speed)-P(pos);
         if(commander::Dot(d,line.direction)>=0 && commander::Intersects(d,line.direction,range,c.radius+width))
-            claims.Reserve({ai->GetTeamId(),unit->GetId(),s.generation,c.id,frame+30,c.damage});
+            claims.Reserve({ai->GetTeamId(),unit->GetId(),s.generation,c.id,frame+s.shotWindow,c.damage});
     }
     s.route.clear(); Transition(unit,s,Mode::PENDING,frame);
-    TRY_UNIT(ai,unit,unit->GetUnit()->DGunPosition(aim,0,frame+30);)
+    TRY_UNIT(ai,unit,unit->GetUnit()->DGunPosition(aim,0,frame+s.shotWindow);)
     ai->LOG("[Commander] unit=%i shot_pending target=%i kills=%i value=%.1f energy=%.1f",unit->GetId(),line.target,line.kills,line.value,ai->GetEconomyManager()->GetEnergyCur());
     return true;
 }
@@ -220,7 +225,7 @@ bool CCommanderController::PriorityDGun(CCircuitUnit* unit,State& s,int frame) {
             ai->LOG("[CommanderPriority] unit=%i target=%i action=fired aim=%.1fs frame=%i",
                 unit->GetId(),s.priorityTarget,float(frame-s.priorityShot)/FRAMES_PER_SEC,frame);
             s.priorityShot=-1;
-        } else if(frame-s.pending>30) {
+        } else if(frame-s.pending>s.shotWindow) {
             ai->LOG("[CommanderPriority] unit=%i target=%i action=timeout frame=%i",unit->GetId(),s.priorityTarget,frame);
             s.pending=-1; s.leaseUntil=0; s.priorityShot=-1;
             ai->GetAllyTeam()->GetCommanderShots().Release(ai->GetTeamId(),unit->GetId());
@@ -251,6 +256,7 @@ bool CCommanderController::PriorityDGun(CCircuitUnit* unit,State& s,int frame) {
     const commander::Contact* target=nullptr; commander::Line best; float nearest=1e9f; bool bestListed=false;
     const commander::Contact* chase=nullptr; float chaseDistance=std::min(cfg->combat.scan,cfg->t3.distance);
     const commander::Contact* leash=nullptr; float leashDistance=1e9f;
+    const auto view=ViewShot(unit,s,frame);
     for(const auto& c:contacts) {
         if(c.friendly || c.blocker || !c.targetable) continue;
         auto* enemy=ai->GetEnemyInfo(c.id);
@@ -271,31 +277,36 @@ bool CCommanderController::PriorityDGun(CCircuitUnit* unit,State& s,int frame) {
         if(target && (bestListed && !listed)) continue;
         if(target && bestListed==listed && distance>=nearest) continue;
         if(std::abs(c.height-std::max(0.f,pos.y))>range*.5f) continue;
-        const Point lead=c.pos+c.velocity*(distance/speed);
-        commander::Line line; line.direction=commander::Normal(lead-P(pos));
+        // On a retreat: both where they will be when the shot leaves (else view = now).
+        const auto& at=(*view.contacts)[&c-contacts.data()];
+        if(view.retreat && !commander::retreatshot::InReach(at,view.origin,range)) continue;
+        const Point lead=at.pos+at.velocity*(commander::Length(at.pos-view.origin)/speed);
+        commander::Line line; line.direction=commander::Normal(lead-view.origin);
         if(commander::Length(line.direction)<.5f) continue;
         if(!listed) {
             // A heavy T1/T2 is not worth friendly losses: any friendly in the
             // swept lane vetoes it (the ordinary line rule), and the lane must hit it.
-            const auto scored=commander::ScoreLine(contacts,P(pos),lead-P(pos),range,speed,width,
+            const auto scored=commander::ScoreLine(*view.contacts,view.origin,lead-view.origin,range,speed,width,
                 cfg->combat.killReward,cfg->combat.friendlyMargin,c.id);
             if(scored.blocked || !scored.requiredHit) continue;
         }
         bool commanderInLane=false;
-        for(const auto& f:contacts) {
+        for(const auto& f:*view.contacts) {
             if(!f.friendly || !f.blocker) continue;
-            const float along=commander::Dot(f.pos-P(pos),line.direction);
-            const Point d=f.pos+f.velocity*(std::max(0.f,along)/speed)-P(pos);
+            const float along=commander::Dot(f.pos-view.origin,line.direction);
+            const Point d=f.pos+f.velocity*(std::max(0.f,along)/speed)-view.origin;
             if(commander::Dot(d,line.direction)>=0 && commander::Intersects(d,line.direction,range,f.radius+width+cfg->combat.friendlyMargin)) {
                 commanderInLane=true; break;
             }
         }
         if(commanderInLane) continue;
         line.target=c.id; line.value=c.cost; line.requiredHit=true;
+        if(view.retreat) line.aim=commander::retreatshot::Aim(view.origin,lead,range);
         target=&c; best=line; nearest=distance; bestListed=listed;
     }
     if(!target) {
         s.priorityInReach=-1;
+        if(view.retreat) return false; // owner 2026-12-30: a retreat never steps towards a target
         if(chase!=nullptr) return PriorityApproach(unit,s,*chase,chaseDistance,frame);
         // The short leash: only with the D-gun ready to fire on arrival, and never
         // on a planned retreat (owner 2026-12-29, Cells test game: two steps

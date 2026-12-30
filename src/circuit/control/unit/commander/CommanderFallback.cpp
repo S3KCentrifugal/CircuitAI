@@ -314,7 +314,7 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
     if(task && s.pending>=0) {
         // Let an issued shot resolve (bounded at one second) before moving.
         if(unit->GetDGunReloadFrame()>frame) { s.fired=frame; s.pending=-1; }
-        else if(frame-s.pending>30) {
+        else if(frame-s.pending>s.shotWindow) {
             s.pending=-1; s.leaseUntil=0;
             ai->GetAllyTeam()->GetCommanderShots().Release(ai->GetTeamId(),unit->GetId());
         } else return true;
@@ -383,6 +383,8 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
         const std::array<float,5> sides={0.f,1.f,-1.f,2.f,-2.f};
         const bool lethal=holdShots && LethalInReach(unit,P(pos),range);
         commander::Line best; AIFloat3 bestPos=pos;
+        // Still walking to the line: a retreat shot, from where the walk will be.
+        const auto view=ViewShot(unit,s,frame);
         for(float side:sides) {
             // Outside the perimeter (still walking back) only a standing shot
             // is legal: never turn away from a target already in D-gun range.
@@ -395,12 +397,21 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
                 || !Route(unit,pos,station)))) continue;
             const float travel=std::abs(side)*cfg->combat.step/moveSpeed;
             for(int index:seeds) {
-                const auto& seed=contacts[index];
-                if(holdShots && !seed.t3 && !(lethal && ReachDps(unit,seed,P(pos))>0)) continue;
+                const bool moving=view.retreat && side==0.f;
+                const auto& seen=moving?*view.contacts:contacts;
+                const Point from=moving?view.origin:P(station);
+                const auto& seed=seen[index];
+                if(holdShots && !seed.t3 && !(lethal && ReachDps(unit,contacts[index],P(pos))>0)) continue;
                 if(std::abs(seed.height-std::max(0.f,station.y))>range*.5f) continue;
-                const Point dir=seed.pos+seed.velocity*(commander::Length(seed.pos-P(station))/speed)-P(station);
-                auto line=commander::ScoreLine(contacts,P(station),dir,range,speed,width,
-                    cfg->combat.killReward,cfg->combat.friendlyMargin);
+                if(moving && !(commander::retreatshot::InReach(contacts[index],P(pos),range)
+                    && commander::retreatshot::InReach(seed,from,range))) continue;
+                const Point dir=seed.pos+seed.velocity*(commander::Length(seed.pos-from)/speed)-from;
+                auto line=commander::ScoreLine(seen,from,dir,range,speed,width,
+                    cfg->combat.killReward,cfg->combat.friendlyMargin,seed.id);
+                if(moving) {
+                    if(!line.requiredHit) continue;
+                    line.target=seed.id; line.aim=commander::retreatshot::Aim(from,from+dir,range);
+                }
                 line.value-=travel*60.f;
                 if(line.value>best.value) { best=line; bestPos=station; }
             }
