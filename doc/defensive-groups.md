@@ -234,3 +234,30 @@ three-faction/T2/heavy-static behavior matrix.
 ownership transfers, receiver admission and fire. `defensive-intercept-patrol`
 checks retention beside inaccessible terrain and the ten-minute expiry.
 The independent transfer report is `tools/playtest/defensive_bot_report.py`.
+
+## Raid Chase
+
+`systems/combat/raid_chase.as` (owner 2026-12-29). Five or more of the six
+fastest T1 raiders (Blitz, Alaris, Phobos, Pawn, Incisor, Grunt; setting
+`Raiders`) within `ContactRadius` of each other and behind `RaidBoundary` open
+one `raid-*` group on each of the nearest FRONT seats, without the kills or the
+15 seconds a Brush Guard needs. A commander in the group, over `RaidMaxMetal`
+or under `RaidShare` raiders leaves it to the other responses.
+
+- One group: Air Emergency members at the raid, standing units that can arrive
+  within `RaidMaxTravelSeconds`, and all later recruits join the same squad.
+- It launches on opening (template `raid_chase`) and does not wait to gather.
+  With no unit free it stays open, and its first recruit sets out on arrival.
+- The raid's metal and place are re-measured every second. The group is refilled
+  only while it is under `RaidCoverRatio` times that metal, orders included. A
+  raid that grows heavy company turns into a Brush Guard that takes the group.
+- After `RaidRegroupLosses` (10) deaths, a group weaker than the raid gathers
+  behind our own Sentries, Guards, Pharos and Construction Turrets and goes
+  again at `RaidGoRatio`, or after `RaidRegroupMaxSeconds`.
+- An AI with no T2 lab builds the fastest of the six raiders its T1 lab has. A
+  T2 AI keeps its Brush Guard production.
+- It ends `RaidQuietSeconds` after the last raider seen on our side.
+
+Separately, a gathering Brush Guard or Air Emergency squad with
+`BrushMetalGoRatio` (1.5) times the enemy's metal launches whatever its unit
+count.

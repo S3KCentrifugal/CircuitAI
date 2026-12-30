@@ -844,7 +844,7 @@ namespace AirEmergencyDefense {
             ReleaseGroup(s);
             // owner 2026-11-14: units out but none ever got to the spot (terrain the static test missed): pass it on
             // (not TECH: its heavies walk far and slowly, and TECH has no hand-off)
-            if (!IsTech() && !s.patrolOnly && s.firstArrival < 0 && s.joined >= Global::RoleSettings::Front::AirEmergencyDefenseStuckUnits
+            if (!IsTech() && !s.patrolOnly && s.firstArrival < 0 && DefensiveGroups::RaidNear(s.site) is null && s.joined >= Global::RoleSettings::Front::AirEmergencyDefenseStuckUnits
                 && ai.frame - s.startFrame >= AiMax(1, Global::RoleSettings::Front::AirEmergencyDefenseStuckSeconds) * SECOND) {
                 Emergency@ e = EmergencyBySerial(s.serial);
                 if (e !is null && e.mine && !e.over)
@@ -958,6 +958,9 @@ namespace AirEmergencyDefense {
     IUnitTask@ AddMember(Squad@ s, CCircuitUnit@ u, bool count)
     {
         if (s is null || u is null) return null;
+        // Owner 2026-12-29: one group per raid. While this FRONT chases a raid at the spot, the unit joins the chase.
+        IUnitTask@ chase = DefensiveGroups::RaidTake(s.site, u);
+        if (chase !is null) return chase;
         const bool big = !s.patrolOnly && s.enemyPeak >= Global::RoleSettings::Front::AirEmergencyDefenseGroupMetal;
         const int bsq = EnsureBattle(s, big);
         if (bsq < 0) return null;
@@ -1024,6 +1027,8 @@ namespace AirEmergencyDefense {
         if (!t1 && !t2) return null;
         Emergency@ e = ActiveFor(f.GetPos(ai.frame));
         if (e is null) return null;
+        // owner 2026-12-29: the raid chase there sizes and orders its own recruits (DefensiveGroups::FactoryTask)
+        if (DefensiveGroups::RaidNear(e.site) !is null) return null;
         // a tank-mass batch that opened at this lab after the answer: handed over here
         if (!FrontOpener::closed && FrontOpener::mass && FrontOpener::factoryId == f.id) {
             Squad@ js = Join(e);
@@ -1125,6 +1130,9 @@ namespace AirEmergencyDefense {
         else if (age >= AiMax(1, Global::RoleSettings::Front::AirEmergencyDefenseGroupMaxWaitSeconds) * SECOND) why = "deadline";
         else if (assembled >= Global::RoleSettings::Front::AirEmergencyDefenseGroupMin
             && metal >= Global::RoleSettings::Front::AirEmergencyDefenseGroupCostRatio * s.enemyNow) why = "assembled";
+        // owner 2026-12-29: clearly heavier goes whatever its unit count
+        else if (assembled > 0 && s.enemyNow > 0.0f && Global::DefensiveGroups::BrushMetalGoRatio > 0.0f
+            && metal >= Global::DefensiveGroups::BrushMetalGoRatio * s.enemyNow) why = "metal alone";
         if (why == "" || !aiMilitaryMgr.BattleSquadLaunch(s.bsq)) return;
         s.launched = true; s.waitSince = -1; ++s.groups;
         GenericHelpers::LogUtil(Tag() + " squad " + s.serial + ": battlegroup " + s.bsq + " of " + s.members.length()

@@ -148,6 +148,32 @@
             "artillery": ["armsam", "cormist", "legrail", "legbar", "armjanus", "corlevlr", "leghelios", "armlatnk", "corsala", "legaskirmtank", "armmart", "corgol", "legmed", "legamcluster"],
         "utility": ["armseer", "armjam", "armyork", "corvrad", "coreter", "corsent", "legavrad", "legavjam", "legvflak"]
     },
+    // Owner 2026-12-29 (systems/combat/raid_chase.as): "It should engage immediately to start accruing damage". The
+    // brush_guard squad made to fight at once and stay in it: no strength needed to enter (advantage_enter), no peel
+    // on losses (cut_hold_ratio), no walk home to repair above 30% health (repair_skip_*, brush_hurt), and it never
+    // turns into an attack on the enemy base (breakthrough_ratio). Script regroups it after RaidRegroupLosses deaths.
+    "raid_chase": {
+        "range_fraction": 0.98, "spacing": 56, "row_depth": 56,
+        "sea_depth": 10,
+        "shelled_seconds": 8, "shelled_window": 10, "shelled_pull_seconds": 12, "shelled_step_seconds": 15,
+        "shelled_charge_ratio": 1.5, "shelled_margin": 150,
+        "pace_tolerance": 140, "repath": 24, "period": 0.5,
+        "merge_radius": 0, "break_size": 0, "size_max": 64,
+        "engage_radius": 2200, "brush_angle": 0.65, "brush_seconds": 14,
+        "breakthrough_ratio": 100, "commander_priority": 0.25,
+        "brush_any_tier": 1,
+        "brush_min_metal": 2000, "brush_min_metal_count": 3,
+        "move_cap_seconds": 10, "engage_move_seconds": 1, "seek_radius": 2500,
+        "retreat_porc_behind": 300, "enemy_porc_margin": 64,
+        "brush_exchange": 1,
+        "advantage_enter": 0.1,
+        "brush_loss": 0.2, "brush_hurt": 0.3, "repair_done": 0.9,
+        "cut_hold_ratio": 0.01, "repair_skip_ratio": 0.01, "repair_skip_health": 0.3,
+        "repair_behind": 500, "heavy_margin": 100, "guard_radius": 500,
+        "heavy_porc": ["armanni", "cordoom", "legbastion", "armamb", "cortoast", "legacluster"],
+            "artillery": ["armsam", "cormist", "legrail", "legbar", "armjanus", "corlevlr", "leghelios", "armlatnk", "corsala", "legaskirmtank", "armmart", "corgol", "legmed", "legamcluster"],
+        "utility": ["armseer", "armjam", "armyork", "corvrad", "coreter", "corsent", "legavrad", "legavjam", "legvflak"]
+    },
     // Owner 2026-12-06: an ended commander intercept's survivors (systems/combat/defensive_groups.as Detach) as a
     // caution attack down the lane they stand nearest. Every unit fires from its max reach (fire_first, true_reach,
     // range_fraction) instead of closing in; the group paces as one (pace_step/pace_tolerance); it enters a fight

@@ -68,6 +68,12 @@ namespace DefensiveGroups {
         array<Crew@> crew;
         dictionary ready;
         dictionary openingAdded;
+        // Owner 2026-12-29 Raid Chase (raid_chase.as): deaths since the last (re)launch and in all, when it last
+        // gathered behind our towers, and whether heavier company joined the raid.
+        bool raid=false, outgrown=false;
+        string busy;   // where the units it could not take were, for the log
+        int chaseLost=0, raidLost=0, regroupAt=-100000;
+        bool metalGo=false;   // owner 2026-12-29: this Brush Guard launches on metal alone (BrushMetalGoRatio)
     }
     class Ticket { string key, name; int factory = -1, frame = -1, stale = -1; IUnitTask@ task; }
     array<Operation@> operations;
@@ -306,7 +312,8 @@ namespace DefensiveGroups {
     // whole (owner 2026-12-11 coalition): a lane battlegroup taken over whole; the caller checked the fill cap for
     // the whole squad, so neither the mix share nor the fill refuses one of its units.
     bool Add(Operation@ op,CCircuitUnit@ u,bool factoryRecruit=false,bool whole=false) {
-        if (!Eligible(u,op.kind==1)) return false;
+        const bool takesAir=op.kind==1 || op.raid;   // owner 2026-12-29: one group per raid
+        if (!Eligible(u,takesAir)) return false;
         // Owner 2026-12-09: long-range launchers stay on their siege job (Swirly Rock 12-08 Ambassadors).
         if (op.kind==1 && !factoryRecruit && Global::DefensiveGroups::InterceptSkip.find(u.circuitDef.GetName())>=0) return false;
         const AIFloat3 at=u.GetPos(ai.frame);
@@ -334,7 +341,7 @@ namespace DefensiveGroups {
         // recruit's ticket was already counted against the cap, so it still joins.
         if (!factoryRecruit && !whole && op.kind==2 && BrushFull(op)) return false;
         // an air emergency member leaves its battlegroup first, or the add is refused (one squad per unit)
-        if (op.kind==1 && AirEmergencyDefense::Owns(u)) {
+        if (takesAir && AirEmergencyDefense::Owns(u)) {
             if (aiMilitaryMgr.BattleSquadSize(op.squad)<0) return false;
             DetachAir(u);
         }
@@ -383,7 +390,7 @@ namespace DefensiveGroups {
     // (commander protection outranks Brush Guard), else the earliest opened. null: none.
     // The first Brush Guard sharing a squad: the one whose repair crew serves it.
     Operation@ SquadCrewOwner(int squad) {
-        for (uint i=0; i<operations.length(); ++i) if (operations[i].squad==squad && operations[i].kind==2) return operations[i];
+        for (uint i=0; i<operations.length(); ++i) if (operations[i].squad==squad && operations[i].kind==2 && !operations[i].raid) return operations[i];
         return null;
     }
     Operation@ Host(int squad) {
@@ -397,7 +404,9 @@ namespace DefensiveGroups {
     }
     // Our operation nearest `site` within CoalitionRadius whose squad still stands and that has not become a
     // Frontline Assault; null with Coalition off.
-    Operation@ Nearby(const AIFloat3 &in site,bool dive=false) {
+    // A raid chase (owner 2026-12-29) is shared only at the raid itself: by a Commander Intercept, or by a Brush
+    // Guard once the push outgrew the raid.
+    Operation@ Nearby(const AIFloat3 &in site,bool dive=false,int kind=0) {
         if (!Global::DefensiveGroups::Coalition) return null;
         const float r=Global::DefensiveGroups::CoalitionRadius;
         Operation@ best=null; float nearest=r*r;
@@ -405,6 +414,7 @@ namespace DefensiveGroups {
             Operation@ o=operations[i];
             if (o.assault || o.dive!=dive || o.squad<0 || aiMilitaryMgr.BattleSquadSize(o.squad)<0) continue;   // a Commander Dive keeps its own battlegroup
             const float d=o.site.SqDistance2D(site);
+            if (o.raid && (d>Global::DefensiveGroups::RaidJoinRadius*Global::DefensiveGroups::RaidJoinRadius || !(kind==1 || kind==2 && o.outgrown))) continue;
             if (d<=nearest) { nearest=d; @best=o; }
         }
         return best;
@@ -749,6 +759,8 @@ namespace DefensiveGroups {
             if (lanes>op.lanes) op.lanes=lanes;
             return op;
         }
+        // Owner 2026-12-29: a push that is the raid we already chase gets no second group.
+        if (kind==2) { Operation@ chase=RaidNear(site); if (chase !is null && !chase.outgrown) return null; }
         string prunedSeats;
         const array<int> fronts=Responders(site,kind==2,prunedSeats,lanes);
         const bool mine=fronts.find(ai.teamId)>=0;
@@ -799,7 +811,7 @@ namespace DefensiveGroups {
         Axes(op.home,op.enemy);
         // Owner 2026-12-11 coalition: one battlegroup per AI per front. Near an operation we already answer, the
         // new one shares that squad (its own key, leader and ready reports; Host decides who drives it).
-        Operation@ near=Nearby(site,dive);
+        Operation@ near=Nearby(site,dive,kind);
         if (near !is null && hunter && near.dive) {
             // Owner 2026-12-20: "Only a new dive can take over an old dive" (Nearby never gives a dive to anything
             // else, nor anything else to a dive). The new dive takes the old one's battlegroup, members, orders,
@@ -808,6 +820,8 @@ namespace DefensiveGroups {
             TakeOverDive(op,near);
             Log("dive takeover: "+key+" takes the battlegroup of "+near.key+" squad="+op.squad+" ("+op.members.length()+" member(s), "
                 +(op.launched ? "launched" : "waiting")+", "+int(sqrt(near.site.SqDistance2D(site)))+" elmos apart)");
+        } else if (near !is null && near.raid && kind==2) {
+            if (!RaidToBrush(near,op)) return null;
         } else if (near !is null) {
             op.squad=near.squad;
             // Owner 2026-12-11: a commander among the attackers turns the Brush Guard battlegroup into a
@@ -1392,6 +1406,7 @@ namespace DefensiveGroups {
             Operation@ op=operations[i];
             if (op.kind==2 && !op.launched && ai.frame-op.seen>Global::DefensiveGroups::QuietSeconds*SECOND) continue;
             if (op.kind==2 && op.filled) continue;
+            if (op.raid && !RaidWants(op)) continue;   // owner 2026-12-29: enough chasers for the raid as it is now
             if (op.kind==1 && op.dive && DiveRestockName(op,f)!="") return true;   // owner 2026-12-20: dive restock
             if ((op.kind==1 && op.front) || (op.kind==2 && (Vehicle(n) || (!Global::DefensiveGroups::BrushVehicleOnly
                 && (UnitHelpers::IsT1BotLab(n) || UnitHelpers::IsT2BotLab(n)))))) return true;
@@ -1429,6 +1444,7 @@ namespace DefensiveGroups {
             Operation@ op=operations[i];
             if (op.kind!=kind || kind==2 && !op.launched && ai.frame-op.seen>Global::DefensiveGroups::QuietSeconds*SECOND) continue;
             if (kind==2 && BrushFull(op)) continue; // filled: the plant goes back to normal production
+            if (op.raid && !RaidWants(op)) continue;
             if (kind==2 && Vehicle(n)) {
                 // ConstructorTask has already served constructor providers.
                 // The commander's bounded support seats keep their priority
@@ -1436,6 +1452,7 @@ namespace DefensiveGroups {
                 IUnitTask@ commandNeeds=CommanderGroup::RecruitSupport(f);
                 if (commandNeeds !is null) return commandNeeds;
             }
+            if (op.raid) { IUnitTask@ chaser=RaidRecruit(op,f); if (chaser !is null) return chaser; }   // owner 2026-12-29
             if (kind==2 && (Vehicle(n) || UnitHelpers::IsT2BotLab(n))) {
                 // Keep the current bounded artillery-escort request ahead of
                 // continuous Brush production, after constructors/commander needs
@@ -1578,7 +1595,7 @@ namespace DefensiveGroups {
         if (!Enabled()) return "";
         for (uint i=0; i<operations.length(); ++i) {
             Operation@ op=operations[i];
-            if (op.kind!=2 || !op.launched || op.squad<0) continue;
+            if (op.kind!=2 || op.raid || !op.launched || op.squad<0) continue;
             int alive=0;
             for (uint k=0; k<op.members.length(); ++k) {
                 CCircuitUnit@ u=ai.GetTeamUnit(op.members[k]);
@@ -1759,7 +1776,7 @@ namespace DefensiveGroups {
             IUnitTask@ air=AirEmergencyDefense::MilitaryMakeTask(u);
             if (air !is null && Add(operations[i],u)) return aiMilitaryMgr.BattleSquadTask(u);
         }
-        for (uint i=0; i<operations.length(); ++i) if (operations[i].kind==2
+        for (uint i=0; i<operations.length(); ++i) if (operations[i].kind==2 && (!operations[i].raid || RaidAdmits(operations[i],u))
             && StandingType(u.circuitDef.GetName()) && Add(operations[i],u)) return aiMilitaryMgr.BattleSquadTask(u);
         return null;
     }
@@ -1771,6 +1788,7 @@ namespace DefensiveGroups {
             if (member<0) continue;
             operations[i].members.removeAt(uint(member));
             Operation@ op=operations[i];
+            if (op.raid) { if (op.launched) ++op.chaseLost; ++op.raidLost; continue; }   // owner 2026-12-29
             // Owner 2026-12-20: a waiting dive does not fall back; the tick releases it (ReleaseDive).
             if (op.dive && !op.launched && Global::DefensiveGroups::DiveReleaseOnLoss) { op.releaseAsk=true; continue; }
             // Owner 2026-12-19: every GatherLossBack members lost before launch move the rally GatherFallBack back.
@@ -2117,7 +2135,12 @@ namespace DefensiveGroups {
                 // and 75% enemy metal gates to attack". The coalition gate counts every committed member; it
                 // then waits for CoalitionGatherShare of them at the rally, at most CoalitionGatherSeconds.
                 if (coalition) {
-                    const bool gate=committedUnits>=need && committedTotal>=needMetal;
+                    // Owner 2026-12-29 (Coastlines Dry: 948 metal against 601 waited for 9 units while the raid ate the
+                    // base): a Brush Guard with BrushMetalGoRatio x the push's metal goes whatever its unit count.
+                    const float metalGo=AiMax(needMetal,Global::DefensiveGroups::BrushMetalGoRatio*enemyMetal);
+                    const bool outweighs=op.kind==2 && Global::DefensiveGroups::BrushMetalGoRatio>0.0f && enemyMetal>0.0f && committedTotal>=metalGo;
+                    op.metalGo=outweighs && committedUnits<need;
+                    const bool gate=committedUnits>=need && committedTotal>=needMetal || outweighs;
                     if (!gate) op.enoughAt=-1;
                     else if (op.enoughAt<0) op.enoughAt=ai.frame;
                     // Owner 2026-12-19 (Esker Creek 11:18: 38 committed against a need of 8 waited for 29 at the
@@ -2125,7 +2148,8 @@ namespace DefensiveGroups {
                     const float gatherOf=Global::DefensiveGroups::CoalitionGatherNeedCap>0.0f
                         ? AiMin(float(committedUnits),Global::DefensiveGroups::CoalitionGatherNeedCap*float(need)) : float(committedUnits);
                     const bool gathered=float(units)>=Global::DefensiveGroups::CoalitionGatherShare*gatherOf;
-                    enough=gate && (gathered || ai.frame-op.enoughAt>=Global::DefensiveGroups::CoalitionGatherSeconds*SECOND && rallyUnits);
+                    enough=gate && (gathered || ai.frame-op.enoughAt>=Global::DefensiveGroups::CoalitionGatherSeconds*SECOND
+                        && (rallyUnits || outweighs && total>=Global::DefensiveGroups::LaunchRallyShare*metalGo));
                 }
                 // Owner 2026-12-14 (Rock Jungle): the timeout needs the unit gate too (committed units in a coalition).
                 const int gateUnits=coalition ? committedUnits : units;
@@ -2150,7 +2174,7 @@ namespace DefensiveGroups {
                 // Owner 2026-12-11: "count their combined strength to determine whether or not they need more
                 // units": the coalition's committed strength (every member, at the rally or on its way) still
                 // short of the ratios after CoalitionWidenSeconds calls one more FRONT lane.
-                if (coalition && !enough && !timeout && !shelled && (committedUnits<need || committedTotal<needMetal)) {
+                if (coalition && !enough && !timeout && !shelled && !op.metalGo && (committedUnits<need || committedTotal<needMetal)) {
                     const int lanes=LanesOf(op);
                     if (lanes<Global::DefensiveGroups::CoalitionMaxLanes
                         && ai.frame-op.widenAt>=Global::DefensiveGroups::CoalitionWidenSeconds*SECOND) {
@@ -2177,14 +2201,14 @@ namespace DefensiveGroups {
                 Log(op.key+" musters "+units+" units, "+int(total)+" metal"
                     +" vs escort "+op.enemyCount+" units "+int(op.enemyMetal)+" metal"
                     +(coalition ? " from "+teams+" team(s); committed "+committedUnits+"/"+need+" units, "+int(committedTotal)+"/"+int(needMetal)+" metal" : "")
-                    +(timeout ? " (gather timeout)" : "")+(shelled ? " (shelled)" : ""));
+                    +(op.metalGo ? " (metal alone)" : "")+(timeout ? " (gather timeout)" : "")+(shelled ? " (shelled)" : ""));
                 op.launchAt=((ai.frame+3*SECOND-1)/SECOND)*SECOND;
                 AiSendMessage(MSG+"|go|"+op.key+"|"+op.launchAt);
             }
         }
         // Owner 2026-12-11 coalition: a Brush Guard short of its repair crew still commits with the others,
         // CoalitionCrewWaitSeconds after the go (the crew follows).
-        const bool crewReady=op.kind!=2 || int(op.crew.length())>=Global::DefensiveGroups::CrewMin
+        const bool crewReady=op.kind!=2 || op.metalGo || int(op.crew.length())>=Global::DefensiveGroups::CrewMin
             || (coalition && op.launchAt>=0 && ai.frame>=op.launchAt+Global::DefensiveGroups::CoalitionCrewWaitSeconds*SECOND);
         if (op.launchAt>=0 && ai.frame>=op.launchAt && aiMilitaryMgr.BattleSquadSize(op.squad)>0 && crewReady) Launch(op);
     }
@@ -2438,7 +2462,7 @@ namespace DefensiveGroups {
         for (int i=int(operations.length())-1; i>=0; --i) {
             if (uint(i)>=operations.length()) continue;
             Operation@ op=operations[uint(i)];
-            if (op.kind!=2 || !op.launched || Host(op.squad) !is op) { if (op.kind==2) op.retreatSince=-1; continue; }
+            if (op.kind!=2 || op.raid || !op.launched || Host(op.squad) !is op) { if (op.kind==2) op.retreatSince=-1; continue; }
             const AIFloat3 at=aiMilitaryMgr.BattleSquadPosition(op.squad);
             if (at.x<0.0f) continue;
             float deepest=-1.0f; int commander=-1; AIFloat3 seen;
@@ -2733,12 +2757,14 @@ namespace DefensiveGroups {
                     Call(parseInt(p[0]),parseInt(p[1]),AIFloat3(parseFloat(p[2]),0.0f,parseFloat(p[3])),parseFloat(p[4]),parseInt(p[5]));
                 }
                 HeavyMass(home,enemy,!brushRow);
+                RaidWatch(home,enemy);   // owner 2026-12-29
             }
         }
         ProbeTick();
         for (int i=int(operations.length())-1; i>=0; --i) {
             if (uint(i)>=operations.length()) continue; // an ended intercept took its sharers with it (EndShared)
             Operation@ op=operations[i];
+            if (op.raid && RaidTick(uint(i))) continue;   // owner 2026-12-29 (raid_chase.as)
             const int nativeState=aiMilitaryMgr.BattleSquadDefenseState(op.squad);
             // Owner 2026-12-11 coalition: one operation drives a shared squad (mode, crew, relocation, pulls);
             // the others keep their own call, ready reports and go. Always true with Coalition off.
@@ -2872,4 +2898,5 @@ namespace DefensiveGroups {
     }
 }
 #include "commander_bot_support.as"
+#include "raid_chase.as"
 #include "defend_salvage.as"

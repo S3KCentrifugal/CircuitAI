@@ -31,6 +31,45 @@ namespace Global { namespace DefensiveGroups {
     // Owner 2026-12-19: "3 jaguars for every 2 bulls" (fast T2 tanks per heavy in that answer, T3 shift included).
     float BrushFastPerHeavy = 1.5f;
     int QuietSeconds = 90;
+    // Owner 2026-12-29 (Coastlines Dry: 15 Grunts through a FRONT's base): a Brush Guard whose committed metal is
+    // this many times the push's goes in whatever its unit count, without waiting for its repair crew (Air Emergency
+    // squads too). 0 = off.
+    float BrushMetalGoRatio = 1.5f;
+    // Owner 2026-12-29 Raid Chase (systems/combat/raid_chase.as): "incorporating this combined group into the #1 keep
+    // checking the raid's size. It should engage immediately to start accruing damage." RaidMinCount or more
+    // Raiders within ContactRadius of each other behind RaidBoundary (home -> enemy progress), at least RaidShare of
+    // the armed metal there and at most RaidMaxMetal in all, get one battlegroup from each of the nearest
+    // InterceptFronts FRONTs. It takes the Air Emergency members there and standing units within
+    // RaidMaxTravelSeconds, and is refilled while it is under RaidCoverRatio x the raid's metal, re-measured every
+    // second. It follows the raid up to RaidTrackBoundary and ends RaidQuietSeconds after the last raider seen.
+    // "Only do #4 when early units up to 10 have already died in the chase": after RaidRegroupLosses deaths, a group
+    // under RaidGoRatio x the raid gathers RaidCoverBehind behind RaidCoverUnits of ours (within RaidCoverRadius)
+    // until it has that ratio, at most RaidRegroupMaxSeconds.
+    bool RaidChase = true;
+    string RaidTemplate = "raid_chase";
+    // The six fastest armed T1 land raiders (scouts and hovercraft aside), speed in elmos/s: Blitz armflash 101,
+    // Alaris leghades 99, Phobos legcen 90, Pawn armpw 87, Incisor corgator 85, Grunt corak 81. An AI with no T2 lab
+    // answers with the fastest its T1 lab builds. Names checked against language/en/units.json 2026-12-29.
+    array<string> Raiders = {"armflash", "leghades", "legcen", "armpw", "corgator", "corak"};
+    int RaidMinCount = 5;
+    float RaidShare = 0.7f;
+    float RaidMaxMetal = 2500.0f;
+    float RaidBoundary = 0.4f;
+    float RaidTrackBoundary = 0.45f;
+    float RaidJoinRadius = 1200.0f;    // the raid's own reach: what is measured, and what counts as the same raid
+    float RaidLostRadius = 2500.0f;
+    float RaidCoverRatio = 1.5f;
+    float RaidMaxTravelSeconds = 45.0f;
+    int RaidPullSeconds = 2;
+    int RaidHoldSeconds = 8;
+    int RaidQuietSeconds = 20;
+    int RaidRegroupLosses = 10;
+    float RaidGoRatio = 1.0f;
+    int RaidRegroupMaxSeconds = 40;
+    float RaidCoverRadius = 2500.0f;
+    float RaidCoverBehind = 150.0f;
+    // Sentry armllt, Guard corllt, Pharos leglht and each faction's Construction Turret.
+    array<string> RaidCoverUnits = {"armllt", "corllt", "leglht", "armnanotc", "cornanotc", "legnanotc"};
     int InterceptFronts = 2;
     int BrushLanes = 2;               // impacted lane and nearest living FRONT
     // Owner 2026-12-06: two battlegroups defend: Commander Intercept (a push with an enemy commander) and

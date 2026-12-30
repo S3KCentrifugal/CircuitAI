@@ -246,6 +246,7 @@ namespace DefendSalvage {
         // The squads to follow: each driven, launched (or assaulting) defense squad. O(operations x crews).
         for (uint i=0; i<DefensiveGroups::operations.length(); ++i) {
             DefensiveGroups::Operation@ op=DefensiveGroups::operations[i];
+            if (op.raid) continue;   // owner 2026-12-29: a chase after fast raiders is no place for repair bots
             if (DefensiveGroups::Host(op.squad) !is op || !(op.launched || op.assault)) continue;
             const int size=aiMilitaryMgr.BattleSquadSize(op.squad);
             const AIFloat3 centre=aiMilitaryMgr.BattleSquadPosition(op.squad);
