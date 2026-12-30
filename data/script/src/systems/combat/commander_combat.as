@@ -343,6 +343,12 @@ namespace CommanderCombat {
             Option("retreat_plan_pressure_slack",200.f);
             Option("retreat_plan_pressure_allies",700.f);
             Option("retreat_plan_resume",10.f);
+            // Owner 2026-12-29: one cloak rule for every commander retreat (commander.json doctrine_*).
+            Option("doctrine_retreat_cloak_rule",1.f);
+            Option("doctrine_walkout_cloak",1.f);
+            Option("doctrine_retreat_hold_fire",1.f);
+            Option("doctrine_lethal_seconds",5.f);
+            Option("doctrine_hold_drop_aim",1.f);
             Option("fallback_goal_hold_seconds",Global::Commander::FallbackGoalHoldSeconds);
             Option("t3_immediate_shot",0.f);
             Option("t3_position_seconds",0.f);

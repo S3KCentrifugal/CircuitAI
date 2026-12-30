@@ -188,6 +188,7 @@ void CCommanderController::UpdatePosture(CCircuitUnit* unit,State& s,int frame,b
     s.conceal.posture=int(choice.posture);
     s.conceal.postureCloak=cloak;
     s.conceal.threatNear=summary.incomingDps>0.f;
+    if(!postureThreats.empty()) s.conceal.enemyNearUntil=frame+5*FRAMES;
     s.conceal.postureReason=choice.reason;
 }
 
@@ -226,6 +227,8 @@ void CCommanderController::SyncSupportCloak(CCircuitUnit* unit,State& s,int fram
     // An engagement owns the cloak through Conceal; a retreat through RetreatConceal.
     if(current==nullptr || dynamic_cast<const CLeaseTask*>(current)!=nullptr
         || current->GetType()==IUnitTask::Type::RETREAT) return;
+    if(frame<s.conceal.carryUntil) return; // the next retreat takes the cloak over
+    if(!s.doctrine.active) s.doctrine.cloak=false;
     const bool want=SupportCloak(unit,s);
     // Owner 2026-11-06: a cloaked commander at work holds fire, so lasers at
     // aircraft or spam never decloak it; uncloaked, its default fire state.
@@ -249,7 +252,7 @@ void CCommanderController::SyncSupportCloak(CCircuitUnit* unit,State& s,int fram
         if(wanted!=want) writer.CloakFrom(unit,want,wanted,s.conceal.postureReason);
         s.conceal.known=true;
     } else {
-        writer.CloakFrom(unit,want,s.conceal.requested,s.conceal.postureReason);
+        writer.Cloak(unit,want,s.conceal.postureReason); // BAR's flag, see Conceal
     }
     s.conceal.requested=want;
 }
@@ -268,9 +271,11 @@ void CCommanderController::RetreatConceal(CCircuitUnit* unit,State& s,int frame,
     // Owner 2026-11-06 doctrine: a threatened retreat cloaks whenever the bank
     // runs a moving cloak doctrine_cloak_runway seconds, on enemy radar or not.
     if(DoctrineOn(unit) && unit->GetCircuitDef()->IsAbleToCloak()) {
-        const float runway=CloakRunway(unit,true);
-        hide=(threatened || s.conceal.threatNear || s.conceal.postureCloak)
-            && runway>=(s.doctrine.cloak?cfg->doctrine.cloakKeep:cfg->doctrine.cloakRunway);
+        // Owner 2026-12-29: a known armed enemy near counts, not only one in reach
+        // (not while the energy latch waits for the bank to refill).
+        hide=(threatened || s.conceal.threatNear || s.conceal.postureCloak
+                || (cfg->doctrine.retreatRule>0 && !s.retreat.energy && frame<s.conceal.enemyNearUntil))
+            && CloakAllowed(unit,s,true);
         s.doctrine.cloak=hide;
     }
     writer.FireState(unit,hide?CCircuitDef::FireType::HOLD:CCircuitDef::FireType::RETURN,"retreat");
@@ -281,13 +286,21 @@ void CCommanderController::RetreatConceal(CCircuitUnit* unit,State& s,int frame,
 
 void CCommanderController::RestoreAfterLease(CCircuitUnit* unit,int fireState,int moveState) {
     State* s=states.Find(unit->GetId());
+    bool carry=false;
+    if(s) {
+        Bind bound(this,s->preset);
+        carry=CarryCloak(unit,*s);
+        if(carry) fireState=CCircuitDef::FireType::HOLD;
+    }
     TRY_UNIT(ai,unit,
         writer.FireState(unit,fireState,"lease_end");
         writer.MoveState(unit,moveState,"lease_end");
     )
     if(!s) return;
     Bind bound(this,s->preset);
-    const bool want=SupportCloak(unit,*s);
+    if(carry) s->conceal.carryUntil=ai->GetLastFrame()+20;
+    else if(!s->doctrine.active) s->doctrine.cloak=false;
+    const bool want=carry || SupportCloak(unit,*s);
     writer.Cloak(unit,want,"lease_end");
     s->conceal.requested=want;
 }

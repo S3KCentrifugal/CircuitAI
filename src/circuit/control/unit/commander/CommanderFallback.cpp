@@ -341,6 +341,7 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
         task->Resume(unit); return true;
     }
     const bool inside=s.fallback.boundary.Contains(P(pos),64.f);
+    bool holdShots=false; // walking back hidden: a D-gun shot only at a T3 or a lethal threat
     if(task) {
         s.budget=0; s.deployed=false;
         Transition(unit,s,Mode::FALLBACK,frame);
@@ -357,7 +358,16 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
         const bool funded=ai->GetEconomyManager()->GetEnergyCur()-std::max(0.f,reserve)
             >=def->GetDGunDef()->GetCostE()+cap.cloakMoving*cfg->combat.escapeSeconds;
         const bool canHide=cap.cloak && funded && unit->GetUnit()->GetRulesParamFloat("cannotcloak",0)<=0;
-        Conceal(unit,s,canHide && (travelling || enemyRange>ownRange+50.f));
+        const bool wantHide=travelling || enemyRange>ownRange+50.f;
+        // Owner 2026-12-29: the shared rule. The fixed limit (4,800 E for BAR's
+        // commanders) ignored income, flicked the cloak off and on around it and
+        // could never pass on a small storage. A request made while BAR blocks
+        // the cloak (cannotcloak) is served when the block ends.
+        if(RetreatRule(unit)) {
+            s.doctrine.cloak=wantHide && CloakAllowed(unit,s,travelling);
+            Conceal(unit,s,s.doctrine.cloak);
+            holdShots=travelling && s.doctrine.cloak && cfg->doctrine.retreatHoldFire>0;
+        } else Conceal(unit,s,canHide && wantHide);
     }
     if(!seeds.empty()) {
         // D-gun from the line, never forward of it. The stand-off point sits
@@ -371,6 +381,7 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
         const Point toThreat=commander::Normal(P(s.fallback.threat)-P(pos));
         const Point lateral{-toThreat.z,toThreat.x};
         const std::array<float,5> sides={0.f,1.f,-1.f,2.f,-2.f};
+        const bool lethal=holdShots && LethalInReach(unit,P(pos),range);
         commander::Line best; AIFloat3 bestPos=pos;
         for(float side:sides) {
             // Outside the perimeter (still walking back) only a standing shot
@@ -385,6 +396,7 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
             const float travel=std::abs(side)*cfg->combat.step/moveSpeed;
             for(int index:seeds) {
                 const auto& seed=contacts[index];
+                if(holdShots && !seed.t3 && !(lethal && ReachDps(unit,seed,P(pos))>0)) continue;
                 if(std::abs(seed.height-std::max(0.f,station.y))>range*.5f) continue;
                 const Point dir=seed.pos+seed.velocity*(commander::Length(seed.pos-P(station))/speed)-P(station);
                 auto line=commander::ScoreLine(contacts,P(station),dir,range,speed,width,

@@ -376,6 +376,16 @@
 		"retreat_plan_resume": 10,
 		// Still pursued when the retreat's own rule ends: walk on to the goal, at most this long.
 		"retreat_plan_finish": 10,
+		// Owner 2026-12-29 (20 live games: 42 min of visible commander retreat with the energy to hide).
+		// doctrine_retreat_cloak_rule 1: every retreat cloaks while bank + income run a moving cloak 5 s
+		// (kept down to 1 s), not at a fixed 4,450 / 4,800 E. doctrine_walkout_cloak 1: walking out of
+		// enemy range cloaks too, not only once hit. doctrine_retreat_hold_fire 1: a retreat that can
+		// cloak D-guns only a T3, or enemies in reach that would kill it within doctrine_lethal_seconds
+		// (each shot blocks the cloak 4.3 s). 0 = the old behaviour, each on its own.
+		"doctrine_retreat_cloak_rule": 1, "doctrine_walkout_cloak": 1,
+		"doctrine_retreat_hold_fire": 1, "doctrine_lethal_seconds": 5,
+		// Hold fire leaves a weapon on the target it has: 1 = a hiding retreat clears it (STOP + the same walk).
+		"doctrine_hold_drop_aim": 1,
 		"t3_bait_count": 4, "t3_bait_margin": 150, "t3_bait_distance": 120, "t3_bait_spacing": 80, "t3_bait_timeout": 5,
 		// D-299 FRONT commander work ladder: fallback line turrets (1 per line_income metal
 		// income in [line_min, line_max], per line, no stacking), timed LLT + light AA

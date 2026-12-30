@@ -351,9 +351,12 @@ bool CCommanderController::SafetyWithdraw(CCircuitUnit* unit,State& s,int frame)
         if(!s.keep.active && s.keep.diveTarget<0) return false;
         ai->LOG("[CommanderSafety] unit=%i action=keep_out_end reason=%s",unit->GetId(),why);
         s.keep.active=false; s.keep.diveTarget=-1; s.keep.goal={-1,0,-1};
-        if(!s.doctrine.active) s.doctrine.cloak=false;
-        if(!resume || !task) return false;
-        Conceal(unit,s,false); Transition(unit,s,Mode::SUPPORT,frame); task->Resume(unit);
+        if(!resume || !task) {
+            if(!s.doctrine.active) s.doctrine.cloak=false;
+            return false;
+        }
+        if(!CarryCloak(unit,s)) Conceal(unit,s,false);
+        Transition(unit,s,Mode::SUPPORT,frame); task->Resume(unit);
         return true;
     };
     if(ActualDecoy(def) || current==nullptr || current->GetType()==IUnitTask::Type::RETREAT
@@ -454,9 +457,11 @@ bool CCommanderController::SafetyWithdraw(CCircuitUnit* unit,State& s,int frame)
     Transition(unit,s,Mode::ESCAPE,frame);
     // Owner 2026-11-06 doctrine: a withdrawal under fire (or from shelling or
     // drones) walks out cloaked when the bank funds it, fire held while hidden.
+    // Owner 2026-12-29: every walk-out, not only one under fire (459 walk-outs in
+    // 19 live games stayed visible with the energy to hide). doctrine_walkout_cloak 0 = old.
     if(DoctrineOn(unit)) {
         const bool hit=s.lastDamage>=0 && frame-s.lastDamage<3*FRAMES_PER_SEC;
-        if(hit || shelled || droned || s.doctrine.cloak) {
+        if(cfg->doctrine.walkoutCloak>0 || hit || shelled || droned || s.doctrine.cloak) {
             const bool cloaked=DoctrineCloak(unit,s,true);
             writer.FireState(unit,cloaked?CCircuitDef::FireType::HOLD:CCircuitDef::FireType::RETURN,"keep_out");
         }

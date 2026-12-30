@@ -132,6 +132,9 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Doc<&DC::spamRange>("doctrine_spam_range",.5f,6),Doc<&DC::spamHold>("doctrine_spam_hold",0,60),
         Doc<&DC::jammerSearch>("doctrine_jammer_search",0,10000),Doc<&DC::step>("doctrine_step",128,2000),
         Doc<&DC::supportHoldFire>("doctrine_support_hold_fire",0,1),
+        Doc<&DC::retreatRule>("doctrine_retreat_cloak_rule",0,1),Doc<&DC::walkoutCloak>("doctrine_walkout_cloak",0,1),
+        Doc<&DC::retreatHoldFire>("doctrine_retreat_hold_fire",0,1),Doc<&DC::lethalSeconds>("doctrine_lethal_seconds",0,60),
+        Doc<&DC::holdDropAim>("doctrine_hold_drop_aim",0,1),
         Plan<&PC::plan>("retreat_plan",0,1),Plan<&PC::minutes>("retreat_plan_minutes",0,600),
         Plan<&PC::home>("retreat_plan_home",0,20),Plan<&PC::homeMax>("retreat_plan_home_max",0,20000),Plan<&PC::ally>("retreat_plan_ally",0,1000),
         Plan<&PC::danger>("retreat_plan_danger",0,50),Plan<&PC::search>("retreat_plan_search",400,3000),
@@ -964,8 +967,13 @@ void CCommanderController::Conceal(CCircuitUnit* unit,State& s,bool value) {
     // D-389: an engagement's concealment combines with the posture's cloak
     // (formerly the D-380 fog cloak). The single writer sends the order.
     const bool cloak=value || s.conceal.postureCloak;
-    writer.CloakFrom(unit,cloak,s.conceal.requested,value?"engagement":"posture");
+    // Owner 2026-12-29 (20 live games, 28 retreats visible while holding fire as if
+    // hidden): BAR's own request flag, not s.conceal.requested. A task created just
+    // after the cloak was cleared caches requested=IsCloaked(), still true for a few
+    // frames, and the new order was never sent. One rules-param read per call.
+    writer.Cloak(unit,cloak,value?"engagement":"posture");
     s.conceal.requested=cloak;
+    if(!value && !s.doctrine.active) s.doctrine.cloak=false;
 }
 void CCommanderController::Transition(CCircuitUnit* unit,State& s,Mode mode,int frame) {
     if(s.mode==mode) return;
@@ -1001,7 +1009,7 @@ void CCommanderController::Update() {
         if(frame>=s.fundingUntil || !ai->GetEnemyInfo(s.fundingTarget)) s.fundingBudget=0;
         if(frame>=s.next) {
             s.next=frame+3; Tick(unit,s,frame);
-            if(ai->GetTeamUnit(id)==unit) StationaryAssist(unit,s,frame);
+            if(ai->GetTeamUnit(id)==unit) { StationaryAssist(unit,s,frame); DropHeldAim(unit,s,frame); }
         }
         reserve+=std::max(s.budget,s.fundingBudget);
     }
@@ -1111,10 +1119,12 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
             ai->LOG("[Commander] unit=%i cloak_energy_retreat frame=%i",unit->GetId(),frame);
             // Clear the cloak request once so the bank can refill, and return
             // fire while unhidden (the single writer; CRetreatTask no longer does).
-            writer.Cloak(unit,false,"cloak_energy_retreat");
-            writer.FireState(unit,CCircuitDef::FireType::RETURN,"cloak_energy_retreat");
+            if(!RetreatRule(unit)) {
+                writer.Cloak(unit,false,"cloak_energy_retreat");
+                writer.FireState(unit,CCircuitDef::FireType::RETURN,"cloak_energy_retreat");
+            }
         }
-        s.conceal.requested=false;
+        if(!RetreatRule(unit)) s.conceal.requested=false;
         s.retreat.energy=true;s.budget=0;s.fundingBudget=0;s.pending=-1;
         EndT3(unit,s,frame,"cloak_energy");
         // A generic haven radius can include the current exposed position.
@@ -1152,6 +1162,14 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
 
         if(current->GetType()!=IUnitTask::Type::RETREAT)
             ai->GetBuilderManager()->AssignTask(unit,ai->GetBuilderManager()->EnqueueRetreat());
+        // Owner 2026-12-29: this latch starts the walk away, it no longer switches
+        // a running cloak off (458 of 667 such latches in the live logs ended within
+        // a second: on, off and on again). Hidden only from what can hit it soon, so
+        // the bank still refills once it is clear.
+        if(RetreatRule(unit)) {
+            UpdatePosture(unit,s,frame,s.lastDamage==frame); // threatNear; posture cloaks stay off while latched
+            RetreatConceal(unit,s,frame,frame-s.retreat.energyThreat<3*FRAMES_PER_SEC);
+        }
         if(RetreatDrives(s,frame) && pos.SqDistance2D(s.plan.goal)>SQUARE(32.f)) Move(unit,s,RetreatLeg(s,s.plan.goal),frame,true);
         return;
     }
@@ -1417,7 +1435,8 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
     }
     if(endangered || expired || s.mode==Mode::ESCAPE || !opportunity) {
         Transition(unit,s,Mode::ESCAPE,frame);
-        Conceal(unit,s,fundedCloak && bank>shot+cap.cloakMoving);
+        if(RetreatRule(unit)) { s.doctrine.cloak=CloakAllowed(unit,s,true); Conceal(unit,s,s.doctrine.cloak); }
+        else Conceal(unit,s,fundedCloak && bank>shot+cap.cloakMoving);
         AIFloat3 exit=safe;
         // Consider both reachable side exits, including projectile volumes
         // when the optional ally-LOS adapter is present. Never infer a blind

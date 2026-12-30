@@ -1,4 +1,5 @@
 #include "control/unit/commander/CommanderController.h"
+#include "control/kernel/CommanderRetreatCloak.h"
 #include "module/BuilderManager.h"
 #include "module/EconomyManager.h"
 #include "module/FactoryManager.h"
@@ -9,6 +10,8 @@
 #include "unit/CircuitDef.h"
 #include "spring/SpringCallback.h"
 #include "AISCommands.h"
+#include "Sim/Units/CommandAI/Command.h"
+#include "Weapon.h"
 #include <cstring>
 #include "control/core/LeaseTask.h"
 #include "task/RetreatTask.h"
@@ -216,8 +219,12 @@ bool CCommanderController::HealthControl(CCircuitUnit* unit,State& s,int frame) 
 //     spam units (anti-spam names, or T1 armed ground units costing at most
 //     doctrine_spam_cost) within doctrine_spam_range (2) x laser reach: retreat
 //     to the nearest active friendly jammer and stand still cloaked, fire held.
-//  Every retreat D-guns any enemy that walks into D-gun reach (the shared
-//  Fire/ScoreLine aim) and keeps walking after the shot (queued move).
+//  A retreat that cannot fund its cloak D-guns any enemy that walks into D-gun
+//  reach (the shared Fire/ScoreLine aim) and keeps walking after the shot
+//  (queued move). One that can (owner 2026-12-29, doctrine_retreat_hold_fire)
+//  shoots only a T3, or enemies in reach that would kill it within
+//  doctrine_lethal_seconds (5): every shot blocks the cloak for 128 frames.
+//  doctrine_hold_drop_aim (1): clear the target a held weapon keeps firing at.
 // Cost: one pass over the local contacts (already observed) per tick, cached
 // matchup/laser-range lookups; goal search (8 reachability probes, or one pass
 // over friendly units for jammers in spam mode) at most once a second.
@@ -254,17 +261,99 @@ float CCommanderController::CloakRunway(CCircuitUnit* unit,bool moving) const {
     const auto& cap=ai->GetMilitaryManager()->GetRangedWorld()->CapabilitiesFor(unit->GetCircuitDef());
     if(!cap.cloak) return 0.f;
     auto* economy=ai->GetEconomyManager();
-    const float bank=economy->GetEnergyCur();
-    // Income left after everything else the team pulls; the cloak spends on top.
-    const float surplus=economy->GetAvgEnergyIncome()-economy->GetEnergyPull();
-    const float drain=(moving?cap.cloakMoving:cap.cloakCost)-surplus;
-    return drain<=1.f?1e9f:bank/drain;
+    // A running cloak is already in the team's pull: counted again, it halved the
+    // runway the moment the cloak came on. Its present upkeep is given back.
+    float running=0.f;
+    if(unit->GetUnit()->IsCloaked()) {
+        float raw[3]={0,0,0};
+        ai->GetUnitAPI()->GetVelocity(unit->GetId(),raw);
+        running=std::sqrt(raw[0]*raw[0]+raw[2]*raw[2])*FRAMES_PER_SEC>10.f?cap.cloakMoving:cap.cloakCost;
+    }
+    return commander::retreatcloak::Runway(economy->GetEnergyCur(),economy->GetAvgEnergyIncome(),
+        economy->GetEnergyPull(),moving?cap.cloakMoving:cap.cloakCost,running);
+}
+
+bool CCommanderController::CloakAllowed(CCircuitUnit* unit,const State& s,bool moving) const {
+    if(!unit->GetCircuitDef()->IsAbleToCloak()) return false;
+    // A cloak another owner (posture, engagement) already runs is kept, not re-earned.
+    const bool on=s.doctrine.cloak || (cfg->doctrine.retreatRule>0 && unit->GetUnit()->IsCloaked());
+    return commander::retreatcloak::Allowed(CloakRunway(unit,moving),on,cfg->doctrine.cloakRunway,cfg->doctrine.cloakKeep);
+}
+
+bool CCommanderController::CarryCloak(CCircuitUnit* unit,const State& s) const {
+    return RetreatRule(unit) && s.doctrine.cloak && !s.doctrine.active && !s.keep.active
+        && (s.retreat.energy || s.retreat.health || s.fallback.active);
+}
+
+float CCommanderController::ReachDps(CCircuitUnit* unit,const commander::Contact& c,Point here) {
+    if(c.friendly) return 0.f;
+    auto* enemy=ai->GetEnemyInfo(c.id);
+    auto* ed=enemy?enemy->GetCircuitDef():nullptr;
+    if(!ed) return 0.f;
+    auto* def=unit->GetCircuitDef();
+    const auto& m=MatchupFor(ed,def);
+    return m.range>0 && commander::Length(c.pos-here)<=m.range+def->GetRadius()?m.dps:0.f;
+}
+
+bool CCommanderController::LethalInReach(CCircuitUnit* unit,Point here,float range) {
+    // Hidden, only what stands in D-gun reach counts: a shot gives the cloak away.
+    // Visible, everything that can hit it does (Nuclear Winter 17:18: one enemy in
+    // D-gun reach and four more shooting; the shot stayed held until it died).
+    const bool seen=!unit->GetUnit()->IsCloaked();
+    float dps=0.f;
+    for(const auto& c:contacts)
+        if(!c.friendly && !c.blocker && (seen || commander::Length(c.pos-here)<=range+c.radius*.5f)) dps+=ReachDps(unit,c,here);
+    return commander::retreatcloak::Lethal(unit->GetUnit()->GetHealth(),dps,cfg->doctrine.lethalSeconds);
+}
+
+// Hold fire stops new targets only: the engine's weapon keeps shooting the target
+// it already has while that stays in range, and each shot blocks the cloak for
+// 128 frames (Nuclear Winter 17:18: 9 laser shots in the 4 s after the order, the
+// commander died visible with 4,400 E). Only STOP clears a weapon's target, so a
+// hiding retreat gets STOP and the walk it already had, in one tick. That still
+// costs about 12 elmos of walking (177 holds in four test games), so only with an
+// enemy in weapon range when the hold starts, or once the main weapon fired on.
+void CCommanderController::DropHeldAim(CCircuitUnit* unit,State& s,int frame) {
+    auto& d=s.doctrine;
+    if(unit->GetRequestedFireState()!=CCircuitDef::FireType::HOLD || !d.cloak) { d.aimDropped=false; return; }
+    if(cfg->doctrine.holdDropAim<=0 || !RetreatRule(unit)) return;
+    const auto* current=unit->GetTask();
+    if(!(d.active || s.keep.active || s.fallback.active || s.retreat.energy || s.retreat.health
+        || (current && current->GetType()==IUnitTask::Type::RETREAT))) return;
+    // Never cancel a D-gun shot on its way.
+    if(unit->IsMicroBlocked() || s.pending>=0 || unit->GetDGunAct() || s.retreat.healthShotUntil>=0 || frame<d.shot+45) return;
+    if(d.aimDropped) {
+        auto* gun=unit->GetMainWeapon();
+        if(frame<d.aimDrop+45 || !gun || gun->GetReloadFrame()<=frame) return;
+    } else {
+        // Nothing in weapon range: no target to clear, and hold fire takes no new one.
+        const auto* def=unit->GetCircuitDef();
+        const float reach=std::max(def->GetMaxRange(CCircuitDef::RangeType::LAND),def->GetMaxRange(CCircuitDef::RangeType::AIR))+64.f;
+        if(ai->GetCallback()->GetEnemyUnitIdsIn(unit->GetPos(frame),reach,false).empty()) { d.aimDropped=true; d.aimDrop=frame; return; }
+    }
+    // The walk to give back: this controller's own newest order (perhaps still on
+    // its way), else the one the engine runs. None: standing or working, leave it.
+    std::vector<routecommand::Command> walk;
+    if(!s.route.empty() && (frame<s.anyMoveSent+45 || ai->GetUnitAPI()->HasRouteIntent(unit->GetId(),s.route,frame))) walk=s.route;
+    else {
+        float x,z;
+        if(!ai->GetUnitAPI()->HeadMove(unit->GetId(),x,z)) return;
+        walk={{CMD_MOVE,0,frame+20*FRAMES_PER_SEC,x,ai->GetMap()->GetElevationAt(x,z),z}};
+    }
+    for(const auto& c:walk) if(c.id!=CMD_MOVE) return;
+    TRY_UNIT(ai,unit,
+        unit->CmdStop();
+        for(size_t i=0;i<walk.size();++i)
+            unit->CmdMoveTo(AIFloat3(walk[i].x,walk[i].y,walk[i].z),i?UNIT_COMMAND_OPTION_SHIFT_KEY:0,walk[i].timeout);
+    )
+    if(d.aimDropped) ai->LOG("[CommanderDoctrine] unit=%i action=aim_dropped_again frame=%i",unit->GetId(),frame);
+    d.aimDropped=true; d.aimDrop=frame;
 }
 
 bool CCommanderController::DoctrineCloak(CCircuitUnit* unit,State& s,bool moving) {
     auto& d=s.doctrine;
     const float runway=unit->GetCircuitDef()->IsAbleToCloak()?CloakRunway(unit,moving):0.f;
-    const bool want=runway>=(d.cloak?cfg->doctrine.cloakKeep:cfg->doctrine.cloakRunway);
+    const bool want=CloakAllowed(unit,s,moving);
     if(want!=d.cloak)
         ai->LOG("[CommanderDoctrine] unit=%i cloak=%i runway=%.1fs moving=%i bank=%.0f",
             unit->GetId(),int(want),std::min(runway,999.f),int(moving),ai->GetEconomyManager()->GetEnergyCur());
@@ -280,7 +369,7 @@ bool CCommanderController::DoctrineCloak(CCircuitUnit* unit,State& s,bool moving
     return want;
 }
 
-bool CCommanderController::DoctrineShot(CCircuitUnit* unit,State& s,int frame,bool t3Only,const AIFloat3* after) {
+bool CCommanderController::DoctrineShot(CCircuitUnit* unit,State& s,int frame,bool t3Only,const AIFloat3* after,bool held) {
     const AIFloat3 pos=unit->GetPos(frame);
     if(pos.y<0.f) return false; // BAR D-guns do not fire submerged
     auto* def=unit->GetCircuitDef();
@@ -306,9 +395,21 @@ bool CCommanderController::DoctrineShot(CCircuitUnit* unit,State& s,int frame,bo
     const float width=std::min(24.f,std::max(4.f,def->GetDGunDef()->GetAoe()*.25f));
     commander::Line best; const commander::Contact* target=nullptr;
     float bestScore=-1e30f; const char* t3Why="not_scored";
+    // Owner 2026-12-29: a retreat that can hide keeps hidden. Of 123 D-gun shots
+    // while retreating (20 live games) 6 were at a T3 and 70 at units under 100
+    // metal, and the 4.3 s without a cloak after them cost most of the health
+    // lost on retreats. Exception: what stands in reach would kill it first.
+    const bool lethal=held && LethalInReach(unit,P(pos),range);
     for(const auto& c:contacts) {
         if(c.friendly || c.blocker || !c.targetable || c.reserved) continue;
-        if(t3Only && !c.t3) continue;
+        if(t3Only && !c.t3 && !(lethal && ReachDps(unit,c,P(pos))>0)) {
+            if(held && frame>=s.doctrine.heldLog && commander::Length(c.pos-P(pos))<=range) {
+                s.doctrine.heldLog=frame+FRAMES_PER_SEC;
+                ai->LOG("[CommanderDoctrine] unit=%i action=dgun_held target=%i cost=%.0f hp=%.2f cloaked=%i frame=%i",
+                    unit->GetId(),c.id,c.cost,unit->GetHealthPercent(),int(unit->GetUnit()->IsCloaked()),frame);
+            }
+            continue;
+        }
         auto* enemy=ai->GetEnemyInfo(c.id);
         auto* ed=enemy?enemy->GetCircuitDef():nullptr;
         if(!ed || !ed->IsMobile()) continue; // pursuers, not structures
@@ -367,8 +468,8 @@ bool CCommanderController::DoctrineShot(CCircuitUnit* unit,State& s,int frame,bo
     if(after && OnMap(*after) && after->SqDistance2D(pos)>SQUARE(32.f)) {
         TRY_UNIT(ai,unit,unit->CmdMoveTo(*after,UNIT_COMMAND_OPTION_SHIFT_KEY,frame+20*FRAMES_PER_SEC);)
     }
-    ai->LOG("[CommanderDoctrine] unit=%i action=dgun target=%i t3=%i cost=%.0f retreating=%i reason=%s t3_only=%i cloaked=%i frame=%i",
-        unit->GetId(),id,int(t3),cost,int(after!=nullptr),d.active?d.reason:"none",int(t3Only),int(unit->GetUnit()->IsCloaked()),frame);
+    ai->LOG("[CommanderDoctrine] unit=%i action=dgun target=%i t3=%i cost=%.0f retreating=%i reason=%s t3_only=%i lethal=%i cloaked=%i frame=%i",
+        unit->GetId(),id,int(t3),cost,int(after!=nullptr),d.active?d.reason:"none",int(t3Only),int(lethal),int(unit->GetUnit()->IsCloaked()),frame);
     return true;
 }
 
@@ -436,8 +537,8 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
         ai->LOG("[CommanderDoctrine] unit=%i action=end reason=%s was=%s frame=%i",unit->GetId(),why,d.reason,frame);
         d.active=false; d.holding=false; d.goal={-1,0,-1}; d.reason="";
         if(!resume || !task) return false;
-        d.cloak=false;
-        Conceal(unit,s,false); Transition(unit,s,Mode::SUPPORT,frame); task->Resume(unit);
+        if(!CarryCloak(unit,s)) { d.cloak=false; Conceal(unit,s,false); }
+        Transition(unit,s,Mode::SUPPORT,frame); task->Resume(unit);
         return true;
     };
     if(!DoctrineOn(unit) || current==nullptr) return release("off",false);
@@ -558,12 +659,14 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     // takes T3s only. Cost: CloakRunway (three economy reads) only when a T3 is near.
     const bool approachLatched=d.active && std::strcmp(d.reason,"t3_approach")==0 && frame<d.approachUntil;
     const bool t3Near=approachLatched || approach!=nullptr || baseT3!=nullptr || t3Danger;
-    const bool cloakFunded=t3Near && unit->GetCircuitDef()->IsAbleToCloak()
-        && CloakRunway(unit,true)>=(d.cloak?cfg->doctrine.cloakKeep:cfg->doctrine.cloakRunway);
-    const bool t3OnlyShot=!(reason || health) || (cfg->doctrine.t3OnlyShots>0 && cloakFunded);
-    // 1. Any enemy in D-gun reach while retreating (or at low health); a T3 in
-    //    reach always. The walk resumes behind the shot.
-    if(dry && DoctrineShot(unit,s,frame,t3OnlyShot,reason?after:health?after:nullptr)) return true;
+    const bool cloakFunded=t3Near && CloakAllowed(unit,s,true);
+    const bool retreating=reason || health;
+    const bool held=cfg->doctrine.retreatHoldFire>0 && retreating && (cloakFunded || CloakAllowed(unit,s,true));
+    const bool t3OnlyShot=!retreating || held || (cfg->doctrine.t3OnlyShots>0 && cloakFunded);
+    // 1. A T3 in D-gun reach always; while retreating (or at low health) any
+    //    enemy in reach when the cloak cannot be funded, else only a T3 or what
+    //    is about to kill the commander. The walk resumes behind the shot.
+    if(dry && DoctrineShot(unit,s,frame,t3OnlyShot,reason?after:health?after:nullptr,held)) return true;
     // A low-health commander keeps its own retreat (HealthControl), now cloaked.
     if(health) return release("health_retreat",false);
     // 2. The T3 two-second rule: close only when reach is that near, never on

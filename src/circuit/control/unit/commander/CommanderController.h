@@ -46,6 +46,8 @@ struct CommanderConcealState {
     int posture=0;          // commander::posture::Posture as int
     bool postureCloak=false;
     bool threatNear=false;  // the posture picture sees a threat in reach now or within the horizon
+    int enemyNearUntil=-1;  // owner 2026-12-29: an armed enemy was known within threat_radius (held 5 s)
+    int carryUntil=-1;      // owner 2026-12-29: one retreat handed to the next; the cloak stays as it is until here
     int postureNext=0;
     const char* postureReason="";
     int postureChanges=0;   // cloak decision toggles this minute (each one an order)
@@ -97,7 +99,8 @@ struct CommanderDoctrineState {
     int approachTarget=-1,approachUntil=-1; // a started T3 approach is kept to its shot (bounded)
     int shotCloakUntil=-1;  // after any doctrine D-gun: no new funded T3 approach until cloaked again (bounded)
     const char* lastReason=""; // reason held through the minimum retreat time
-    int logNext=0;
+    int logNext=0,heldLog=0;
+    bool aimDropped=false; int aimDrop=-10000; // DropHeldAim: done for this hold, and when
 };
 // Owner 2026-12-29 (CommanderRetreatPlan.cpp): the one retreat goal every
 // retreat owner walks to. used: an owner last asked for it; guns: the enemy
@@ -352,6 +355,14 @@ struct CommanderDoctrineConfig {
     // A T3 inside baseRadius of our base (and not walking out) may be closed on
     // cloaked from up to baseApproach, the old priority D-gun reach (0 = off).
     float baseRadius=1500,baseApproach=1000;
+    // Owner 2026-12-29 (20 live games, 42 min of visible retreat with the energy to hide):
+    // retreatRule: every retreat (fallback, energy, health, escape) uses the cloakRunway /
+    // cloakKeep rule instead of a fixed bank limit, and one retreat hands a running cloak to
+    // the next. walkoutCloak: a keep-out walk-out cloaks when funded, not only once hit.
+    // retreatHoldFire: a retreat that can fund its cloak D-guns only a T3, or enemies in reach
+    // that would kill it within lethalSeconds (each shot blocks the cloak for 128 frames).
+    float retreatRule=1,walkoutCloak=1,retreatHoldFire=1,lethalSeconds=5;
+    float holdDropAim=1; // a hiding retreat clears its weapons' targets once fire is held (DropHeldAim)
 };
 // Owner 2026-12-29 shared terrain-aware retreat goal (CommanderRetreatPlan.cpp).
 struct CommanderRetreatPlanConfig {
@@ -1132,11 +1143,20 @@ private:
     float CloakRunway(CCircuitUnit* unit,bool moving) const;
     // The doctrine cloak: on at cloak_runway seconds, kept down to cloak_keep.
     bool DoctrineCloak(CCircuitUnit* unit,State& s,bool moving);
+    // Owner 2026-12-29: the shared retreat cloak rule (kernel/CommanderRetreatCloak.h).
+    bool RetreatRule(CCircuitUnit* unit) const { return DoctrineOn(unit) && cfg->doctrine.retreatRule>0; }
+    bool CloakAllowed(CCircuitUnit* unit,const State& s,bool moving) const;
+    // A retreat ends into another one: keep the cloak and the held fire across the hand-over.
+    bool CarryCloak(CCircuitUnit* unit,const State& s) const;
+    // Damage per second this contact can do to the commander where both stand; 0 out of its reach.
+    float ReachDps(CCircuitUnit* unit,const commander::Contact& c,commander::Point here);
+    bool LethalInReach(CCircuitUnit* unit,commander::Point here,float range);
+    void DropHeldAim(CCircuitUnit* unit,State& s,int frame);
     float LaserRange(CCircuitDef* def);
     std::map<int,float> laserRanges;
     std::set<int> spamDefs; bool spamResolved=false;
     bool IsSpam(CCircuitDef* def,const commander::Contact& c);
-    bool DoctrineShot(CCircuitUnit* unit,State& s,int frame,bool t3Only,const springai::AIFloat3* after);
+    bool DoctrineShot(CCircuitUnit* unit,State& s,int frame,bool t3Only,const springai::AIFloat3* after,bool held=false);
     springai::AIFloat3 DoctrineGoal(CCircuitUnit* unit,State& s,const springai::AIFloat3& pos,commander::Point threat,bool spam,int frame);
     // ---- owner 2026-12-29 shared retreat goal (CommanderRetreatPlan.cpp) ----
     std::vector<commander::retreat::Ally> retreatAllies; // ObserveRetreat buffer

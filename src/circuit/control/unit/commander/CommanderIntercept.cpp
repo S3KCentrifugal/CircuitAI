@@ -231,7 +231,11 @@ bool CCommanderController::PriorityDGun(CCircuitUnit* unit,State& s,int frame) {
     // withdrawal its disc starts; one at most heavy_leash beyond reach is
     // stepped toward (short leash), never farther. A health retreat keeps only T3 shots.
     const bool listedOn=cfg->combat.priorityDGun>0 && !priorityDefs.empty();
-    const bool heavyOn=cfg->safety.heavyNoChase>0 && !HealthRetreat(unit);
+    bool heavyOn=cfg->safety.heavyNoChase>0 && !HealthRetreat(unit);
+    // Owner 2026-12-29: a walk-out or fallback that can hide does not stop for a
+    // heavy T1/T2 either, unless what is in reach would kill it first.
+    if(heavyOn && cfg->doctrine.retreatHoldFire>0 && DoctrineOn(unit) && (s.keep.active || s.fallback.active)
+        && CloakAllowed(unit,s,true) && !LethalInReach(unit,P(unit->GetPos(frame)),unit->GetDGunRange()-12)) heavyOn=false;
     if(!listedOn && !heavyOn) return false;
     const AIFloat3 pos=unit->GetPos(frame);
     if(pos.y<0.f) return false; // BAR D-guns do not fire submerged
