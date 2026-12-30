@@ -128,7 +128,13 @@ bool CCommanderController::HealthControl(CCircuitUnit* unit,State& s,int frame) 
     // Owner 2026-11-01 (Mescaline, team 14): a calm commander no longer parks at
     // a local station at 5-38% health; with nothing shooting or in reach it walks
     // to the closest haven (factory nanos and base repairers) until recovered.
-    if(!threatened && frame>=s.retreat.healthPlan+FRAMES_PER_SEC) {
+    // Owner 2026-12-29: a started shared retreat is walked to its end before the
+    // calm walk to a haven takes over (goal swaps between the two, Nov 13).
+    AIFloat3 shared;
+    const bool walking=RetreatPlanLive(s,frame) && pos.SqDistance2D(s.plan.goal)>SQUARE(64.f);
+    if((threatened || walking) && SharedRetreat(unit,s,"health",frame,shared)) {
+        s.retreat.healthGoal=shared; s.retreat.healthPlan=frame;
+    } else if(!threatened && frame>=s.retreat.healthPlan+FRAMES_PER_SEC) {
         s.retreat.healthPlan=frame;
         AIFloat3 haven=ai->GetFactoryManager()->GetClosestHaven(unit);
         if(!geom::is_valid(haven)) haven=ai->GetSetupManager()->GetBasePos();
@@ -470,17 +476,27 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     const auto addThreat=[&](Point p,float w) { threatSum=threatSum+p*w; threatWeight+=w; };
     int spam=0; bool spamClose=false; bool outranged=false;
     bool t3Danger=false,t3Receding=false;
+    float gunsHere=0; // enemy guns that reach here within retreat_plan_pressure_slack
+    const bool planOn=RetreatPlanOn(unit,frame) && cfg->retreat.pressure>0;
+    const bool outgunnedNow=d.active && std::strcmp(d.reason,"outgunned")==0;
     const commander::Contact* approach=nullptr; float approachTime=1e9f;
     // Owner 2026-11-06 (regression t3-behemoth): a T3 walking into our base is
     // closed on cloaked from doctrine_base_approach; the 2 s rule governs elsewhere.
     const AIFloat3 basePos=ai->GetSetupManager()->GetBasePos();
     const commander::Contact* baseT3=nullptr; float baseDistance=1e9f;
     for(const auto& c:contacts) {
-        if(c.friendly) continue;
+        if(c.friendly) {
+            if(planOn && (c.cost>0 || c.blocker) && commander::Length(c.pos-here)<cfg->retreat.pressureAllies) gunsHere-=1.f;
+            continue;
+        }
         auto* enemy=ai->GetEnemyInfo(c.id);
         auto* ed=enemy?enemy->GetCircuitDef():nullptr;
         if(!ed) continue;
         const float distance=commander::Length(c.pos-here);
+        if(planOn && !ed->IsAbleToFly()) {
+            const float reach=MatchupFor(ed,def).range;
+            if(reach>0 && distance<reach+def->GetRadius()+cfg->retreat.pressureSlack+(outgunnedNow?100.f:0.f)) gunsHere+=1.f;
+        }
         if(spamOn && distance<=spamReach && IsSpam(ed,c)) {
             ++spam; addThreat(c.pos,1.f);
             if(distance<=range+c.radius+100.f) spamClose=true;
@@ -517,8 +533,20 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     const bool cloaked=unit->GetUnit()->IsCloaked();
     const bool afterT3Shot=frame<d.recloakUntil && !cloaked;
     const bool health=HealthRetreat(unit);
+    // Owner 2026-12-29: leave before the first hit when the local odds are gone
+    // (8 of the 12 Scylla deaths were readable this way before any damage).
+    // Not at home, not hidden, not while a T3 shot is owed.
+    bool outgunned=false;
+    if(planOn) {
+        const bool pressed=gunsHere>=cfg->retreat.pressure-(outgunnedNow?1.f:0.f)
+            && pos.SqDistance2D(basePos)>SQUARE(700.f);
+        if(!pressed) s.plan.pressedSince=-1;
+        else if(s.plan.pressedSince<0) s.plan.pressedSince=frame;
+        outgunned=pressed && (outgunnedNow || (!cloaked && !health && !T3Exempt(unit,s,frame)
+            && frame-s.plan.pressedSince>=int(cfg->retreat.pressureSeconds*FRAMES_PER_SEC)));
+    }
     const char* reason=spamActive?"spam":unseen?"unseen_fire":ranged?"ranged_fire":air?"air_fire"
-        :outranged?"outranged":afterT3Shot?"t3_recloak":t3Danger?"t3_reach":nullptr;
+        :outranged?"outranged":afterT3Shot?"t3_recloak":t3Danger?"t3_reach":outgunned?"outgunned":nullptr;
     const AIFloat3* after=d.goal.x>=0?&d.goal:health && s.retreat.healthGoal.x>=0?&s.retreat.healthGoal:nullptr;
     // Owner 2026-11-23 (Smolders, unit 14540 vs a Titan): every D-gun shot
     // decloaks the commander and BAR's unit_cloak.lua then blocks the recloak
@@ -639,12 +667,14 @@ bool CCommanderController::Doctrine(CCircuitUnit* unit,State& s,int frame) {
     Transition(unit,s,Mode::ESCAPE,frame);
     // Spam close to D-gun reach at the jammer: step away instead of waiting.
     const bool toJammer=spamActive && !spamClose;
-    if(frame>=d.goalPlan+FRAMES_PER_SEC && (d.goal.x<0 || (!toJammer && pos.SqDistance2D(d.goal)<SQUARE(64.f))
+    AIFloat3 shared;
+    if(!toJammer && SharedRetreat(unit,s,reason,frame,shared)) { d.goal=shared; d.goalPlan=frame; }
+    else if(frame>=d.goalPlan+FRAMES_PER_SEC && (d.goal.x<0 || (!toJammer && pos.SqDistance2D(d.goal)<SQUARE(64.f))
         || KeepOutAt(P(d.goal)) || (spamClose && pos.SqDistance2D(d.goal)<SQUARE(96.f)))) {
         d.goalPlan=frame;
         d.goal=DoctrineGoal(unit,s,pos,threat,toJammer,frame);
     }
-    if(d.goal.SqDistance2D(pos)>SQUARE(32.f)) Move(unit,s,d.goal,frame,true);
+    if(d.goal.SqDistance2D(pos)>SQUARE(32.f)) Move(unit,s,RetreatLeg(s,d.goal),frame,true);
     return true;
 }
 }

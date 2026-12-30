@@ -360,6 +360,20 @@
 		// Owner 2026-10-19 (All That Glitters): a fallback goal stands
 		// fallback_goal_hold_seconds before a replan may move it. 0 = off.
 		"fallback_goal_hold_seconds": 3,
+		// Owner 2026-12-29 (Scylla, 12 early commander deaths): one terrain-aware goal for every
+		// commander retreat in the first retreat_plan_minutes (0 = whole game). It prices the real
+		// walk under the known enemy guns (moved retreat_plan_lead seconds ahead), favours spots
+		// nearer home and beside allies, and is held until reached or covered. Cloaking and D-gun
+		// shots on the way are decided as before. retreat_plan 0 = the old eight headings.
+		"retreat_plan": 1, "retreat_plan_minutes": 15,
+		"retreat_plan_home": 1.5, "retreat_plan_ally": 60, "retreat_plan_danger": 2,
+		"retreat_plan_search": 1800, "retreat_plan_lead": 3, "retreat_plan_skirt": 200,
+		// Leave before the first hit: enemy guns within reach + slack less armed allies within
+		// pressure_allies >= pressure for pressure_seconds (pressure 0 = off).
+		"retreat_plan_pressure": 3, "retreat_plan_pressure_seconds": 2,
+		"retreat_plan_pressure_slack": 200, "retreat_plan_pressure_allies": 700,
+		// Work in reach of the guns it fled stays refused this many seconds.
+		"retreat_plan_resume": 10,
 		"t3_bait_count": 4, "t3_bait_margin": 150, "t3_bait_distance": 120, "t3_bait_spacing": 80, "t3_bait_timeout": 5,
 		// D-299 FRONT commander work ladder: fallback line turrets (1 per line_income metal
 		// income in [line_min, line_max], per line, no stacking), timed LLT + light AA

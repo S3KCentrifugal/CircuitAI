@@ -166,6 +166,8 @@ bool CCommanderController::GroupTaskFunded(IUnitTask* task) const {
 bool CCommanderController::CanResumeFrontTask(CCircuitUnit* unit,IUnitTask* task) const {
     Bind bound(this,PresetOfUnit(unit?unit->GetId():-1)); // D-388: this unit's preset
     if(!GroupTaskFunded(task)) return false;
+    // Owner 2026-12-29: an order under the guns it just fled is not resumed.
+    if(auto* order=dynamic_cast<IBuilderTask*>(task); order && RetreatSiteBlocked(unit,order->GetPosition())) return false;
     if(!role.frontDuty || !role.frontReady || cfg->front.persistent<=0) return true;
     if(HealthRetreat(unit) || EnergyRetreat(unit)) return false;
     // pending-all ghost radar: an adopted task (AdoptFrontWork) is kept out to

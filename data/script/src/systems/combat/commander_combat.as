@@ -328,6 +328,20 @@ namespace CommanderCombat {
             Option("front_detour_seconds",Global::Commander::FrontDetourSeconds);
             Option("t3_decline_gate",Global::Commander::T3DeclineGate);
             Option("move_resend_seconds",Global::Commander::MoveResendSeconds);
+            // Owner 2026-12-29: one terrain-aware retreat goal (commander.json retreat_plan*); native keeps it off until set.
+            Option("retreat_plan",0.f);
+            Option("retreat_plan_minutes",15.f);
+            Option("retreat_plan_home",1.5f);
+            Option("retreat_plan_ally",60.f);
+            Option("retreat_plan_danger",2.f);
+            Option("retreat_plan_search",1800.f);
+            Option("retreat_plan_lead",3.f);
+            Option("retreat_plan_skirt",200.f);
+            Option("retreat_plan_pressure",3.f);
+            Option("retreat_plan_pressure_seconds",2.f);
+            Option("retreat_plan_pressure_slack",200.f);
+            Option("retreat_plan_pressure_allies",700.f);
+            Option("retreat_plan_resume",10.f);
             Option("fallback_goal_hold_seconds",Global::Commander::FallbackGoalHoldSeconds);
             Option("t3_immediate_shot",0.f);
             Option("t3_position_seconds",0.f);

@@ -88,7 +88,10 @@ void CCommanderController::PlanFallback(CCircuitUnit* unit,State& s,int frame) {
         return true;
     };
     std::optional<Point> localStation;
-    if(lane) {
+    // Owner 2026-12-29: the shared terrain-aware goal, when it is on and finds one.
+    AIFloat3 shared; const bool planned=SharedRetreat(unit,s,"fallback",frame,shared);
+    if(planned) localStation=P(shared);
+    else if(lane) {
         // Existing 1 Hz fallback cadence; <=33 cheap station assessments, with
         // reachability only after weapon clearance. No map-wide search or new
         // collection. Retain a safe reached goal: loss of LOS cannot ratchet it
@@ -151,6 +154,11 @@ void CCommanderController::PlanFallback(CCircuitUnit* unit,State& s,int frame) {
     if(localStation) {
         goal=F(*localStation);goal.y=ai->GetMap()->GetElevationAt(goal.x,goal.z);
         line=goal;perimeter=std::max(cfg->fallback.offset,goal.distance2D(home));
+        // INV-215: the corners of the planned walk belong to the perimeter too.
+        if(planned) {
+            goal=shared; line=goal;
+            for(const auto& corner:s.plan.route) perimeter=std::max(perimeter,commander::Length(corner-P(home))+64.f);
+        }
     }
     for(size_t i=0;i<tried;++i) {
         auto* ally=ai->GetFriendlyUnit(porcs[i].id);
@@ -198,13 +206,13 @@ void CCommanderController::PlanFallback(CCircuitUnit* unit,State& s,int frame) {
     }
     // Keep a firing station chosen along the same line (Fallback sidesteps
     // out of the porc's own D-gun lane); replanning must not walk it back.
-    if(chosen>=0 && chosen==s.fallback.porc && s.fallback.goal.SqDistance2D(goal)<=SQUARE(2.f*cfg->combat.step+16.f)
+    if((planned || (chosen>=0 && chosen==s.fallback.porc)) && s.fallback.goal.SqDistance2D(goal)<=SQUARE(2.f*cfg->combat.step+16.f)
         && s.fallback.goal.SqDistance2D(home)<=SQUARE(perimeter)) goal=s.fallback.goal;
     // Owner 2026-10-19: a goal stands for fallback_goal_hold_seconds before a
     // replan may move it (it flipped every second between a porc and the rear
     // station). The first plan, and a held goal that is no longer reachable,
     // change at once; the perimeter keeps the held goal's.
-    if(cfg->fallback.goalHoldSeconds>0 && !firstPlan && goal.SqDistance2D(s.fallback.goal)>64.f*64.f
+    if(!planned && cfg->fallback.goalHoldSeconds>0 && !firstPlan && goal.SqDistance2D(s.fallback.goal)>64.f*64.f
         && frame<s.fallback.goalSince+int(cfg->fallback.goalHoldSeconds*FRAMES_PER_SEC)
         && safeStation(s.fallback.goal)
         && (!lane || (battle->GetFrontLaneDistance(s.fallback.goal)<=battle->GetFrontLaneWidth()
@@ -217,7 +225,7 @@ void CCommanderController::PlanFallback(CCircuitUnit* unit,State& s,int frame) {
     if(firstPlan || chosen!=s.fallback.porc || goal.SqDistance2D(s.fallback.goal)>64.f*64.f) {
         s.fallback.goalSince=frame;
         ai->LOG("[CommanderFallback] unit=%i line porc=%i goal=%.0f,%.0f perimeter=%.0f candidates=%i source=%s",
-            unit->GetId(),chosen,goal.x,goal.z,perimeter,int(porcs.size()),localStation?"lane":(chosen>=0?"porc":"emergency"));
+            unit->GetId(),chosen,goal.x,goal.z,perimeter,int(porcs.size()),planned?"plan":localStation?"lane":(chosen>=0?"porc":"emergency"));
         s.route.clear();
         // Do not abandon a reachable exit halfway through its journey merely
         // because spotters died. The deadline is bounded by planned travel plus
@@ -241,14 +249,14 @@ bool CCommanderController::RetreatStation(CCircuitUnit* unit,AIFloat3& goal) con
     if(!found) return false;
     Bind bound(this,found->preset);
     const auto& s=*found;
-    if(s.retreat.energy && s.retreat.energyGoal.x>=0) {goal=s.retreat.energyGoal;return true;}
-    if(s.retreat.health && s.retreat.healthGoal.x>=0) {goal=s.retreat.healthGoal;return true;}
+    if(s.retreat.energy && s.retreat.energyGoal.x>=0) {goal=RetreatLeg(s,s.retreat.energyGoal);return true;}
+    if(s.retreat.health && s.retreat.healthGoal.x>=0) {goal=RetreatLeg(s,s.retreat.healthGoal);return true;}
     const int frame=ai->GetLastFrame();
     // Borrow only a freshly planned, reachable fallback point. The controller
     // owns/invalidate it; RetreatTask keeps its task and repairer ownership.
     // O(log C) state lookup, no extra threat or friendly-unit scan.
     if(!FallbackActive(s,frame) || s.fallback.planned<0 || frame-s.fallback.planned>2*FRAMES_PER_SEC) return false;
-    goal=s.fallback.goal;return true;
+    goal=RetreatLeg(s,s.fallback.goal);return true;
 }
 
 bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* current,int frame) {
@@ -412,7 +420,7 @@ bool CCommanderController::Fallback(CCircuitUnit* unit,State& s,IUnitTask* curre
         }
         return true;
     }
-    if(s.fallback.goal.SqDistance2D(pos)>64.f*64.f) { Move(unit,s,s.fallback.goal,frame); return true; }
+    if(s.fallback.goal.SqDistance2D(pos)>64.f*64.f) { Move(unit,s,RetreatLeg(s,s.fallback.goal),frame); return true; }
     if(LadderActive() && inside && s.pending<0 && frame>=s.work.lineRetry) {
         // Bounded hand-over: if the ladder offers nothing inside the
         // perimeter the next tick seizes back, and the next yield waits

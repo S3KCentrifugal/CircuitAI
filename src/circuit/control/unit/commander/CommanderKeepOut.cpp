@@ -207,6 +207,7 @@ const CCommanderController::KeepOutZone* CCommanderController::KeepOutAt(Point p
 
 bool CCommanderController::KeepOutBlocks(CCircuitUnit* unit,const AIFloat3& site) const {
     if(JamLeashBlocks(unit,site)) return true; // owner 2026-11-25: work stays in jammer cover
+    if(RetreatSiteBlocked(unit,site)) return true; // owner 2026-12-29: in reach of the guns it just fled
     if(keepOut.empty() || !unit || !geom::is_valid(site)) return false;
     if(!Handles(unit) && !IsGroupMember(unit->GetId())) return false;
     // Heavy-unit discs refuse work away from home only, like their withdrawal.
@@ -457,12 +458,14 @@ bool CCommanderController::SafetyWithdraw(CCircuitUnit* unit,State& s,int frame)
             writer.FireState(unit,cloaked?CCircuitDef::FireType::HOLD:CCircuitDef::FireType::RETURN,"keep_out");
         }
     }
-    if(frame>=s.keep.goalPlan+FRAMES_PER_SEC || s.keep.goal.x<0 || pos.SqDistance2D(s.keep.goal)<SQUARE(48.f)
+    AIFloat3 shared;
+    if(SharedRetreat(unit,s,"keep_out",frame,shared)) { s.keep.goal=shared; s.keep.goalPlan=frame; }
+    else if(frame>=s.keep.goalPlan+FRAMES_PER_SEC || s.keep.goal.x<0 || pos.SqDistance2D(s.keep.goal)<SQUARE(48.f)
         || KeepOutAt(P(s.keep.goal))) {
         s.keep.goalPlan=frame;
         s.keep.goal=WithdrawGoal(unit,s,pos,shelled,frame,droned);
     }
-    if(s.keep.goal.SqDistance2D(pos)>SQUARE(32.f)) Move(unit,s,s.keep.goal,frame,true);
+    if(s.keep.goal.SqDistance2D(pos)>SQUARE(32.f)) Move(unit,s,RetreatLeg(s,s.keep.goal),frame,true);
     return true;
 }
 

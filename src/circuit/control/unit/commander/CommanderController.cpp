@@ -49,13 +49,14 @@ template<auto M> Field Combat(const char* n,float lo,float hi) { return {n,[](Co
 template<auto M> Field Safety(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.safety.*M;},lo,hi}; }
 template<auto M> Field Cloak(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.cloak.*M;},lo,hi}; }
 template<auto M> Field Doc(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.doctrine.*M;},lo,hi}; }
+template<auto M> Field Plan(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.retreat.*M;},lo,hi}; }
 template<auto M> Field Group(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.group.*M;},lo,hi}; }
 template<auto M> Field Front(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.front.*M;},lo,hi}; }
 template<auto M> Field T3(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.t3.*M;},lo,hi}; }
 template<auto M> Field Fall(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.fallback.*M;},lo,hi}; }
 template<auto M> Field Work(const char* n,float lo,float hi) { return {n,[](CommanderConfig& c)->float&{return c.work.*M;},lo,hi}; }
 using CC=CommanderCombatConfig; using SC=CommanderSafetyConfig; using KC=CommanderCloakConfig;
-using DC=CommanderDoctrineConfig; using GC=CommanderGroupConfig; using FC=CommanderFrontConfig; using TC=CommanderT3Config;
+using DC=CommanderDoctrineConfig; using PC=CommanderRetreatPlanConfig; using GC=CommanderGroupConfig; using FC=CommanderFrontConfig; using TC=CommanderT3Config;
 using BC=CommanderFallbackConfig; using WC=CommanderWorkConfig;
 // D-472: the bank never sits at full storage while anything is built, so a
 // reserve above this share of storage counts as one the team cannot hold.
@@ -131,6 +132,13 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Doc<&DC::spamRange>("doctrine_spam_range",.5f,6),Doc<&DC::spamHold>("doctrine_spam_hold",0,60),
         Doc<&DC::jammerSearch>("doctrine_jammer_search",0,10000),Doc<&DC::step>("doctrine_step",128,2000),
         Doc<&DC::supportHoldFire>("doctrine_support_hold_fire",0,1),
+        Plan<&PC::plan>("retreat_plan",0,1),Plan<&PC::minutes>("retreat_plan_minutes",0,600),
+        Plan<&PC::home>("retreat_plan_home",0,20),Plan<&PC::ally>("retreat_plan_ally",0,1000),
+        Plan<&PC::danger>("retreat_plan_danger",0,50),Plan<&PC::search>("retreat_plan_search",400,3000),
+        Plan<&PC::lead>("retreat_plan_lead",0,20),Plan<&PC::skirt>("retreat_plan_skirt",0,1000),
+        Plan<&PC::pressure>("retreat_plan_pressure",0,100),Plan<&PC::pressureSeconds>("retreat_plan_pressure_seconds",0,30),
+        Plan<&PC::pressureSlack>("retreat_plan_pressure_slack",0,1000),Plan<&PC::pressureAllies>("retreat_plan_pressure_allies",0,3000),
+        Plan<&PC::resume>("retreat_plan_resume",0,120),
         Doc<&DC::baseRadius>("doctrine_base_radius",0,6000),Doc<&DC::baseApproach>("doctrine_base_approach",0,2000),
         Group<&GC::combatDistance>("commander_group_combat_distance",0,4000),
         Group<&GC::combatMemory>("commander_group_combat_memory",0,120),
@@ -1062,6 +1070,7 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
     const float range=unit->GetDGunRange()-12;
     Observe(unit,frame);
     if(trace) ai->LOG("[CommanderTrace] observation unit=%i contacts=%i seeds=%i threats=%i y=%.0f",unit->GetId(),int(contacts.size()),int(seeds.size()),int(threats.size()),pos.y);
+    AdvanceRetreat(unit,s,pos,frame);
     // Owner 2026-11-06 retreat doctrine: fire it cannot answer, outranging
     // T2/T3, spam and the T3 two-second rule come before every other owner.
     if(Doctrine(unit,s,frame)) return;
@@ -1112,7 +1121,9 @@ void CCommanderController::Tick(CCircuitUnit* unit,State& s,int frame) {
         // Publish a precise retreat station instead, at most once per second.
         // Eight reachable endpoints reuse the observed threat snapshot; keep
         // a safe goal rather than walking farther once clear of the threat.
-        if(frame>=s.retreat.energyPlan+FRAMES_PER_SEC && (s.retreat.energyGoal.x<0
+        AIFloat3 shared;
+        if(SharedRetreat(unit,s,"energy",frame,shared)) s.retreat.energyGoal=shared;
+        else if(frame>=s.retreat.energyPlan+FRAMES_PER_SEC && (s.retreat.energyGoal.x<0
             || (threatened && pos.SqDistance2D(s.retreat.energyGoal)<SQUARE(64.f))
             || Exposure(P(s.retreat.energyGoal),P(s.retreat.energyGoal),cfg->combat.escapeSeconds,s.retreat.energyGoal.y)>0.f)) {
             s.retreat.energyPlan=frame;
@@ -1502,6 +1513,8 @@ bool CCommanderController::Deploy(CCircuitUnit* unit,State& s,int frame) {
         const auto goal=KeepOutGoal(unit,JamLeashGoal(unit,FrontPosition(unit,s,frame)));
         if(commanderTrace && frame%300<3) ai->LOG("[CommanderTrace] front unit=%i own=%.0f bound=%.0f goal_progress=%.0f goal=%.0f,%.0f",
             unit->GetId(),ai->GetBattle()->GetFrontLaneProgress(pos),s.front.pushBound,s.front.pushGoalProgress,goal.x,goal.z);
+        // Owner 2026-12-29: not straight back under the guns it just fled.
+        if(goal.x>=0 && RetreatSiteBlocked(unit,goal)) return false;
         if(goal.x<0 || Exposure(P(pos),P(pos),1.f,pos.y)>unit->GetUnit()->GetHealth()*.12f) return false;
         // Emergency energy precedes returning to productive front work. This
         // uses the same offer as the script, including its local retry/claim.

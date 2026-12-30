@@ -13,6 +13,7 @@
 #include "control/core/UnitController.h"
 #include "control/kernel/ArtilleryT1Gate.h"
 #include "control/kernel/CommanderCombat.h"
+#include "control/kernel/CommanderRetreatPlan.h"
 #include "control/kernel/CommanderFortification.h"
 #include "control/kernel/CommanderGroupWork.h"
 #include "control/kernel/CommanderIdleWork.h"
@@ -97,6 +98,16 @@ struct CommanderDoctrineState {
     int shotCloakUntil=-1;  // after any doctrine D-gun: no new funded T3 approach until cloaked again (bounded)
     const char* lastReason=""; // reason held through the minimum retreat time
     int logNext=0;
+};
+// Owner 2026-12-29 (CommanderRetreatPlan.cpp): the one retreat goal every
+// retreat owner walks to. used: an owner last asked for it; guns: the enemy
+// weapons known at the last look, kept for the resume check.
+struct CommanderPlanState {
+    springai::AIFloat3 goal{-1,0,-1},movedPos{-1,0,-1};
+    std::vector<commander::Point> route; size_t leg=0; // corners, the goal last
+    std::vector<commander::retreat::Gun> guns;
+    int planned=-10000,used=-10000,moved=-10000,logNext=0;
+    int pressedSince=-1; // outgunned here since this frame
 };
 struct CommanderFallbackState {
     // D-293 fallback: held until `until`, porc line replanned once/second.
@@ -235,6 +246,7 @@ struct CommanderState : control::ControlledState {
     CommanderRetreatState retreat;
     CommanderKeepOutState keep;
     CommanderDoctrineState doctrine;
+    CommanderPlanState plan;
     CommanderFallbackState fallback;
     CommanderT3State t3;
     CommanderFrontState front;
@@ -339,6 +351,16 @@ struct CommanderDoctrineConfig {
     // A T3 inside baseRadius of our base (and not walking out) may be closed on
     // cloaked from up to baseApproach, the old priority D-gun reach (0 = off).
     float baseRadius=1500,baseApproach=1000;
+};
+// Owner 2026-12-29 shared terrain-aware retreat goal (CommanderRetreatPlan.cpp).
+struct CommanderRetreatPlanConfig {
+    float plan=0;            // 1: all five retreat owners use it; 0: their own headings
+    float minutes=15;        // only this early in the game (0: always)
+    float home=1.5f,ally=60,danger=2,search=1800,lead=3,skirt=200; // see retreat::Weights
+    // Leave early: enemy guns within reach + pressureSlack less armed allies
+    // within pressureAllies is at least `pressure` for pressureSeconds. 0 = off.
+    float pressure=3,pressureSeconds=2,pressureSlack=200,pressureAllies=700;
+    float resume=10;         // seconds work in reach of the guns it fled stays refused
 };
 // D-389 cloak posture levers (commander-cloak-policy.md section 4.4).
 struct CommanderCloakConfig {
@@ -572,6 +594,7 @@ struct CommanderConfig {
     CommanderSafetyConfig safety;
     CommanderCloakConfig cloak;
     CommanderDoctrineConfig doctrine;
+    CommanderRetreatPlanConfig retreat;
     CommanderGroupConfig group;
     CommanderFrontConfig front;
     CommanderT3Config t3;
@@ -1111,6 +1134,17 @@ private:
     bool IsSpam(CCircuitDef* def,const commander::Contact& c);
     bool DoctrineShot(CCircuitUnit* unit,State& s,int frame,bool t3Only,const springai::AIFloat3* after);
     springai::AIFloat3 DoctrineGoal(CCircuitUnit* unit,State& s,const springai::AIFloat3& pos,commander::Point threat,bool spam,int frame);
+    // ---- owner 2026-12-29 shared retreat goal (CommanderRetreatPlan.cpp) ----
+    std::vector<commander::retreat::Ally> retreatAllies; // ObserveRetreat buffer
+    bool RetreatPlanOn(CCircuitUnit* unit,int frame) const;
+    bool RetreatPlanLive(const State& s,int frame) const;
+    void ObserveRetreat(CCircuitUnit* unit,State& s,const springai::AIFloat3& pos,int frame);
+    bool RetreatCovered(const State& s,commander::Point at,bool home) const;
+    // False: the plan is off or no spot is clear; the owner picks as before.
+    bool SharedRetreat(CCircuitUnit* unit,State& s,const char* owner,int frame,springai::AIFloat3& goal);
+    springai::AIFloat3 RetreatLeg(const State& s,const springai::AIFloat3& goal) const;
+    void AdvanceRetreat(CCircuitUnit* unit,State& s,const springai::AIFloat3& pos,int frame);
+    bool RetreatSiteBlocked(CCircuitUnit* unit,const springai::AIFloat3& site) const;
     // KI-756: the engine's cell coverage decides jamming; radius is the
     // nominal disc, only the outer bound of a firing-point search.
     struct JamZone { commander::Point center; float radius; commander::JamCell cell; int cells=0; bool mobile=false; };
