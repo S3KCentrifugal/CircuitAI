@@ -187,7 +187,8 @@ namespace AirProduction {
         // owner 2026-12-29 (Kolmogorov replay: gunships for ground contacts and radar planes for scout waves took
         // every order of the T2 plant from 17 to 28 min): the standing fighter force comes first
         if (advanced && affordable && !AirEconomy::recovery && fighterDef !is null) {
-            @t = StandingFighter(u, fighterDef, homeValue + futureValue);
+            // T1 fighters at home count for part of their metal (settings StandingT1Share)
+            @t = StandingFighter(u, fighterDef, homeValue + futureValue - HomeT1Value(fighter) * (1.0f - Global::RoleSettings::Air::StandingT1Share));
             if (t !is null) return t;
         }
         // owner 2026-12-16 (Salt Reef): a T2 plant finishes its batch of fighters, bombers or
@@ -404,8 +405,19 @@ namespace AirProduction {
     // Enemy air already seen raises it, up to the same maximum.
     int StandingTarget()
     {
-        return AiMin(Global::RoleSettings::Air::StandingFighterMax, AiMax(AirEconomy::HomeTarget(),
-            int(AirEconomy::metal * Global::RoleSettings::Air::StandingFightersPerMetal)));
+        return AiMin(Global::RoleSettings::Air::StandingFighterMax, AiMax(AiMax(AirEconomy::HomeTarget(),
+            AiMin(Global::RoleSettings::Air::StandingFighterMin, int(AirEconomy::metal * 0.6f))), int(AirEconomy::metal * Global::RoleSettings::Air::StandingFightersPerMetal)));
+    }
+    // metal of the home fighters that are not the advanced plant's fighter
+    float HomeT1Value(const string &in fighter)
+    {
+        float value = 0.0f;
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ f = ai.GetTeamUnit(ids[i]);
+            if (f !is null && f.circuitDef.GetName() != fighter && AirOperations::CanEscort(f, false)) value += f.circuitDef.costM;
+        }
+        return value;
     }
     int standingLog = -100000;
     IUnitTask@ StandingFighter(CCircuitUnit@ plant, CCircuitDef@ d, float value)

@@ -446,6 +446,8 @@ int FusionsBeforeAfus = 2;
             // it every other order is a fighter until it is full.
             float StandingFightersPerMetal = 0.28f;
             int StandingFighterMax = 30;
+            int StandingFighterMin = 12;          // two Dragons need about this many; a poor AIR keeps 0.6 per metal of income
+            float StandingT1Share = 0.5f;         // a T1 fighter deals half the damage per metal: 24-33 Valiants filled the force
             int OpeningAirConstructors = 4;   // owner 2026-12-06: was 3 (more air constructors)
             // Owner 2026-12-06 (Forge: no air constructor until 2:15, then 3 for four minutes): the first
             // EarlyAirConstructors right after the opening scout, before the edge scouts; the first-lab crew
