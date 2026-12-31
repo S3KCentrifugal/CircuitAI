@@ -164,6 +164,15 @@ public:
     defense::Claims& GetDefenseClaims() { return defenseClaims; }
     void NuclearWarning(int frame) { nuclearWarning=std::max(nuclearWarning,frame); }
     int LastNuclearWarning() const { return nuclearWarning; }
+    // Enemy nuke detonations on our units (owner 2026-11-24, Moonshine Run): a silo weapon's damage,
+    // counted once per detonation (damage events within 2 s are one) for every allied BARb in the
+    // process; it also stamps the nuclear warning (commander group nuclear demand).
+    void NuclearHit(int frame) {
+        NuclearWarning(frame);
+        if (frame - lastNuclearHit > 2 * FRAMES_PER_SEC) ++nuclearHits;
+        lastNuclearHit = frame;
+    }
+    int GetNuclearHits() const { return nuclearHits; }
 	strategic::Ledger& GetNuclearHistory() { return nuclearHistory; }
 	// Nuke outcomes (owner 2026-11-06): every allied silo's pending launches, struck areas, presumed interceptors.
 	strategic::StrikeLedger& GetNuclearStrikes() { return nuclearStrikes; }
@@ -235,6 +244,8 @@ private:
     CCombatSnapshot combatSnapshot;
     defense::Claims defenseClaims;
     int nuclearWarning=-1000000;
+    int nuclearHits=0;
+    int lastNuclearHit=-1000000;
 public:
 private:
 	strategic::Ledger pulseClaims, nuclearHistory, probeHistory;

@@ -1487,6 +1487,22 @@ CAllyUnit* IBuilderTask::FindSameAlly(CCircuitUnit* builder, const std::vector<U
 	return nullptr;
 }
 
+// Owner 2026-12-30 (Kolmogorov: a FRONT's antinuke order died within a second, its slot "out of the builder's
+// reach", because the script had only tested the walk): the predicate below, for one site, without the
+// commander group's spacing discs. O(known enemy porc) at most, no search.
+bool IBuilderTask::DefenceSiteAllowed(CCircuitAI* circuit, CCircuitUnit* builder, CCircuitDef* def, const AIFloat3& pos)
+{
+	if ((circuit == nullptr) || (builder == nullptr) || (def == nullptr)) return false;
+	CTerrainManager* terrainMgr = circuit->GetTerrainManager();
+	if (!terrainMgr->CanReachAtSafe(builder, pos, builder->GetCircuitDef()->GetBuildDistance())
+		|| !circuit->GetBuilderManager()->IsBuildPositionAllowed(def, pos)
+		|| !circuit->GetCommanderController()->GroupBuildSiteAllowed(builder, def, pos)) return false;
+	CEconomyManager* economyMgr = circuit->GetEconomyManager();
+	const bool porcSite = !builder->GetCircuitDef()->IsRoleComm()
+		&& (economyMgr->IsPorcGuarded(builder) || (def->GetMaxRange() >= PORC_SITE_MIN_RANGE));
+	return !porcSite || (economyMgr->EnemyPorcClearance(pos) >= 0.f);
+}
+
 void IBuilderTask::FindBuildSite(CCircuitUnit* builder, const AIFloat3& pos, float searchRadius)
 {
 	FindFacing(pos);

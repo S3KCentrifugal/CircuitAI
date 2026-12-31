@@ -252,15 +252,16 @@ namespace FrontLayout {
                 aiTerrainMgr.SetLayoutInt(key+".adopted_nano",group);
                 break;
             }
+            ReplaceAntiNukePad(factory);   // after the turrets: they keep first pick of the room
         }
         aiTerrainMgr.SetLayoutInt(key+".unit",factory.id);
         OwnSupportAdmission();
         GenericHelpers::LogUtil("[FrontLayout] factory adopted tier="+tier+" unit="+factory.id+" planned="+planned,1);
     }
 
-    void ReservePocket(const string& in name, const AIFloat3& in seed, int facing) {
+    int ReservePocket(const string& in name, const AIFloat3& in seed, int facing) {
         CCircuitDef@ def = ai.GetCircuitDef(name);
-        if (def is null) return;
+        if (def is null) return -1;
         // Optional pockets never invalidate the productive factory core.
         for (int i=0; i<5; ++i) {
             const AIFloat3 p = LayoutHelpers::Offset(seed, facing, float(i)*32.0f, 0.0f);
@@ -269,13 +270,57 @@ namespace FrontLayout {
                 Global::RoleSettings::Front::FactoryUtilityBlastMargin);
             if(slot>=0) {
                 GenericHelpers::LogUtil("[FrontLayout] utility="+name+" slot="+slot,1);
-                return;
+                return slot;
             }
         }
+        return -1;
+    }
+
+    // The antinuke pad, for systems/construction/silo_antinukes.as (owner 2026-12-30). -1: none, or not for def.
+    int AntiNukeSlot(const CCircuitDef@ def) {
+        if(def is null || aiTerrainMgr.GetLayoutInt(ROOT+".antinuke_def",-1)!=int(def.id)) return -1;
+        return aiTerrainMgr.GetLayoutInt(ROOT+".antinuke_slot",-1);
+    }
+    void SetAntiNukeSlot(const string& in name, int slot) {
+        CCircuitDef@ def=ai.GetCircuitDef(name);
+        aiTerrainMgr.SetLayoutInt(ROOT+".antinuke_def",def is null?-1:int(def.id));
+        aiTerrainMgr.SetLayoutInt(ROOT+".antinuke_slot",slot);
+    }
+
+    // A factory stood off its plan and the pockets went with the plan: a new antinuke pad right away, while the
+    // base still has room (owner 2026-12-30: no FRONT whose lab moved had a site left at 37 min). Nearest first
+    // round the start, on the side away from the enemy, clear of the actual factory's blast. Once per moved
+    // factory: at most 5 rings x 16 spokes.
+    void ReplaceAntiNukePad(CCircuitUnit@ factory) {
+        const string name=UnitHelpers::GetAntiNukeNameForSide(Global::AISettings::Side);
+        CCircuitDef@ def=ai.GetCircuitDef(name);
+        if(def is null || factory is null) return;
+        const int held=AntiNukeSlot(def);
+        if(held>=0 && aiTerrainMgr.GetReservationState(held)>=0) return;
+        const AIFloat3 start=Global::Map::StartPos,goal=ForwardGoal(),lab=factory.GetPos(ai.frame);
+        const int facing=ForwardFacing();
+        const float gx=goal.x-start.x,gz=goal.z-start.z,length=AiMax(1.f,sqrt(gx*gx+gz*gz));
+        const float clear=aiTerrainMgr.GetBuildingBlastRadius(def)+Global::RoleSettings::Front::FactoryUtilityBlastMargin+64.f;
+        for(int ring=2;ring<=6;++ring) for(int k=0;k<16;++k) {
+            const float a=6.2831853f*float(k)/16.f,r=128.f*float(ring);
+            const AIFloat3 p(start.x+cos(a)*r,0.f,start.z+sin(a)*r);
+            if(p.x<96.f || p.z<96.f || p.x>float(AiTerrainWidth())-96.f || p.z>float(AiTerrainHeight())-96.f) continue;
+            if((cos(a)*gx+sin(a)*gz)/length>0.25f || MapHelpers::SqDist(p,lab)<clear*clear) continue;
+            if(!aiTerrainMgr.CanReserveBuilding(def,p,facing)) continue;
+            const int slot=aiTerrainMgr.ReserveIsolatedBuilding(ROOT+".utilities."+name,def,p,facing,ROOT,
+                Global::RoleSettings::Front::FactoryUtilityBlastMargin);
+            if(slot<0) continue;
+            SetAntiNukeSlot(name,slot);
+            GenericHelpers::LogUtil("[FrontLayout] utility="+name+" slot="+slot+" moved to "+int(p.x)+","+int(p.z)+" (factory off its plan)",1);
+            return;
+        }
+        SetAntiNukeSlot(name,-1);
+        GenericHelpers::LogUtil("[FrontLayout] no room for a new antinuke pad (factory off its plan)",1);
     }
 
     void ReserveUtilities(const string& in side, const AIFloat3& in rear, int facing) {
-        ReservePocket(UnitHelpers::GetAntiNukeNameForSide(side), LayoutHelpers::Offset(rear,facing,-288.0f,-160.0f),facing);
+        const string antiNuke=UnitHelpers::GetAntiNukeNameForSide(side);
+        SetAntiNukeSlot(antiNuke, ReservePocket(antiNuke, LayoutHelpers::Offset(rear,facing,-288.0f,-160.0f),facing));
         const string storageName=UnitHelpers::GetEnergyStorageNameForSide(side);
         CCircuitDef@ storage=ai.GetCircuitDef(storageName);
         const float storageOffset=storage is null?288.f:AiMax(288.f,aiTerrainMgr.GetBuildingBlastRadius(storage)+256.f);

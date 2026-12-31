@@ -921,6 +921,11 @@ static bool CTerrainManager_CanReachAtSafe(CTerrainManager* mgr, CCircuitUnit* u
 	return unit != nullptr && mgr->CanReachAtSafe(unit, pos, range);
 }
 
+static bool CCircuitAI_DefenceSiteAllowed(CCircuitAI* circuit, CCircuitUnit* unit, const CCircuitDef* def, const AIFloat3& pos)
+{
+	return IBuilderTask::DefenceSiteAllowed(circuit, unit, const_cast<CCircuitDef*>(def), pos);
+}
+
 static void CCircuitAI_GiveUnits(CCircuitAI* circuit, const CScriptArray* array, int newTeamId)
 {
 	if (array == nullptr) return;
@@ -1797,6 +1802,7 @@ void CInitScript::RegisterMgr()
 	r = engine->RegisterObjectMethod("CTerrainManager", "void ResetLayout()", asMETHOD(CTerrainManager, ResetLayout), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterGlobalFunction("bool AiPreferFactoryFacing(IUnitTask@, int)", asFUNCTION(IBuilderTask_PreferFactoryFacing), asCALL_CDECL); ASSERT(r >= 0);
 	r = engine->RegisterGlobalFunction("bool AiPinReservation(IUnitTask@, int)", asFUNCTION(IBuilderTask_PinReservation), asCALL_CDECL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitAI", "bool DefenceSiteAllowed(CCircuitUnit@, const CCircuitDef@, const AIFloat3& in)", asFUNCTION(CCircuitAI_DefenceSiteAllowed), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitAI", "float GetWindMin() const", asFUNCTION(CCircuitAI_WindMin), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitAI", "float GetWindMax() const", asFUNCTION(CCircuitAI_WindMax), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitAI", "float GetWindCur() const", asFUNCTION(CCircuitAI_WindCur), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);

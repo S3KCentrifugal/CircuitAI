@@ -155,6 +155,10 @@ namespace Factory {
         IUnitTask@ constructor = DefensiveGroups::CurtailConstructor(u,
             T1FactoryLock::GateConstructor(u, DefensiveGroups::ConstructorTask(u), "defgroups"), "defgroups");
         if (constructor !is null) return constructor;
+        // owner, 2026-12-30: enemy nukes seen -> our first mobile antinuke and those promised to allies come before
+        // fort launchers, Brush Guard and the artillery screen (a lab feeding those never reached its order)
+        IUnitTask@ firstMabm = MobileAntiNuke::UrgentTask(u);
+        if (firstMabm !is null) return firstMabm;
         // owner, 2026-12-27: 1 to 3 rocket artillery for the squad facing enemy static artillery, before its fighters (fort_launchers.as)
         IUnitTask@ fortLauncher = FortLaunchers::Produce(u);
         if (fortLauncher !is null) return fortLauncher;
