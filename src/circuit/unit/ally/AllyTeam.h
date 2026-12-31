@@ -254,6 +254,14 @@ private:
 	strategic::MobileAntiMemory mobileAntis;
 	std::unordered_map<const CCircuitDef*, float> mobileAntiCoverage;  // def -> coverage, 0 none
 	void UpdateMobileAntis();
+	void ScanReactorDebris();  // owner 2026-12-30: fusion, AFUS and advanced geo debris, for the lolcannons
+	// owner 2026-12-31: the ground round every enemy structure with a big death blast, kept
+	// from the start of the game; marks what died in its own blast out of sight.
+	void WatchBlasts();
+	struct SWatched { float radius = 0.f, damage = 0.f, edge = 0.f, ring = 0.f; };
+	const SWatched& WatchedOf(const CCircuitDef* cdef);
+	void SampleRing(tier::GroundRing& r) const;
+	std::unordered_map<int, SWatched> watchedDefs;  // def id -> its death blast and ring (ring 0: too small to show)
 	tier::BlastLedger lolBlasts;
 	allied_layout::Reservations layoutReservations;
 	metal_field::Claims metalClaims;

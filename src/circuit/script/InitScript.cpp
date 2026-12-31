@@ -2196,6 +2196,7 @@ void CInitScript::RegisterCSuperTask(asIScriptEngine* engine)
 	// Likely killed (owner 2026-11-12): big death blasts read from the ground at roster structures out of sight
 	r = engine->RegisterObjectMethod("CSuperTask", "void SetTierBlastWatch(float, float, int, int)", asMETHOD(CSuperTask, SetTierBlastWatch), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CSuperTask", "void SetTierBlastDepth(float, float)", asMETHOD(CSuperTask, SetTierBlastDepth), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CSuperTask", "void SetTierDebris(float)", asMETHOD(CSuperTask, SetTierDebris), asCALL_THISCALL); ASSERT(r >= 0);  // reactor debris (owner 2026-12-30)
 	r = engine->RegisterObjectMethod("CSuperTask", "void SetTierShields(int, int, int, float, bool)", asMETHOD(CSuperTask, SetTierShields), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CSuperTask", "void SetTierDwell(const CCircuitDef@, float, float)", asMETHOD(CSuperTask, SetTierDwell), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CSuperTask", "void SetTierChain(bool)", asMETHOD(CSuperTask, SetTierChain), asCALL_THISCALL); ASSERT(r >= 0);

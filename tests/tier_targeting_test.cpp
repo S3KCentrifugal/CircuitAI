@@ -178,8 +178,61 @@ void test_drop_line_follows_the_engine_crater()
     assert(std::abs(ExpectedRingDepth(640.f, 10600.f, 192.f, 200.f, 2.8f) - 4.4f) < 0.2f);   // Forge v2.3
 }
 
+DebrisSite Debris(float x, float z, float radius, int frame, int def, int feature, bool heap)
+{
+    DebrisSite d;
+    d.x = x; d.z = z; d.radius = radius; d.frame = frame; d.defId = def; d.featureId = feature; d.heap = heap;
+    return d;
+}
+void test_debris_names()
+{
+    bool heap = false;
+    assert(DebrisOf("legfus_dead", heap) == "legfus" && !heap);
+    assert(DebrisOf("armafus_heap", heap) == "armafus" && heap);
+    assert(DebrisOf("tree_01", heap) == "" && DebrisOf("_dead", heap) == "");
+    assert(IsReactorName("corageo") && IsReactorName("armckfus") && !IsReactorName("armgeo") && !IsReactorName("armllt"));
+}
+void test_debris_strikes_off_what_was_seen_before_it()
+{
+    std::vector<DebrisSite> sites;
+    assert(AddDebris(sites, Debris(3480.f, 8016.f, 240.f, 1000, 7, 1, true)));
+    // the twin fusion 80 away, last seen before the debris: dead, whatever it is
+    assert(DebrisOver(sites, 3400.f, 8016.f, 900, 300.f) == 0);
+    // seen after it: alive, or rebuilt
+    assert(DebrisOver(sites, 3400.f, 8016.f, 1000, 300.f) == -1);
+    assert(DebrisOver(sites, 3400.f, 8016.f, 1500, 300.f) == -1);
+    // the site: the floor, or the reactor's own blast when wider
+    assert(DebrisOver(sites, 3480.f, 8310.f, 900, 300.f) == 0 && DebrisOver(sites, 3480.f, 8320.f, 900, 300.f) == -1);
+    AddDebris(sites, Debris(9000.f, 9000.f, 640.f, 1200, 8, 2, false));
+    assert(DebrisOver(sites, 9000.f, 9600.f, 1100, 300.f) == 1);
+}
+void test_debris_outlives_its_feature_and_a_new_death_counts_again()
+{
+    std::vector<DebrisSite> sites;
+    AddDebris(sites, Debris(0.f, 0.f, 240.f, 1000, 7, 1, false));
+    sites[0].present = false;                                    // the wreck is gone since the last scan ...
+    assert(!AddDebris(sites, Debris(10.f, 0.f, 240.f, 5000, 7, 2, true)));   // ... shot down to its heap: no new death
+    assert(sites.size() == 1 && sites[0].frame == 1000 && sites[0].heap && sites[0].present);
+    assert(DebrisOver(sites, 0.f, 0.f, 3000, 300.f) == -1);      // rebuilt and scouted at 3000: still a target
+    sites[0].present = false;                                    // reclaimed: the site stays struck off
+    assert(DebrisOver(sites, 0.f, 0.f, 900, 300.f) == 0);
+    assert(AddDebris(sites, Debris(0.f, 0.f, 240.f, 8000, 7, 3, false)));    // the rebuilt one died too
+    assert(DebrisOver(sites, 0.f, 0.f, 3000, 300.f) == 1);
+}
+
+void test_a_new_blast_is_scouted_once_by_a_cannon_in_reach()
+{
+    std::vector<BlastSite> fresh = {{0.f, 0.f, 100}, {500.f, 0.f, 200}, {9000.f, 0.f, 300}};
+    BlastSite out;
+    assert(!ClaimBlast(fresh, 0.f, 5000.f, 1000.f, out) && fresh.size() == 3);   // out of reach: left for another cannon
+    assert(ClaimBlast(fresh, 0.f, 0.f, 1000.f, out) && out.frame == 200);        // the newest in reach ...
+    assert(fresh.size() == 1 && fresh[0].frame == 300);                          // ... takes the older one with it
+    assert(!ClaimBlast(fresh, 0.f, 0.f, 1000.f, out));                           // no second package
+}
+
 int main()
 {
+    test_a_new_blast_is_scouted_once_by_a_cannon_in_reach();
     test_first_candidate_is_taken();
     test_lower_tier_wins_whatever_the_cost_and_distance();
     test_current_target_is_kept_inside_its_tier();
@@ -194,6 +247,9 @@ int main()
     test_ring_blast_needs_enough_sunk_points();
     test_likely_killed_target_falls_below_live_tiers();
     test_drop_line_follows_the_engine_crater();
+    test_debris_names();
+    test_debris_strikes_off_what_was_seen_before_it();
+    test_debris_outlives_its_feature_and_a_new_death_counts_again();
     std::cout << "tier_targeting_test: PASS\n";
     return 0;
 }

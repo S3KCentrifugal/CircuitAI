@@ -44,10 +44,10 @@ def prepare(args):
         f'local START0, START1 = {{{west[0]},{west[1]}}}, {{{east[0]},{east[1]}}}'))
     cmd = [sys.executable, str(HERE/'playtest.py')]
     subprocess.run(cmd + ['stage', '--dir', str(directory), '--dll', str(args.dll), '--data', str(args.data),
-        '--engine', 'recoil_2026.07.04', '--game', args.game, '--map', args.map, '--map-file', str(starts),
-        '--role', 'TECH', '--roles', 'TECH', '--side', 'armada', '--others', 'none', '--bonus', '0',
+        '--engine', args.engine, *(['--game', args.game] if args.game else []), '--map', args.map, '--map-file', str(starts),
+        '--role', 'TECH', '--roles', 'TECH', '--side', 'armada', '--others', 'none', '--bonus', '50',
         '--modoption', 'experimentalextraunits=1', '--modoption', 'allowunitcontrolwidgets=1',
-        '--modoption', 'allowuserwidgets=1', '--speed', '20', '--minutes', str(args.minutes), '--headless',
+        '--modoption', 'allowuserwidgets=1', '--speed', '10', '--minutes', str(args.minutes), '--headless',
         '--ai-option', 'profile=experimental_balanced', '--extra-widget', str(widget)], check=True)
     staged = directory/'AI/Skirmish/BARbTest/test'
     setup = staged/'script/src/setup.as'
@@ -75,7 +75,12 @@ def prepare(args):
         s = path.read_text()
         assert s.count('float BlastMinRadius = 200.0f;') == 1
         path.write_text(s.replace('float BlastMinRadius = 200.0f;', 'float BlastMinRadius = 0.0f; // control: off'))
-    manifest = {'blast_off': args.blast_off, 'depth_scale': args.depth_scale, 'dll_sha256': hashlib.sha256(args.dll.read_bytes()).hexdigest(),
+    if args.debris_off:
+        path = staged/'script/src/settings/shared/lolcannon.as'
+        s = path.read_text()
+        assert s.count('float DebrisSiteRadius = 300.0f;') == 1
+        path.write_text(s.replace('float DebrisSiteRadius = 300.0f;', 'float DebrisSiteRadius = 0.0f; // control: off'))
+    manifest = {'debris_off': args.debris_off, 'blast_off': args.blast_off, 'depth_scale': args.depth_scale, 'dll_sha256': hashlib.sha256(args.dll.read_bytes()).hexdigest(),
         'source_data': str(args.data.resolve())}
     (directory/'blastkill-fixture.json').write_text(json.dumps(manifest, indent=2))
     checks = {
@@ -90,7 +95,7 @@ def prepare(args):
         ],
     }
     if not args.blast_off:
-        checks['expect'].append({'key': 'marked', 'pattern': r'TIER: team=0 .* likely killed', 'scope': 'any', 'by_minute': args.minutes})
+        checks['expect'].append({'key': 'marked', 'pattern': r'CRATER: allyteam=0 .* likely killed', 'scope': 'any', 'by_minute': args.minutes})
     (directory/'fixture-checks.json').write_text(json.dumps(checks, indent=2))
     return cmd, directory
 
@@ -122,7 +127,7 @@ def analyse(directory):
             if role in expected_dead or role in ('A', 'F'):
                 died.setdefault(uid, killed_at)
     marks = []
-    for m in re.finditer(r'TIER: team=0 frame=(\d+) \S+: (\w+)\((\d+)\) at \(\S+\) likely killed(:| with it)', text):
+    for m in re.finditer(r'CRATER: allyteam=0 frame=(\d+) (\w+)\((\d+)\) at \(\S+\) likely killed(:| with it)', text):
         frame, name, uid = int(m.group(1)), m.group(2), int(m.group(3))
         death = died.get(uid)
         marks.append({'unit': uid, 'role': roles.get(uid, '?'), 'def': name, 'frame': frame, 'died': death,
@@ -136,7 +141,7 @@ def analyse(directory):
     result = {'roles': {str(k): v for k, v in roles.items()}, 'killed_A_frame': killed_at,
         'deaths': {str(k): v for k, v in died.items()}, 'marks': marks,
         'wasted_dwells_on_dead_images': wasted, 'false_marks': sum(1 for x in marks if x['verdict'] != 'ok'),
-        'seen_again': re.findall(r'TIER: team=0 .* seen again .*', text),
+        'seen_again': re.findall(r'CRATER: allyteam=0 .* seen again .*', text),
         'seen_empty': [{'def': d, 'unit': int(u), 'role': roles.get(int(u), '?')} for d, u in seen_empty],
         'targets': targets}
     result['guns'] = sorted({t['gun'] for t in targets})
@@ -153,17 +158,22 @@ def main():
     parser.add_argument('--map', default='Proving Grounds v1.0', help='deformable; west and east AI spots 6,600+ apart')
     parser.add_argument('--blast-off', action='store_true', help='control: BlastMinRadius 0')
     parser.add_argument('--depth-scale', type=float, default=None, help='override BlastDepthScale (0: the floor only)')
-    parser.add_argument('--game', default='Beyond All Reason test-31836-b250a16')
+    parser.add_argument('--game', default=None, help='default: the newest installed')
+    parser.add_argument('--engine', default='recoil_2026.09.03')
+    parser.add_argument('--stage-only', action='store_true', help='stage and patch only; launch with BAR/scripts/headless-slot.ps1')
+    parser.add_argument('--debris-off', action='store_true', help='control: DebrisSiteRadius 0')
     parser.add_argument('--analyse-only', action='store_true')
     args = parser.parse_args()
     if args.analyse_only:
         print(json.dumps(analyse(args.dir.resolve()), indent=2))
         return 0
     cmd, directory = prepare(args)
+    if args.stage_only:
+        return 0
     started = time.monotonic()
     result = None
     try:
-        subprocess.run(cmd+['launch', '--dir', str(directory), '--engine', 'recoil_2026.07.04', '--headless'], check=True)
+        subprocess.run(cmd+['launch', '--dir', str(directory), '--engine', args.engine, '--headless'], check=True)
         result = subprocess.run(cmd+['watch', '--dir', str(directory), '--minutes', str(args.minutes),
             '--checks', str(directory/'fixture-checks.json'), '--wall-minutes', '15', '--play-decided'])
         return result.returncode
