@@ -1033,7 +1033,7 @@ namespace LrpcBlock {
         const int porc = aiBattle.EnemyStaticCovering(LolCannonClear::site, Global::LolCannon::SitePorcMargin, Global::LolCannon::SitePorcMaxRange);
         const string unsafe = SiteSafety::Unsafe(LolCannonClear::site, Home());
         if (porc < 0 && unsafe.length() == 0 && LolCannonClear::Busy()) return;
-        LolCannonClear::End(porc >= 0 ? "enemy porc reaches it: " + aiBattle.DescribeEnemy(porc) : (unsafe.length() > 0 ? unsafe : "blockers gone or time up"));
+        LolCannonClear::End(porc >= 0 ? "enemy porc reaches it: " + aiBattle.DescribeEnemy(porc) : (unsafe.length() > 0 ? unsafe : LolCannonClear::Over()));
         LolCannonClear::ReleaseProtection();
         bool ok = false;
         CCircuitDef@ gun = Def(GUN);

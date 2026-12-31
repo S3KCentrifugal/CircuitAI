@@ -129,7 +129,7 @@ namespace AllyClear {
         // An offer can arrive before UnitGiven. Admit only an eligible blocker,
         // and remember the first owned identity for the lifetime of this request.
         const string name = u.circuitDef.GetName();
-        if (IsLolKey(r.key) ? !LolCannonClear::KeyKind(r.key, name)
+        if (IsLolKey(r.key) ? !LolCannonClear::GiftKind(r.key, name)
             : IsGantryKey(r.key) ? !FrontGantryClear::Kind(name)
             : IsFrontKey(r.key) ? !GantryFrontKind(name) : !(Allowed(name) || T3Eligible(r.key, name))) return null;
         r.received.set("" + id, @u);
@@ -162,6 +162,7 @@ namespace AllyClear {
         r.key = key; r.centre = centre; r.sent = ai.frame;
         r.replyUntil = ai.frame + int(Global::Team::AllyClearReplySeconds) * SECOND;
         r.reclaimUntil = r.replyUntil + int(Global::Team::AllyClearReclaimSeconds) * SECOND;
+        if (IsLolKey(key)) r.reclaimUntil = AiMax(r.reclaimUntil, ai.frame + Global::LolCannon::ClearAllySeconds * SECOND);
         reqs.set(key, @r);
         AiSendMessage(Prefix + "request|" + key + "|" + int(centre.x) + "|" + int(centre.z) + "|" + int(halfX) + "|" + int(halfZ));
         GenericHelpers::LogUtil("[AllyClear] asked the allied SMRTBARbs to clear " + key + " at (" + int(centre.x) + "," + int(centre.z)

@@ -512,6 +512,9 @@ namespace LolCannon {
     // block of ours, standing or going up (three live-size games gave away 42 of them)
     bool KeepBlockTurrets = true;
     int ClearRoundSeconds = 120;    // a round's reclaims are given up after this
+    // 2026-12-31: a site is not clear while a building an ally gave us for it still stands: the round goes on past
+    // ClearRoundSeconds as long as one of them went within the last ClearRoundSeconds, up to this (120: as before)
+    int ClearAllySeconds = 300;
     int ClearMaxRounds = 4;         // rounds per cannon
     int ClearCrewPerBlocker = 3;    // crew members on one blocker's reclaim
     // Position rule (where, not what; owner 2026-11-18): T2 pop-up porc (Pit Bull, Scorpion, Chimera)

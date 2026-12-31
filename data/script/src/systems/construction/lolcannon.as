@@ -2459,7 +2459,7 @@ namespace LolCannon {
         LolCannonClear::Tick(crewCount[STARTER] + crewCount[AIR] + crewCount[STORE] + crewCount[GROUND]);
         const int porc = PorcOver(LolCannonClear::site);
         if (porc < 0 && LolCannonClear::Busy()) return;
-        LolCannonClear::End(porc >= 0 ? "enemy porc reaches it: " + aiBattle.DescribeEnemy(porc) : "blockers gone or time up");
+        LolCannonClear::End(porc >= 0 ? "enemy porc reaches it: " + aiBattle.DescribeEnemy(porc) : LolCannonClear::Over());
         lastRoundEnd = ai.frame;
         // End aborts reclaim tasks while the lease still protects against idle
         // builder callbacks. Transfer to exact gun/support slots synchronously;
