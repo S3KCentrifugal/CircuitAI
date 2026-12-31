@@ -111,6 +111,8 @@ namespace ReactorRecovery {
         return null;
     }
 
+    // No more T1 air constructors than the ordinary target until the fusion stands (same game: 11 became 61).
+    bool HoldsAirConstructors() { return phase == FUSION && TechForward::T1AirCons() >= Global::RoleSettings::Tech::T1AirConstructorTarget; }
     int PlantFrames() {
         array<string> names = PlantNames();
         int n = 0;
@@ -134,7 +136,15 @@ namespace ReactorRecovery {
     bool EnergyUnder(float income) { return ai.frame < since + 10 * SECOND || Economy::GetMinEnergyIncomeLast10s() < income; }
     // Upkeep eats what is left: a frame that costs energy hardly moves, a solar does (headless 12-30: the last
     // constructor stood 2 minutes on each mex at +75 energy, 60 of it used by the advanced mexes).
-    bool Starved() { return phase == FUSION && EnergyUnder(Global::RoleSettings::Tech::ReactorRecoveryPlantEnergyIncome); }
+    // The upkeep can be higher than the gates (headless 12-30: 780 for extractors, a targeting facility and a juno;
+    // the lab stood at 0 % for 5 minutes at +250 to +700): with the energy bank empty and metal for solars in the
+    // bank they go on, up to ReactorRecoveryDryEnergyIncome.
+    bool Dry() {
+        CCircuitDef@ d = SolarDef();
+        return d !is null && aiEconomyMgr.energy.current < 0.05f * aiEconomyMgr.energy.storage && aiEconomyMgr.metal.current >= 4.0f * d.costM
+            && EnergyUnder(Global::RoleSettings::Tech::ReactorRecoveryDryEnergyIncome);
+    }
+    bool Starved() { return phase == FUSION && (EnergyUnder(Global::RoleSettings::Tech::ReactorRecoveryPlantEnergyIncome) || Dry()); }
     // eco_recovery.as leaves this builder to the solars
     bool WantsForSolar(CCircuitUnit@ u) {
         CCircuitDef@ d = SolarDef();
@@ -146,7 +156,7 @@ namespace ReactorRecovery {
         if (d is null || !u.circuitDef.CanBuild(d)) return null;
         IBuilderTask@ cur = cast<IBuilderTask>(u.task);
         if (cur !is null && !cur.IsDead() && cur.buildDef is d) return u.task;
-        if (!EnergyUnder(Global::RoleSettings::Tech::ReactorRecoverySolarEnergyIncome) || ai.frame < solarRetry
+        if ((!EnergyUnder(Global::RoleSettings::Tech::ReactorRecoverySolarEnergyIncome) && !Dry()) || ai.frame < solarRetry
             || solarHands >= Global::RoleSettings::Tech::ReactorRecoverySolars) return null;
         if (d.maxThisUnit <= d.count) d.maxThisUnit = d.count + 1;
         if (!d.IsAvailable(ai.frame)) return null;
@@ -241,7 +251,11 @@ namespace ReactorRecovery {
             || (phase == FUSION && PlantNames().find(d.GetName()) >= 0));
     }
     // The metal and energy go to the T2 plant, then the fusion: no new turret once enough stand in its reach.
+    // Without a T2 constructor any turrets on the map count: headless 12-30, 47 new turrets (150,000 energy) went up
+    // while the first T2 constructor (11,000) waited 9 minutes in its plant.
     bool HoldsTurrets() {
+        if (NeedsT2Builder() && Layout::nano !is null
+            && TechBuild::FinishedOf(Layout::nano.GetName()) >= Global::RoleSettings::Tech::ReactorRecoveryFusionTurrets) return true;
         return phase == FUSION && turretsHere >= Global::RoleSettings::Tech::ReactorRecoveryFusionTurrets
             && (Pending(ai.GetCircuitDef(FusionName())) > 0 || PlantFrames() > 0);
     }

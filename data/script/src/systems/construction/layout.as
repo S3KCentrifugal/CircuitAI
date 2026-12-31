@@ -2579,6 +2579,7 @@ namespace Layout {
 
     bool TurretsCapped()
     {
+        if (ReactorRecovery::HoldsTurrets()) return true;   // owner 2026-12-30: every reactor is lost
         string why;
         return TurretsInFlight() >= TurretsAllowed(why);
     }

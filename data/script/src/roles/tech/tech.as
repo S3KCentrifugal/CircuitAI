@@ -1098,6 +1098,9 @@ namespace RoleTech
 		string side = UnitHelpers::GetSideForUnitName(facDef.GetName());
 		const AIFloat3 pos = u.GetPos(ai.frame);
 		float metalIncome = Economy::GetMinMetalIncomeLast10s();
+        // owner 2026-12-30: every reactor is lost: the energy is for the T2 constructor and the fusion (reactor_recovery.as)
+        if (facDef.GetName() == UnitHelpers::GetT1AirPlantForSide(side) && ReactorRecovery::HoldsAirConstructors())
+            return aiFactoryMgr.Enqueue(TaskS::Wait(false, 3 * SECOND));
         if(FrontlineEngineering::active && EngineeringReplacements::BaseEmergency()
             && UnitHelpers::IsT2BotLab(facDef.GetName())) {
             // Preserve the native combat selector, but close released workforce
