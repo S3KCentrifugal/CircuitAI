@@ -631,6 +631,58 @@ std::vector<AIFloat3> CBattleAnalysis::GetTerrainRoute(const AIFloat3& from, con
     return result;
 }
 
+float CBattleAnalysis::GetLandRouteLength(const AIFloat3& from, const AIFloat3& to, int cls)
+{
+    EnsureGrid();
+    if (!laneTerrain) CaptureLaneRequest(1, 0.f, 0.f, 1.f, 0.f, 1.f, 0);
+    const auto inside = [this](const AIFloat3& p) {
+        return std::isfinite(p.x) && std::isfinite(p.z) && p.x >= 0 && p.z >= 0 && p.x < gw * cellSize && p.z < gh * cellSize;
+    };
+    if (!laneTerrain || !inside(from) || !inside(to) || cls < 0 || cls >= _LANE_CLASSES_) return -1.f;
+    const int origin = Cell(from), goal = Cell(to);
+    if (!laneTerrain->pass[cls][origin] || !laneTerrain->pass[cls][goal]) return -1.f;
+    SRouteField* field = nullptr;
+    SRouteField* oldest = &routeFields[0];
+    for (SRouteField& f : routeFields) {
+        if (f.goal == goal && f.cls == cls) { field = &f; break; }
+        if (f.used < oldest->used) oldest = &f;
+    }
+    if (field == nullptr) {
+        field = oldest;
+        const Grid flat(height.size(), 1.f);
+        Grid distance;
+        lane::Solver(*laneTerrain, laneSettings).DijkstraMulti({goal}, flat, cls, nullptr, distance, field->next, true, 0.f,
+            nullptr, 0.f, true);
+        field->goal = goal; field->cls = cls;
+    }
+    field->used = ++routeFieldUse;
+    if (origin != goal && field->next[origin] < 0) return -1.f;
+    AIFloat3 last = from; last.y = 0.f;
+    float length = 0.f;
+    int at = origin;
+    for (size_t step = 0; step < height.size(); ++step) {
+        const AIFloat3 p = CellPos(at);
+        length += std::sqrt(last.SqDistance2D(p));
+        last = p;
+        if (at == goal) {
+            length += std::sqrt(last.SqDistance2D(to));
+            static const bool verify = std::getenv("CIRCUIT_VERIFY_POINT_ROUTES") != nullptr;
+            if (verify) {
+                const auto route = GetTerrainRoute(from, to, cls, 1.f, 1.f, 0.f, 1e9f);
+                float expected = route.empty() ? -1.f : std::sqrt(from.SqDistance2D(route.front()));
+                for (size_t i = 1; i < route.size(); ++i) expected += std::sqrt(route[i].SqDistance2D(route[i - 1]));
+                if (!route.empty()) expected += std::sqrt(route.back().SqDistance2D(to));
+                circuit->LOG("[RouteLength] cls=%i %.3f expected %.3f%s", cls, length, expected,
+                    std::fabs(length - expected) > 0.01f ? " [INVARIANT] INV-176 land route length differs from the point route" : "");
+            }
+            return length;
+        }
+        at = field->next[at];
+        if (at < 0) break;
+    }
+    return -1.f;
+}
+
 std::vector<AIFloat3> CBattleAnalysis::GetDistributedRoute(const AIFloat3& from,const AIFloat3& to,
         const AIFloat3& axisFrom,const AIFloat3& axisTo,int cls,float share,int seats,
         float tolerance,float spacingWeight,float resourceWeight,float depthWeight) {

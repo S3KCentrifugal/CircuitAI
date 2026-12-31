@@ -1,7 +1,7 @@
 // Land route length and travel time (owner 2026-12-08: "check whether recruiting/answering FRONTs are
 // pruned when cut off by water or mountains, or when the land route is so long they'd arrive too late").
 //
-// Mechanism: the native lane grid point route (aiBattle.GetTerrainRoute, 64-elmo cells, the movement class's
+// Mechanism: the native lane grid point route (aiBattle.GetLandRouteLength, 64-elmo cells, the movement class's
 // static passability; threat weight 0 and no water ceiling, so only terrain decides). The route's length is
 // the sum of its cell-to-cell steps; travel seconds = length / a unit's speed (CCircuitDef.GetSpeed, elmos/s).
 // The engine's own Pathing_getApproximateLength was rejected: it runs a full engine path search on the sim
@@ -11,20 +11,18 @@
 // quantised (start positions to whole elmos as the roster carries them, the site to its Bucket centre) and
 // the lane terrain is the same on every AI, so every AI computes the same lengths.
 //
-// Cost: one Dijkstra on the lane grid (O(G log G), G = map cells / 4096) per (class, from, bucket) pair,
-// cached CacheSeconds; the solver also keeps its own exact-route cache. Callers ask once per seat per
-// emergency or admission pass, so at most (FRONT seats x classes) solves per new site bucket.
+// Cost: one Dijkstra on the lane grid (O(G log G), G = map cells / 4096) per new (class, site bucket), shared by
+// every seat that asks for that site. The lane terrain is built once a game, so a length is kept for good (perf
+// 2026-12-30: a two-minute cache with one search per seat was 12% of all script time).
 #include "../../global.as"
 #include "../../helpers/units/unit_helpers.as"
 #include "lanes.as"
 
 namespace LandRoute {
     const float Bucket = 256.0f;        // site quantisation, elmos
-    const int CacheSeconds = 120;
     const float NONE = -1.0f;           // no land route (cut off by water or cliffs)
     const float UNKNOWN = -2.0f;        // an endpoint has no passable ground nearby: cannot tell
     dictionary lengths;                 // "cls:fx:fz:tx:tz" -> double length
-    dictionary frames;                  // same key -> int frame computed
 
     AIFloat3 Whole(const AIFloat3 &in p) { return AIFloat3(float(int(p.x)), 0.0f, float(int(p.z))); }
     AIFloat3 BucketCentre(const AIFloat3 &in p) {
@@ -59,23 +57,13 @@ namespace LandRoute {
     }
     float Compute(const AIFloat3 &in from, const AIFloat3 &in to, int cls) {
         const string key = "" + cls + ":" + int(from.x) + ":" + int(from.z) + ":" + int(to.x) + ":" + int(to.z);
-        int64 at = -1;   // numeric dictionary values are int64 (an int out-argument can read garbage)
-        if (frames.get(key, at) && int64(ai.frame) - at < int64(CacheSeconds * SECOND)) {
-            double v = 0.0; lengths.get(key, v); return float(v);
-        }
-        if (lengths.getSize() > 512) { lengths.deleteAll(); frames.deleteAll(); }
+        double known = 0.0;
+        if (lengths.get(key, known)) return float(known);
+        if (lengths.getSize() > 8192) lengths.deleteAll();
         float result = UNKNOWN;
         const AIFloat3 a = Snap(from, cls), b = Snap(to, cls);
-        if (a.x >= 0.0f && b.x >= 0.0f) {
-            array<AIFloat3>@ r = aiBattle.GetTerrainRoute(a, b, cls, 1.0f, 1.0f, 0.0f, 1.0e9f);
-            if (r is null || r.length() == 0) result = NONE;
-            else {
-                result = sqrt(a.SqDistance2D(r[0]));
-                for (uint i = 1; i < r.length(); ++i) result += sqrt(r[i].SqDistance2D(r[i-1]));
-                result += sqrt(r[r.length()-1].SqDistance2D(b));
-            }
-        }
-        lengths.set(key, double(result)); frames.set(key, int64(ai.frame));
+        if (a.x >= 0.0f && b.x >= 0.0f) result = aiBattle.GetLandRouteLength(a, b, cls);   // -1 = NONE
+        lengths.set(key, double(result));
         return result;
     }
     // The lane class a lab's ground units move as (vehicles LAND, every other ground lab BOT).

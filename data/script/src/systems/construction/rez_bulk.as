@@ -31,11 +31,6 @@ namespace RezBulk {
     }
     string P(const AIFloat3 &in p) { return "" + int(p.x) + "," + int(p.z); }
 
-    bool IsRez(const CCircuitDef@ d) {
-        if (names.length() == 0) names = UnitHelpers::GetAllRezBots();
-        return d !is null && names.find(d.GetName()) >= 0;
-    }
-
     bool Idle(CCircuitUnit@ u) {
         IUnitTask@ t = u.task;
         return t is null || t.GetType() == int(Task::Type::IDLE);
@@ -59,10 +54,18 @@ namespace RezBulk {
         if (ai.frame < nextTick) return;   // the census also runs with Enabled=false (A/B baseline)
         nextTick = ai.frame + SECOND;
         array<CCircuitUnit@> bots;
-        array<Id>@ ids = ai.GetOwnedUnitIds();
+        if (names.length() == 0) names = UnitHelpers::GetAllRezBots();
+        array<Id> ids, some;   // the rez bots alone, in unit id order (perf 2026-12-30: this read every unit we own)
+        for (uint n = 0; n < names.length(); ++n) {
+            CCircuitDef@ d = ai.GetCircuitDef(names[n]);
+            if (d is null) continue;
+            ai.GetOwnedUnitIdsForDef(d, some);
+            for (uint i = 0; i < some.length(); ++i) ids.insertLast(some[i]);
+        }
+        ids.sortAsc();
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (u is null || u.circuitDef is null || u.GetBuildProgress() < 1.0f || !IsRez(u.circuitDef)) continue;
+            if (u is null || u.circuitDef is null || u.GetBuildProgress() < 1.0f) continue;
             bots.insertLast(u);
         }
         botSeconds += int(bots.length());

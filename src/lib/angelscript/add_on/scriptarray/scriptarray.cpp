@@ -44,6 +44,7 @@ struct SArrayCache
 	asIScriptFunction *eqFunc;
 	int cmpFuncReturnCode; // To allow better error message in case of multiple matches
 	int eqFuncReturnCode;
+	bool isString; // SMRT: array<string>, compared directly instead of through a script call per element
 };
 
 // We just define a number here that we assume nobody else is using for
@@ -1331,6 +1332,15 @@ int CScriptArray::Find(asUINT startAt, const void *value) const
 		}
 	}
 
+	if( cache && cache->isString )
+	{
+		const string &wanted = *reinterpret_cast<const string*>(value);
+		for( asUINT i = startAt, n = GetSize(); i < n; i++ )
+			if( *reinterpret_cast<const string*>(At(i)) == wanted )
+				return (int)i;
+		return -1;
+	}
+
 	asIScriptContext *cmpContext = 0;
 	bool isNested = false;
 
@@ -1894,6 +1904,9 @@ void CScriptArray::Precache()
 		cache->eqFuncReturnCode = asNO_FUNCTION;
 	if( cache->cmpFunc == 0 && cache->cmpFuncReturnCode == 0 )
 		cache->cmpFuncReturnCode = asNO_FUNCTION;
+
+	cache->isString = subType && !(subTypeId & asTYPEID_OBJHANDLE) && cache->eqFunc && cache->eqFunc->GetFuncType() == asFUNC_SYSTEM
+		&& strcmp(subType->GetName(), "string") == 0;
 
 	// Set the user data only at the end so others that retrieve it will know it is complete
 	objType->SetUserData(cache, ARRAY_CACHE);

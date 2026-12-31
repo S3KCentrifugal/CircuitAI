@@ -1827,42 +1827,27 @@ namespace UnitHelpers {
         return "";
     }
 
-    // Perhaps replace array loops with hashtable lookup in future - Centrifugal
+    // Plain name compares, no list built per call: loops over all our units ask these for every unit (perf 2026-12-30).
+    // Keep in step with the GetAll... lists above.
     bool IsT1BotLab(const string &in unitName)
     {
-        array<string> labs = GetAllT1BotLabs();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armlab" || unitName == "corlab" || unitName == "leglab";
     }
 
     bool IsT2BotLab(const string &in unitName)
     {
-        array<string> labs = GetAllT2BotLabs();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armalab" || unitName == "coralab" || unitName == "legalab";
     }
 
     // Vehicle labs
     bool IsT1VehicleLab(const string &in unitName)
     {
-        array<string> labs = GetAllT1VehicleLabs();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armvp" || unitName == "corvp" || unitName == "legvp";
     }
 
     bool IsT2VehicleLab(const string &in unitName)
     {
-        array<string> labs = GetAllT2VehicleLabs();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armavp" || unitName == "coravp" || unitName == "legavp";
     }
 
     bool IsT2Mex(const string &in name) {
@@ -1872,10 +1857,7 @@ namespace UnitHelpers {
     // Aircraft plants
     bool IsT1AircraftPlant(const string &in unitName)
     {
-        array<string> labs = GetAllT1AircraftPlants();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
+        if (unitName == "armap" || unitName == "corap" || unitName == "legap") return true;
         // Trace unexpected names to help diagnose misconfig
         GenericHelpers::LogUtil("[UnitHelpers] IsT1AircraftPlant: '" + unitName + "' not in T1 list", 5);
         return false;
@@ -1980,58 +1962,34 @@ namespace UnitHelpers {
 
     bool IsT2AircraftPlant(const string &in unitName)
     {
-        array<string> labs = GetAllT2AircraftPlants();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armaap" || unitName == "coraap" || unitName == "legaap";
     }
 
     // Shipyards (sea)
     bool IsT1Shipyard(const string &in unitName)
     {
-        array<string> labs = GetAllT1Shipyards();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armsy" || unitName == "corsy" || unitName == "legsy";
     }
 
     bool IsT2Shipyard(const string &in unitName)
     {
-        array<string> labs = GetAllT2Shipyards();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armasy" || unitName == "corasy" || unitName == "legadvshipyard";
     }
 
     // Hover factories
     bool IsT1HoverPlant(const string &in unitName)
     {
-        array<string> labs = GetAllT1HoverPlants();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armhp" || unitName == "corhp" || unitName == "leghp";
     }
 
     bool IsFloatingHoverPlant(const string &in unitName)
     {
-        array<string> labs = GetAllFloatingHoverPlants();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armfhp" || unitName == "corfhp" || unitName == "legfhp";
     }
 
     bool IsSeaplanePlatform(const string &in unitName)
     {
-        array<string> labs = GetAllSeaplanePlatforms();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armplat" || unitName == "corplat" || unitName == "legsplab";
     }
 
     // Experimental Gantry (T3) helpers

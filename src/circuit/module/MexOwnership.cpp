@@ -1189,12 +1189,18 @@ void CEconomyManager::RebuildMexTerritory() {
     // D-358: the corridor table arrives from the field job a few seconds into
     // the game; a new table rebuilds the partition once.
     std::shared_ptr<const field::SModel> fieldModel = circuit->GetGameAttribute()->GetFieldService().GetModel();
-    if (!mexTerritoryDirty && mexResolvedRevision == data->heightRevision && mexResolved.size() == spots.size()
+    // Any crater publishes a new height revision (every 10 s in a battle) and rebuilt every field here, for the
+    // territory overlay alone (perf 2026-12-30). After the opening window the ground is read again once a minute, on
+    // the same minute for every ally so they keep resolving alike.
+    const int heightMinute = circuit->GetLastFrame() / (60 * FRAMES_PER_SEC);
+    const bool heightCurrent = mexResolvedRevision == data->heightRevision || (!landWindow && mexResolvedMinute == heightMinute);
+    if (!mexTerritoryDirty && heightCurrent && mexResolved.size() == spots.size()
         && mexResolvedClusters == clusters.size() && mexResolvedLandWindow == landWindow && mexResolvedTheatreWindow == theatreWindow
         && mexField == fieldModel) return;
     mexTerritoryDirty = false;
     ++mexRebuildCount;  // D-485: orphan lane cache
     mexResolvedRevision = data->heightRevision;
+    mexResolvedMinute = heightMinute;
     mexResolvedClusters = clusters.size();
     mexResolvedLandWindow = landWindow;
     mexResolvedTheatreWindow = theatreWindow;

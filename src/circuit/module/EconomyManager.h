@@ -700,6 +700,7 @@ private:
 	bool mexTerritoryDirty = true;
 	bool mexResolvedLandWindow = false, mexResolvedTheatreWindow = false;
 	std::uint64_t mexResolvedRevision = 0;
+	int mexResolvedMinute = -1;  // game minute of the last rebuild
 	std::size_t mexResolvedClusters = 0;
 	int mexTheatreUntil = -1;             // -1: the land window; 0: the whole game
 	float mexHomeRadius = 900.f;

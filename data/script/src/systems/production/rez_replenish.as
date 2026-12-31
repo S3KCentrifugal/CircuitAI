@@ -163,6 +163,7 @@ namespace RezReplenish {
                 ++armyUnits;
                 continue;
             }
+            if (d.GetBuildSpeed() <= 0.0f) continue;   // only labs from here on
             if (firstFactory.length() == 0 && (UnitHelpers::IsT1BotLab(name) || UnitHelpers::IsT1VehicleLab(name)
                 || UnitHelpers::IsT1AircraftPlant(name))) {
                 firstFactory = name;

@@ -29,6 +29,7 @@
 #include "util/WeaponReach.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -307,6 +308,9 @@ public:
     std::vector<springai::AIFloat3> GetTerrainRoute(const springai::AIFloat3& from,
         const springai::AIFloat3& to, int cls, float landCost, float waterCost,
         float threatWeight, float maxWaterThreat);
+    // Length of GetTerrainRoute(from, to, cls, 1, 1, 0, 1e9), both ends included: the same search, so the same
+    // number. -1 without a route. The search runs once per goal and class: every seat asking for one site reads it.
+    float GetLandRouteLength(const springai::AIFloat3& from, const springai::AIFloat3& to, int cls);
     std::vector<springai::AIFloat3> GetDistributedRoute(const springai::AIFloat3& from,
         const springai::AIFloat3& to,const springai::AIFloat3& axisFrom,const springai::AIFloat3& axisTo,
         int cls,float share,int seats,float tolerance,float spacingWeight,float resourceWeight,
@@ -544,6 +548,9 @@ private:
     lane::PointWorkspace raidRouteWorkspace;
     lane::Settings laneSettings;
     std::shared_ptr<const lane::Terrain> laneTerrain;
+    struct SRouteField { int goal = -1, cls = -1; unsigned used = 0; std::vector<int> next; };  // next: cell -> cell toward goal
+    std::array<SRouteField, 6> routeFields;   // least recently used goes first; the terrain never changes
+    unsigned routeFieldUse = 0;
     // Synchronous callback-only scratch, never shared with lane workers.
     // Keep terrain alive to prevent pointer ABA; threat publication versions
     // prevent double-buffer ABA. Amphibious observed-weapon overlays remain

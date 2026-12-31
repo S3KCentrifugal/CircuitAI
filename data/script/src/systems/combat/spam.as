@@ -743,7 +743,7 @@ namespace Spam {
     // last kept one (LandRoute::LengthBetween, the lane grid of the unit's class); one with no land route, or
     // longer than Global::Spam::LegMaxCircuity x the straight line and LegSlack over it, is dropped and the
     // next is tried from the same point. Points up to `endAt` (the way down the lane) are left alone.
-    // Cost: one lane grid Dijkstra per leg on a route rebuild, cached LandRoute::CacheSeconds.
+    // Cost: one lane grid Dijkstra per leg on a route rebuild, kept for the game (LandRoute).
     dictionary pruneLogged;    // lane key -> the last prune summary logged
     void PruneLegs(array<AIFloat3>@ route, int endAt, int cls, const string &in key)
     {
