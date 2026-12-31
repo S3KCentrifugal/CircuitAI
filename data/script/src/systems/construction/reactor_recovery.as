@@ -24,8 +24,8 @@
 //   turrets wait until it stands. Headless 12-30: with two advanced fusions lost the ordinary growth had no order
 //   standing for four minutes on a full metal bank.
 //
-// Cost: Tick reads four unit counts once a second. The native build power query (one walk of our units)
-// runs once a second only during a recovery, and so does one pass over our units every 2 s (Holds). Destroyed is O(1).
+// Cost: Tick reads four unit counts once a second. Only during a recovery: one pass over our units a second to
+// count the block's turrets, and one every 2 s for what waits (Holds). Destroyed is O(1).
 #include "../../define.as"
 #include "../../global.as"
 #include "../../helpers/common/generic_helpers.as"
@@ -694,8 +694,16 @@ namespace ReactorRecovery {
 
     void CountTurrets() {
         CCircuitDef@ nano = Layout::nano;
-        if (nano is null || nano.GetBuildSpeed() <= 0.0f) { turretsHere = 0; return; }
-        turretsHere = int(aiBuilderMgr.GetStaticBuildPowerNear(Site(), nano.GetBuildDistance()) / nano.GetBuildSpeed() + 0.5f);
+        // Not the native build power there: that counts a gantry or a lab in reach as turrets too (headless 12-30:
+        // 16 counted, 14 stood).
+        turretsHere = 0;
+        if (nano is null) return;
+        const AIFloat3 at = Site();
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (u !is null && u.circuitDef is nano && u.GetBuildProgress() >= 1.0f && u.GetPos(ai.frame).distance2D(at) <= nano.GetBuildDistance()) ++turretsHere;
+        }
     }
 
     // While energy is starved a T2 constructor leaves any other frame under 80 % for the fusion (headless 12-30: the
