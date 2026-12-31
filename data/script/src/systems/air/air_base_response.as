@@ -1,4 +1,5 @@
 #include "air_operations.as"
+#include "air_steady_waves.as"
 #include "../../helpers/spatial/air_home.as"
 
 // AIR's immediate reserve: shared tasks and target identities, no per-frame orders.
@@ -17,6 +18,7 @@ namespace AirBaseResponse {
     // Late-game load, item 1 of util/PerfOptions.h
     int bomberCount = 0;                  // bombers on the support target
     float bomberDamage = 0, bomberNeed = 0;
+    float freeBombs = -1.0f;              // this tick, counted for the first candidate that needs it
     int bomberSeen = -100000, bomberLast = -100000;  // target last in sight; a target last chosen
     bool Steady() { return Global::RoleSettings::Air::BomberSupportEnabled && AiPerfItem(1); }
     bool BombersEnough() {
@@ -31,6 +33,24 @@ namespace AirBaseResponse {
         for (int i = 0; i < aiBattle.GetGroundContactCount() && sum < minimum; ++i)
             if (MapHelpers::SqDist(p, aiBattle.GetGroundContactPos(i)) <= radius*radius) sum += aiBattle.GetGroundContactCost(i);
         return sum >= minimum;
+    }
+    // Bombs of every bomber the support could take now, on it or at home.
+    float FreeBombs() {
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        float sum = 0;
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (Free(u) && Kind(u.circuitDef) == 1) sum += aiBattle.BombLoad(u.circuitDef);
+        }
+        return sum;
+    }
+    // Owner 2026-12-31: bombers sent in ones and twos at targets they could not kill left none
+    // for the waves (Scylla: 25 bombers, no wave). A target needs enough free bombs for one kill.
+    bool CanKill(int contactIndex) {
+        if (!AirSteady::Enabled() || AirEconomy::t2 == 0) return true;
+        if (freeBombs < 0) freeBombs = FreeBombs();
+        return freeBombs >= AirMath::BomberSupportDamage(aiBattle.GetGroundContactHealth(contactIndex), 1.0f,
+            Global::RoleSettings::Air::StrikePassFraction);
     }
     int JoinNearestBombers(array<Id>@ ids) {
         if (BombersEnough()) return 0;
@@ -260,6 +280,7 @@ namespace AirBaseResponse {
         bool sawGunshipPriority = false;
         const bool steady = Steady();
         int held = -1; bool heldBase = false; float heldCost = 0;
+        freeBombs = -1.0f;
         const int contacts = aiBattle.GetGroundContactCount();
         for (int i = 0; i < contacts; ++i) {
             const AIFloat3 p = aiBattle.GetGroundContactPos(i);
@@ -277,6 +298,7 @@ namespace AirBaseResponse {
             if (Global::RoleSettings::Air::BomberSupportEnabled && aiBattle.IsGroundContactInLos(i)
                 && AirMath::PreferBomberSupport(inBase, d.costM, bomberBase, scores[1])
                 && (!steady || WorthBombing(d.costM, p))
+                && CanKill(i)
                 && (inBase || aiBattle.InAirSpotterSight(p))
                 && aiBattle.AirThreatAlong(Global::Map::StartPos, p, Global::RoleSettings::Air::StrikeCorridorPadding)
                     <= Global::RoleSettings::Air::BomberSupportMaxThreat) {

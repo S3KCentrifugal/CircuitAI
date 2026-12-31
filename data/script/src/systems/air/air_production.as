@@ -416,13 +416,16 @@ namespace AirProduction {
             Invariants::Violation("INV-187", "" + u.id, "funded T2 AIR factory failed to queue its available fallback fighter");
         return t is null ? Hold(advanced, "fallbackFailed") : t;
     }
-    // The bomber (or Liche) a T2 plant owes its share, or the rest of a bomber batch it has open. Another type's
+    // The bomber (or Liche) a T2 plant owes its share, or the rest of a bomber batch it has open. A fighter
     // batch finishes first. The bank or the production share must cover the unit; the growth reserve does not wait.
     IUnitTask@ SteadyBomber(CCircuitUnit@ plant, const string &in side)
     {
         if (!AirSteady::Income()) return null;
-        if (aiTerrainMgr.GetLayoutInt("air.batch.left." + plant.id, 0) > 0)
-            return aiTerrainMgr.GetLayoutInt("air.batch.kind." + plant.id, 0) == 2 ? ContinueBatch(plant, side, false, false) : null;
+        // A radar plane batch waits behind the standing fighters, for minutes on a young plant; bombers cut in on it.
+        const int open = aiTerrainMgr.GetLayoutInt("air.batch.left." + plant.id, 0) > 0
+            ? aiTerrainMgr.GetLayoutInt("air.batch.kind." + plant.id, 0) : 0;
+        if (open == 2) return ContinueBatch(plant, side, false, false);
+        if (open == 1) return null;
         if (!AirSteady::Owed(plant.id)) return null;
         const string bomber = UnitHelpers::GetT2WaveBomberForSide(side);
         CCircuitDef@ d = ai.GetCircuitDef(bomber);
