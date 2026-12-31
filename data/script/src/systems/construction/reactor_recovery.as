@@ -278,7 +278,7 @@ namespace ReactorRecovery {
                 + " target " + (b is null || b.target is null ? "-" : b.target.circuitDef.GetName() + int(b.target.GetBuildProgress() * 100.0f)) + " kept " + (TechBuild::KeepCurrent(u) !is null ? 1 : 0));
         }
     }
-    bool Trace = true;
+    bool Trace = false;
 
     int Pending(CCircuitDef@ d) {
         return d is null ? 0 : aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::ENERGY), d) + aiBuilderMgr.GetUnfinishedCount(d);
@@ -318,6 +318,7 @@ namespace ReactorRecovery {
     void Enter(int next, const string &in why) {
         if (phase == NONE) since = ai.frame;
         phase = next; phaseSince = ai.frame; turretSlotFrame = ai.frame; stuckSince = -1; turretsHere = 0; plantFreeFrame = ai.frame;
+        pendingFrame = ai.frame;
         Log(why);
     }
 
@@ -381,6 +382,8 @@ namespace ReactorRecovery {
     // ---- the turret block and the advanced fusion ----
     array<IUnitTask@> turretTasks;
     IUnitTask@ afusTask;
+    IUnitTask@ fusTask;      // the fusion order of this system
+    int pendingFrame = 0;    // the last frame no foreign fusion order without a frame was in the way
     int freeRetry = 0, afusSearch = 0;
     int TurretOrders() {
         for (int i = int(turretTasks.length()) - 1; i >= 0; --i)
@@ -528,7 +531,7 @@ namespace ReactorRecovery {
 
     // T2 constructors near the base (T1 too for the plant, solars and the turret block), ahead of every other program (builder.as).
     IUnitTask@ Work(CCircuitUnit@ u) {
-        if (phase == NONE || u is null || u.circuitDef is null) return null;
+        if (phase == NONE || u is null || u.circuitDef is null || u.GetBuildProgress() < 1.0f) return null;   // still in its plant
         if (UnitHelpers::IsCommander(u.circuitDef)) return CommanderSolar(u) ? SolarWork(u) : null;
         CCircuitDef@ fus = ai.GetCircuitDef(FusionName());
         if (fus is null || (!u.circuitDef.CanBuild(fus) && phase == AFUS)) return null;
@@ -557,7 +560,12 @@ namespace ReactorRecovery {
         if (TechBuild::FinishedOf(fus.GetName()) > 0) return null;   // it stands: Tick moves on within a second
         IUnitTask@ t = TechBuild::AssistNearestOf(u, fus.GetName());
         if (t !is null) { stuckSince = -1; return t; }
-        if (Pending(fus) > 0) {   // ordered, its builder is on the way
+        // The order can lose its builder: it was made for a constructor still in its plant, which dropped it on the way
+        // out (headless 12-30: no fusion in 12 minutes, four T2 constructors waited for that order).
+        if (fusTask !is null && fusTask.IsDead()) @fusTask = null;
+        if (fusTask !is null && fusTask.GetUnits().length() == 0) { stuckSince = -1; return fusTask; }
+        if (fusTask !is null || aiBuilderMgr.GetUnfinishedCount(fus) > 0 || Pending(fus) == 0) pendingFrame = ai.frame;
+        if (Pending(fus) > 0 && ai.frame - pendingFrame < 20 * SECOND) {   // ordered, its builder is on the way
             stuckSince = -1;
             return turretsHere < Global::RoleSettings::Tech::ReactorRecoveryFusionTurrets ? TurretWork(u) : null;
         }
@@ -566,6 +574,7 @@ namespace ReactorRecovery {
         if (fus.IsAvailable(ai.frame)) @t = Layout::Place(Task::BuildType::ENERGY, Task::Priority::HIGH, fus, 300 * SECOND, u);
         if (t !is null) {
             Builder::_SetEnergyBuildTask(t);
+            @fusTask = t;
             stuckSince = -1;
             IBuilderTask@ b = cast<IBuilderTask>(t);
             if (b !is null) fusionAt = b.GetBuildPos();
