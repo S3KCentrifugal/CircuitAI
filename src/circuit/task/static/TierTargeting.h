@@ -104,7 +104,7 @@ inline std::vector<Area> BuildAreas(const std::vector<Candidate>& cs, float radi
  * watched: its height at BLAST_RING_POINTS points on a ring just outside the
  * footprint, kept while the structure is known alive (in radar or LOS). Out of
  * sight, a ring where at least `minPoints` points sank by `drop` elmos or more
- * is a blast. The engine leaves the ground under a standing building alone, so
+ * in one go and on opposite sides (BurstOf) is a blast. The engine leaves the ground under a standing building alone, so
  * only the ring counts. The cannon shells themselves dig little (crater
  * strength ~ (radius x 0.1)^0.6, about a tenth of an advanced fusion's) and
  * only inside their own small bowl, so one shell cannot sink a whole ring.
@@ -174,6 +174,9 @@ struct GroundRing {
 	int frame = -1;    // when h was read
 	int sunk = 0;      // points sunk at the last check out of sight (logged on change)
 	float h[BLAST_RING_POINTS] = {};
+	// the last two readings, newest first: h itself while the structure is in sight
+	float last[2][BLAST_RING_POINTS] = {};
+	bool strays = false;  // enough points sank, but not by its own blast (logged once)
 };
 struct LikelyKilled {
 	int frame = -1;    // marked
@@ -261,7 +264,7 @@ struct BlastWatch {
 	float drop = 0.5f;        // the drop line's floor
 	float scale = 2.8f;       // ExpectedRingDepth
 	float share = 0.35f;      // the drop line: this share of the expected ring depth
-	int points = 4;           // ring points that must sink
+	int points = 4;           // ring points that must sink, in one go (BurstOf)
 };
 
 // A new blast: the first lolcannon it is in reach of has it scouted, once.
@@ -320,6 +323,45 @@ inline int SunkPoints(const float* before, const float* now, int n, float drop)
 inline bool RingBlasted(const float* before, const float* now, int n, float drop, int minPoints)
 {
 	return SunkPoints(before, now, n, drop) >= std::max(1, minPoints);
+}
+
+/*
+ * Its own blast, not dents that add up (owner's test games 2026-12-31: a living
+ * energy storage was marked dead because a turret, a converter and a Juno went up
+ * beside it in five minutes: the engine levels the ground under every new
+ * building, and that sank 1, 3, then 4 of its 8 ring points). A structure's own
+ * death blast sinks the ring in one go and on every side (replays of both games:
+ * 32 of the 38 deaths that sank any point sank 6 to 8 within two checks; the six
+ * missed, five of them in one tight block of Olympuses, sank 3). One new neighbour lowers one side only: levelling ends
+ * 24 elmos past its footprint (CBuilder::UpdateTerraform), and a watched
+ * structure's own reaches 24 or more from its centre. A nuke beside a storage that
+ * lived sank 5 points, side by side. So `minPoints` points must sink in one go, with both ends of at least
+ * BLAST_RING_PAIRS of the ring's diameters among them (a standing neighbour
+ * shields the points under it, so not all 8 are asked for). `last`: the two
+ * readings before `now`; two, as a blast is dug over some 10 frames and can
+ * straddle a reading.
+ */
+constexpr int BLAST_RING_PAIRS = 2;
+
+struct RingBurst {
+	int points = 0;  // sunk in one go
+	int pairs = 0;   // diameters with both ends sunk in one go
+	bool IsBlast(int minPoints) const { return (points >= std::max(1, minPoints)) && (pairs >= BLAST_RING_PAIRS); }
+};
+
+inline RingBurst BurstOf(const float last[2][BLAST_RING_POINTS], const float* now, float drop)
+{
+	RingBurst best;
+	for (int k = 0; k < 2; ++k) {
+		RingBurst b;
+		b.points = SunkPoints(last[k], now, BLAST_RING_POINTS, drop);
+		for (int i = 0; i < BLAST_RING_POINTS / 2; ++i) {
+			const int j = i + BLAST_RING_POINTS / 2;
+			if ((last[k][i] - now[i] >= drop) && (last[k][j] - now[j] >= drop)) ++b.pairs;
+		}
+		if ((b.pairs > best.pairs) || ((b.pairs == best.pairs) && (b.points > best.points))) best = b;
+	}
+	return best;
 }
 
 // A likely-killed target, when it stays a target at all (SetTierBlastWatch's
