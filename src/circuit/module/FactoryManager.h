@@ -222,6 +222,13 @@ public:
 	CRecruitTask* UpdateBuildPower(CCircuitUnit* builder, bool isActive);
 	CRecruitTask* UpdateFirePower(CCircuitUnit* builder, bool isActive);
 	bool IsHighPriority(CAllyUnit* unit) const;
+	// a paused frame of ours, or one that a paused factory of ours is building
+	bool IsSpendingPaused(CCircuitUnit::Id id) const;
+	// Owner, 2026-12-30 (reactor recovery): with the energy bank empty construction turrets go on with frames that cost no
+	// energy (solars) instead of waiting. Off unless the script switches it on.
+	void SetFreeFrames(bool value) { freeFrames = value; }
+	bool IsFreeFrames() const { return freeFrames; }
+	CAllyUnit* FindFreeFrame(CCircuitUnit* turret) const;
 
 	CCircuitDef* GetFactoryToBuild(springai::AIFloat3 position = -RgtVector,
 								   bool isStart = false, bool isReset = false);
@@ -297,6 +304,7 @@ private:
 	EHandlers destroyedHandler;
 
 	std::map<CAllyUnit*, IBuilderTask*> unfinishedUnits;
+	bool freeFrames = false;  // see SetFreeFrames
 	std::vector<CRecruitTask*> factoryTasks;  // order matters
 	size_t repeatTaskCount = 0;  // repeat recruits in factoryTasks (spam labs)
 	mutable std::unordered_map<CCircuitDef::Id, float> techLevels;  // factory def -> techlevel (CanEnqueueTask)

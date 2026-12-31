@@ -1184,6 +1184,12 @@ static void CCircuitUnit_CmdRepeat(CCircuitUnit* unit, bool on)
 	unit->GetUnit()->SetRepeat(on);
 }
 
+// The engine's on/off switch (reactor_recovery.as: extractors and targeting facilities without energy)
+static void CCircuitUnit_CmdOnOff(CCircuitUnit* unit, bool on)
+{
+	unit->GetUnit()->SetOn(on);
+}
+
 // Owner, 2026-10-26: T3 gantry lag fallback (RecruitTask::ExecuteLagRepeat).
 // Turning it off also drops the engine repeat flag it may have set.
 static void CCircuitUnit_SetLagRepeat(CCircuitUnit* unit, bool on)
@@ -1587,6 +1593,7 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectProperty("CCircuitDef", "int cooldown", asOFFSET(CCircuitDef, cooldown)); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "void SetIgnore(bool)", asMETHOD(CCircuitDef, SetIgnore), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "bool IsIgnore() const", asMETHOD(CCircuitDef, IsIgnore), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitDef", "void SetBuildHeld(bool)", asMETHOD(CCircuitDef, SetBuildHeld), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "bool IsBuildAllowed() const", asMETHOD(CCircuitDef, IsBuildAllowed), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "void SetThreatKernel(float)", asMETHOD(CCircuitDef, SetThreatKernel), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "void SetFireState(int)", asMETHOD(CCircuitDef, SetFireState), asCALL_THISCALL); ASSERT(r >= 0);
@@ -1596,6 +1603,8 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectMethod("CCircuitUnit", "int GetProducerId() const", asMETHOD(CCircuitUnit, GetProducerId), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "int GetProductionFrame() const", asMETHOD(CCircuitUnit, GetProductionFrame), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetProductionEnabled(bool)", asMETHOD(CCircuitUnit, SetProductionEnabled), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetSpendingPaused(bool)", asMETHOD(CCircuitUnit, SetSpendingPaused), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitUnit", "bool IsSpendingPaused() const", asMETHOD(CCircuitUnit, IsSpendingPaused), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "bool IsProductionEnabled() const", asMETHOD(CCircuitUnit, IsProductionEnabled), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectProperty("CCircuitUnit", "const CCircuitDef@ circuitDef", asOFFSET(CCircuitUnit, circuitDef)); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "const AIFloat3& GetPos(int)", asMETHODPR(CCircuitUnit, GetPos, (int), const AIFloat3&), asCALL_THISCALL); ASSERT(r >= 0);
@@ -1623,6 +1632,7 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdRepeat(bool)", asFUNCTION(CCircuitUnit_CmdRepeat), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-111
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdFactoryRoute(const array<AIFloat3>@+)", asFUNCTION(CCircuitUnit_CmdFactoryRoute), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-111
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdFactoryRoute(const array<AIFloat3>@+, bool)", asFUNCTION(CCircuitUnit_CmdFactoryRouteFull), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // owner 2026-12-06: spam factories keep the full lane
+	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdOnOff(bool)", asFUNCTION(CCircuitUnit_CmdOnOff), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetLagRepeat(bool)", asFUNCTION(CCircuitUnit_SetLagRepeat), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "bool IsLagRepeat() const", asMETHOD(CCircuitUnit, IsLagRepeat), asCALL_THISCALL); ASSERT(r >= 0);
 	// Auto-handle retains only a generation-validated task; preserve unit.task syntax.
@@ -2170,6 +2180,7 @@ void CInitScript::RegisterIBuilderTask(asIScriptEngine* engine, const char* cls)
 	r = engine->RegisterObjectProperty(cls, "bool canAutoAbort", asOFFSET(T, canAutoAbort)); ASSERT(r >= 0);
 	r = engine->RegisterObjectProperty(cls, "float siteRadius", asOFFSET(T, siteRadius)); ASSERT(r >= 0);
 	r = engine->RegisterObjectProperty(cls, "bool siteIgnoreThreat", asOFFSET(T, siteIgnoreThreat)); ASSERT(r >= 0);  // owner 2026-12-08
+	r = engine->RegisterObjectProperty(cls, "bool ownFrameOnly", asOFFSET(T, ownFrameOnly)); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod(cls, "int GetGuardTargetId() const", asFUNCTION(IBuilderTask_GuardTargetId), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 }
 

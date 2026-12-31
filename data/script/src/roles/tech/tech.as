@@ -1101,6 +1101,9 @@ namespace RoleTech
 		string side = UnitHelpers::GetSideForUnitName(facDef.GetName());
 		const AIFloat3 pos = u.GetPos(ai.frame);
 		float metalIncome = Economy::GetMinMetalIncomeLast10s();
+        // owner 2026-12-30: every reactor is lost: the energy is for the T2 constructor and the fusion (reactor_recovery.as)
+        if (facDef.GetName() == UnitHelpers::GetT1AirPlantForSide(side) && ReactorRecovery::HoldsAirConstructors())
+            return aiFactoryMgr.Enqueue(TaskS::Wait(false, 3 * SECOND));
         if(FrontlineEngineering::active && EngineeringReplacements::BaseEmergency()
             && UnitHelpers::IsT2BotLab(facDef.GetName())) {
             // Preserve the native combat selector, but close released workforce
@@ -1221,7 +1224,7 @@ namespace RoleTech
 
 		// Owner 2026-11-30: an AFUS/converter seat open for EcoSeatVacantSeconds with no free T2
 		// constructor: the T2 bot lab makes one for it, whatever the bank and the cap
-		if (UnitHelpers::IsT2BotLab(facDef.GetName()) && TechGrowth::SeatVacantLong())
+		if (UnitHelpers::IsT2BotLab(facDef.GetName()) && (TechGrowth::SeatVacantLong() || ReactorRecovery::NeedsT2Builder()))
 		{
 			array<string> t2Bots = UnitHelpers::GetT2BotConstructors(side);
 			CCircuitDef @ack = t2Bots.length() > 0 ? ai.GetCircuitDef(t2Bots[0]) : null;
@@ -1236,7 +1239,7 @@ namespace RoleTech
 
 		// D-108 (owner's rule): a dedicated air role with no builder to take it is
 		// filled first, whatever the bank and the cap
-		if (facDef.GetName() == UnitHelpers::GetT2AirPlantForSide(side) && TechBuild::AirRoleVacant())
+		if (facDef.GetName() == UnitHelpers::GetT2AirPlantForSide(side) && (TechBuild::AirRoleVacant() || ReactorRecovery::NeedsT2Builder()))
 		{
 			CCircuitDef @aca = ai.GetCircuitDef(UnitHelpers::GetT2AirConstructorNameForSide(side));
 			if (aca !is null)
@@ -2351,6 +2354,7 @@ namespace RoleTech
 			if (LOG_LEVEL >= 3) GenericHelpers::LogUtil("[TECH][Turret] " + u.id + " nearest frame " + near.circuitDef.GetName() + " " + near.id + " is out of reach", 3);
 			return null;
 		}
+		if (f.IsSpendingPaused()) return null;   // reactor_recovery.as
 		return factorySide ? aiFactoryMgr.Enqueue(TaskS::Repair(Task::Priority::NORMAL, f))
 			: aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::NORMAL, f, 30 * SECOND));
 	}
@@ -2390,6 +2394,7 @@ namespace RoleTech
 			CCircuitUnit@ fac = Factory::factoryList[i];
 			if (fac is null || fac is u || fac.circuitDef is null || fac.task is null) continue;
 			if (fac.task.GetType() != int(Task::Type::FACTORY)) continue;
+			if (fac.IsSpendingPaused()) continue;   // reactor_recovery.as
 			if (Lifecycle::IsRetiring(fac) || TechFactories::IsSpamLab(fac)) continue;
 			const float sq = MapHelpers::SqDist(here, fac.GetPos(ai.frame));
 			if (sq > reachSq) continue;

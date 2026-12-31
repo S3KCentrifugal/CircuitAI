@@ -15,6 +15,7 @@
 #include "../../systems/construction/eco_planner.as"
 #include "../../systems/construction/reclaim_policy.as"
 #include "../../systems/construction/tech_growth.as"
+#include "../../systems/construction/reactor_recovery.as"
 #include "../../systems/construction/economy_cluster.as"
 #include "../../systems/construction/tech_surplus_seats.as"
 #include "../../systems/construction/tech_pinpointers.as"
@@ -647,6 +648,7 @@ namespace TechBuild {
         if(Global::AISettings::Role!=AiRole::TECH || def is null
             || def.GetName()!=UnitHelpers::GetAdvFusionNameForSide(Global::AISettings::Side)) return true;
         if(TechHeavyRush::HoldsAfus()) return false;   // owner 2026-12-15: the heavy batch first
+        if(ReactorRecovery::HoldsAfus()) return false;   // owner 2026-12-30: every reactor lost: fusion and turrets first
         // Queue covers travel; indexed count covers managed frames; removal
         // callbacks preserve physical frames after task cancellation.
         return OrphanAfus() is null && TechEconomyMath::SingleProjectAvailable(
