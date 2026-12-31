@@ -639,6 +639,10 @@ namespace ReactorRecovery {
         if (ground.x < 0.0f && ai.frame - phaseSince < 15 * SECOND && !PlanGround()) return;   // the turrets go where it will stand
         CountTurrets();
         if (turretsHere > turretsMost) { turretsMost = turretsHere; turretGain = ai.frame; }
+        // Without metal for a turret or a T2 constructor for the reactor the clock stands still, 10 minutes at most: the
+        // turrets come first (8v8 headless 12-31: bank 0, the reactor was next after 120 s with no turret).
+        else if (gainSeen >= phaseSince && ai.frame - phaseSince < 600 * SECOND && (aiEconomyMgr.metal.current < 300.0f || !HasT2Builder())) turretGain += ai.frame - gainSeen;
+        gainSeen = ai.frame;
         string done;
         if (turretsHere >= Global::RoleSettings::Tech::ReactorRecoveryTurrets) done = "the turret block stands";
         else if (ai.frame - turretGain >= Global::RoleSettings::Tech::ReactorRecoveryTurretSeconds * SECOND) done = "no turret finished for " + Global::RoleSettings::Tech::ReactorRecoveryTurretSeconds + " s";
@@ -649,6 +653,7 @@ namespace ReactorRecovery {
     }
 
     // ---- the turret block and the advanced fusion ----
+    int gainSeen = 0;               // the last look at turretGain
     array<IUnitTask@> turretTasks;
     array<int> turretSince;         // when each was ordered
     array<AIFloat3> badGround;      // where an order never became a frame
