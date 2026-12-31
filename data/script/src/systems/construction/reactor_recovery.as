@@ -108,6 +108,9 @@ namespace ReactorRecovery {
             TechBuild::LiftCapForRole(names[i]);
             if (!d.IsAvailable(ai.frame)) { if (i == 0) labNoSite = ai.frame + 60 * SECOND; continue; }
             @plantTask = Layout::OrderFactory(d, 300 * SECOND, true);
+            // the layout has no factory site without a standing turret (headless 12-30: all turrets lost, the last
+            // constructor built solars for 14 minutes)
+            if (plantTask is null) @plantTask = OrderFree(u, Task::BuildType::FACTORY, d, Layout::BaseCentre(), 128.0f, 1100.0f);
             if (plantTask is null) { if (i == 0) labNoSite = ai.frame + 60 * SECOND; continue; }
             Log("no T2 constructor left: " + names[i] + " ordered at home by " + u.circuitDef.GetName() + " " + u.id);
             return plantTask;
@@ -170,7 +173,7 @@ namespace ReactorRecovery {
         if (d.maxThisUnit <= d.count) d.maxThisUnit = d.count + 1;
         if (!d.IsAvailable(ai.frame)) return null;
         IUnitTask@ t = Layout::Place(Task::BuildType::ENERGY, Task::Priority::HIGH, d, 120 * SECOND, u);
-        if (t is null) @t = OrderFree(u, Task::BuildType::ENERGY, d, u.GetPos(ai.frame), 96.0f, 640.0f);   // the layout has no site
+        if (t is null) @t = OrderFree(u, Task::BuildType::ENERGY, d, u.GetPos(ai.frame), 96.0f, 1200.0f);   // the layout has no site
         if (t is null) solarRetry = ai.frame + 5 * SECOND; else { ++solarHands; solarTasks.insertLast(t); }
         return t;
     }
@@ -217,6 +220,7 @@ namespace ReactorRecovery {
         landBuilder = false;
         solarHands = 0;
         CCircuitDef@ sun = SolarDef();
+        CCircuitDef@ fus = ai.GetCircuitDef(FusionName());
         array<CCircuitUnit@> pull;   // on a frame that costs energy while there is none
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
@@ -262,7 +266,7 @@ namespace ReactorRecovery {
         if (!Starved()) pull.resize(solar is null ? 0 : 1);
         for (uint i = 0; i < pull.length() && i < 3; ++i) {
             if (pull[i] is sent) continue;
-            IUnitTask@ t = SolarWork(pull[i]);
+            IUnitTask@ t = fus !is null && pull[i].circuitDef.CanBuild(fus) ? Work(pull[i]) : SolarWork(pull[i]);
             if (t !is null && t !is pull[i].task) aiBuilderMgr.AssignTask(pull[i], t);
             if (Trace) Log("TRACE pull " + pull[i].id + " order " + (t is null ? "none" : "made") + " taken " + (t !is null && pull[i].task is t ? "yes" : "no") + " retry " + (solarRetry - ai.frame) + " hands " + solarHands);
         }
@@ -274,7 +278,7 @@ namespace ReactorRecovery {
                 + " target " + (b is null || b.target is null ? "-" : b.target.circuitDef.GetName() + int(b.target.GetBuildProgress() * 100.0f)) + " kept " + (TechBuild::KeepCurrent(u) !is null ? 1 : 0));
         }
     }
-    bool Trace = false;
+    bool Trace = true;
 
     int Pending(CCircuitDef@ d) {
         return d is null ? 0 : aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::ENERGY), d) + aiBuilderMgr.GetUnfinishedCount(d);
@@ -394,12 +398,16 @@ namespace ReactorRecovery {
                 p = aiTerrainMgr.CanonicalBuildPosition(d, p, 0);
                 if (!aiTerrainMgr.CanReserveBuilding(d, p, 0) || !aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance())) continue;
                 int rejection = 0;
-                IUnitTask@ t = aiBuilderMgr.EnqueueReserved(TaskB::Common(type, Task::Priority::HIGH, d, p, 0.0f, true, 200 * SECOND), 0, rejection);
+                IUnitTask@ t = aiBuilderMgr.EnqueueReserved(type == Task::BuildType::FACTORY
+                    ? TaskB::Factory(Task::Priority::NOW, d, p, null, 0.0f, false, true, 300 * SECOND)
+                    : TaskB::Common(type, Task::Priority::HIGH, d, p, 0.0f, true, 200 * SECOND), 0, rejection);
                 if (t !is null) { Log(d.GetName() + " on free ground at " + int(p.x) + "," + int(p.z) + " by " + u.circuitDef.GetName() + " " + u.id); return t; }
             }
         }
+        if (ai.frame >= freeLog) { freeLog = ai.frame + 30 * SECOND; Log("no free ground for " + d.GetName() + " within " + int(to) + " of " + int(at.x) + "," + int(at.z)); }
         return null;
     }
+    int freeLog = 0;
     int TurretSlot(CCircuitUnit@ u, const AIFloat3 &in at) {
         const float reach = Layout::nano.GetBuildDistance();
         array<int> groups = {Layout::nanoGroup, Layout::fwdGroup};
@@ -510,6 +518,14 @@ namespace ReactorRecovery {
         return Layout::EconomySupport(u);
     }
 
+    // While energy is starved a T2 constructor leaves any other frame under 80 % for the fusion (headless 12-30: the
+    // only one left stood 12 minutes on a flak at +178 energy).
+    bool LeavesFrame(CCircuitUnit@ u) {
+        IBuilderTask@ b = cast<IBuilderTask>(u.task);
+        if (!Starved() || b is null || b.IsDead() || HoldsOrder(u)) return false;
+        return b.target is null || (b.target.GetBuildProgress() < 0.8f && b.target.circuitDef !is SolarDef() && !IsReactorOrPlant(b.target));
+    }
+
     // T2 constructors near the base (T1 too for the plant, solars and the turret block), ahead of every other program (builder.as).
     IUnitTask@ Work(CCircuitUnit@ u) {
         if (phase == NONE || u is null || u.circuitDef is null) return null;
@@ -521,7 +537,10 @@ namespace ReactorRecovery {
         const float r = Global::RoleSettings::Tech::ReactorRecoveryRadius;
         if (MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos) > r * r) return null;
         if (!u.circuitDef.CanBuild(fus)) {
-            if (TechBuild::KeepCurrent(u) !is null && u.task !is plantTask) return null;
+            // Native asks again the moment an order is assigned: its own order is the answer, or eco_recovery.as below
+            // swaps it for a mex in the same frame (headless 12-30: three constructors never reached a solar).
+            if (HoldsOrder(u)) return u.task;
+            if (TechBuild::KeepCurrent(u) !is null && !LeavesFrame(u)) return null;
             if (phase == TURRETS) return BlockTurret(u);
             IUnitTask@ p = PlantWork(u);
             return p !is null ? p : SolarWork(u);
@@ -532,7 +551,7 @@ namespace ReactorRecovery {
             if (cur.target !is null && cur.target.circuitDef is fus && cur.target.GetBuildProgress() < 1.0f) return u.task;   // helping it
         }
         IUnitTask@ keep = TechBuild::KeepCurrent(u);   // a started frame is finished first
-        if (keep !is null) return keep;
+        if (keep !is null && !LeavesFrame(u)) return keep;
         if (phase == AFUS) return AfusWork(u);
         if (phase == TURRETS) return Layout::nano is null ? null : TechBuild::AssistNearestOf(u, Layout::nano.GetName());   // it cannot build the turret itself
         if (TechBuild::FinishedOf(fus.GetName()) > 0) return null;   // it stands: Tick moves on within a second
