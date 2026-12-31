@@ -697,8 +697,8 @@ int FusionsBeforeAfus = 2;
             int SteadyBomberOrders = 5;          // least bomber orders per ten of a T2 air plant, outside an air emergency
             int SteadyBatchSeconds = 120;       // a seat opens a bomber batch at least this often, bank or not (0 = off)
             int SteadyBatchSavingSeconds = 240; // the same while it still saves for the first pad reactor (EcoPadSaveUntilAfus)
-            int SteadyOpeningMin = 8;            // bombers of the first economy wave (FirstBomberWaveMin/Max without SteadyWaves)
-            int SteadyOpeningMax = 12;
+            int SteadyOpeningMin = 5;            // bombers of the first economy wave (FirstBomberWaveMin/Max without SteadyWaves)
+            int SteadyOpeningMax = 8;
             int WaveIntervalSeconds = 120;       // between offensive waves up to WaveIntervalLowMetal income ...
             int WaveIntervalMinSeconds = 60;     // ... falling evenly to this at WaveIntervalHighMetal
             float WaveIntervalLowMetal = 75.0f;
