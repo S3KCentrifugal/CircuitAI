@@ -195,6 +195,9 @@ bool CCommanderController::CanResumeFrontTask(CCircuitUnit* unit,IUnitTask* task
         if(!target) return false;
         const auto at=target->GetPos(ai->GetLastFrame());
         const float gap=at.distance2D(unit->GetPos(ai->GetLastFrame()));
+        // A damaged unit that walks off is not followed.
+        if(own->work.kind==WORK_REPAIR_NEAR && gap>unit->GetCircuitDef()->GetBuildDistance()
+            && target->GetUnit()->GetVel().SqLength2D()>1.f) return false;
         return gap<=cfg->front.helpRadius+64.f
             && HelpSiteAllowed(unit,at);
     }
@@ -654,16 +657,20 @@ IUnitTask* CCommanderController::GroupAssist(CCircuitUnit* unit) {
         auto* state=states.Find(unit->GetId());
         if(!state) return nullptr;
         // Owner 2026-12-30: the job has the build power it wants. Help its frame,
-        // or another constructor's nearby, before standing by for it.
+        // or another constructor's nearby, or repair what is damaged nearby,
+        // before standing by for it.
         const int now=ai->GetLastFrame();
-        if(cfg->front.help>0 && now>=state->work.helpNext) {
+        auto* current=unit->GetTask();
+        if(IsHelpWork(unit,current) && !current->IsDead() && CanResumeFrontTask(unit,current)) return current;
+        if((cfg->front.help>0 || cfg->front.repairNear>0) && now>=state->work.helpNext) {
             state->work.helpNext=now+int(cfg->front.helpSeconds*FRAMES_PER_SEC);
-            if(auto* help=HelpWork(unit,*state,now)) {
-                state->work.task=help;state->work.kind=WORK_HELP;state->work.reach=0;
+            for(int kind:{int(WORK_HELP),int(WORK_REPAIR_NEAR)}) {
+                auto* help=kind==WORK_HELP?HelpWork(unit,*state,now):RepairNearWork(unit,*state,now);
+                if(!help) continue;
+                state->work.task=help;state->work.kind=kind;state->work.reach=0;
                 return help;
             }
         }
-        auto* current=unit->GetTask();
         if(current && current==state->work.task && state->work.kind==20 && !current->IsDead()
             && current->GetType()==IUnitTask::Type::WAIT) return current;
         auto* wait=static_cast<IWaitTask*>(ai->GetBuilderManager()->Enqueue(TaskB::Wait(3*FRAMES_PER_SEC)));

@@ -30,11 +30,14 @@
 #include "map/ThreatMap.h"
 #include "terrain/BattleAnalysis.h"
 #include "terrain/TerrainManager.h"
+#include "terrain/TerrainData.h"
 #include "task/builder/RepairTask.h"
 #include "unit/CircuitUnit.h"
 #include "unit/ally/AllyUnit.h"
 #include "spring/SpringCallback.h"
 #include "spring/SpringMap.h"
+#include "Pathing.h"
+#include "MoveData.h"
 #include "CircuitAI.h"
 #include "util/Utils.h"
 #include "Log.h"
@@ -53,6 +56,18 @@ constexpr float HELP_WALK_SECONDS=3.f;
 constexpr float REPAIR_MIN_COST=50.f;
 // Elmos per frame: a damaged unit the commander has to walk to must be standing.
 constexpr float REPAIR_STILL=.3f;
+
+// The engine's own path length for this commander's legs to where it would work
+// from, one query for each walk that passed every other test.
+bool DirectWalk(CCircuitAI* ai,CCircuitUnit* unit,const AIFloat3& pos,const AIFloat3& site,float reach) {
+    const auto at=commander::help::StandPoint({pos.x,pos.z},{site.x,site.z},reach);
+    AIFloat3 stand(at.x,0,at.z);
+    stand.y=ai->GetMap()->GetElevationAt(stand.x,stand.z);
+    const auto* type=ai->GetTerrainManager()->GetMobileTypeById(unit->GetCircuitDef()->GetMobileId());
+    if(!type) return true;
+    return commander::help::Direct(ai->GetPathing()->GetApproximateLength(pos,stand,type->moveData->GetPathType(),0.f),
+        pos.distance2D(stand));
+}
 }
 
 // The unfinished structure this constructor works on now, or null.
@@ -130,7 +145,7 @@ IUnitTask* CCommanderController::HelpWork(CCircuitUnit* unit,const State& s,int 
         if(offer.walk && !commander::help::WorthWalk((1.f-target->GetUnit()->GetBuildProgress())*target->GetCircuitDef()->GetBuildTime(),
             site.power,offer.distance-reach,unit->GetCircuitDef()->GetSpeed(),HELP_WALK_SECONDS)) continue;
         if(!HelpSiteAllowed(unit,at)) continue;
-        if(offer.walk && !ai->GetTerrainManager()->CanReachAtSafe2(unit,at,reach)) continue;
+        if(offer.walk && (!ai->GetTerrainManager()->CanReachAtSafe2(unit,at,reach) || !DirectWalk(ai,unit,pos,at,reach))) continue;
         auto* repair=builder->EnqueueRepairFor(target,60*FRAMES_PER_SEC,unit);
         if(repair && (repair==unit->GetTask() || repair->CanAssignTo(unit))) {
             ai->LOG("[CommanderHelp] unit=%i frame=%i def=%s gap=%.0f walk=%i",unit->GetId(),offer.id,
@@ -159,9 +174,9 @@ IUnitTask* CCommanderController::RepairNearWork(CCircuitUnit* unit,const State& 
         if(health<=0 || health>=maxHealth*cfg->work.repairHealth || u->IsBeingBuilt()) continue;
         const AIFloat3 at=ally->GetPos(frame);
         const bool walk=pos.SqDistance(at)>reach*reach;
-        // A repair with a walk goes through our own team's repair task and to a
-        // unit that stands; never after one that is on its way somewhere.
-        if(walk && (!ai->GetTeamUnit(id) || u->GetVel().SqLength2D()>REPAIR_STILL*REPAIR_STILL)) continue;
+        // A repair with a walk goes to a unit that stands, ours or an allied
+        // team's; never after one that is on its way somewhere.
+        if(walk && u->GetVel().SqLength2D()>REPAIR_STILL*REPAIR_STILL) continue;
         offers.push_back({id,pos.distance2D(at),DefinitionFor(def).tech,walk});
     }
     commander::help::Shortlist(offers,HELP_TRIES);
@@ -171,10 +186,13 @@ IUnitTask* CCommanderController::RepairNearWork(CCircuitUnit* unit,const State& 
         const auto at=target->GetPos(frame);
         if(!HelpSiteAllowed(unit,at)) continue;
         if(offer.walk && ((cfg->work.clearance>0 && !ai->GetCallback()->GetEnemyUnitIdsIn(at,cfg->work.clearance,false).empty())
-            || !ai->GetTerrainManager()->CanReachAtSafe2(unit,at,reach))) continue;
+            || !ai->GetTerrainManager()->CanReachAtSafe2(unit,at,reach) || !DirectWalk(ai,unit,pos,at,reach))) continue;
         auto* task=builder->EnqueueRepairFor(target,60*FRAMES_PER_SEC,unit);
         // In reach: repaired from where the commander stands, allied units too.
-        if(!offer.walk) if(auto* repair=dynamic_cast<CBRepairTask*>(task)) repair->InviteStationaryCommander(unit->GetId());
+        if(auto* repair=dynamic_cast<CBRepairTask*>(task)) {
+            if(!offer.walk) repair->InviteStationaryCommander(unit->GetId());
+            else if(!ai->GetTeamUnit(offer.id)) repair->InviteHelpCommander(unit->GetId());
+        }
         if(task && (task==unit->GetTask() || task->CanAssignTo(unit))) {
             ai->LOG("[CommanderHelp] unit=%i repair=%i def=%s gap=%.0f walk=%i",unit->GetId(),offer.id,
                 target->GetCircuitDef()->GetDef()->GetName(),offer.distance,int(offer.walk));

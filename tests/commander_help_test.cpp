@@ -26,7 +26,11 @@ int main()
 	CHECK(stand.x == 7 && stand.z == 9);
 	// 300 build time left at 100 a second is 3 s of work: not worth a 5 s walk.
 	CHECK(!WorthWalk(300, 100, 185, 37, 3));
-	CHECK(WorthWalk(900, 100, 185, 37, 3));
+	CHECK(!WorthWalk(900, 100, 185, 37, 3));
+	CHECK(WorthWalk(1000, 100, 185, 37, 3));
+	CHECK(!WorthWalk(300, 100, 37, 37, 3));
+	CHECK(WorthWalk(400, 100, 37, 37, 3));
+	CHECK(Direct(300, 300) && Direct(400, 300) && !Direct(500, 300) && !Direct(-1, 300));
 	CHECK(WorthWalk(10, 100, 0, 37, 3));
 	// Lane window.
 	CHECK(WalkAllowed(500, 400, 150, 1000, 1300, 400));

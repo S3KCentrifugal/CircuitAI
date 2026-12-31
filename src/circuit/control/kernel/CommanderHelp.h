@@ -46,13 +46,21 @@ inline Spot StandPoint(Spot from, Spot site, float reach)
 	return {from.x + dx * t, from.z + dz * t};
 }
 
-// A frame that is finished before the commander gets there is not worth the walk.
+// A walk is worth it when at least as long is left to help as it takes, and never
+// less than `seconds`.
 // work: build time left; power: build speed of those already on it; walk in elmos.
 inline bool WorthWalk(float work, float power, float walk, float speed, float seconds)
 {
 	if (walk <= 0) return true;
 	if (speed <= 0) return false;
-	return power <= 0 || work / power >= walk / speed + seconds;
+	return power <= 0 || work / power >= walk / speed + std::max(seconds, walk / speed);
+}
+
+// The way there goes round something: the commander would walk off first and give
+// up on the way. route < 0: no way.
+inline bool Direct(float route, float straight)
+{
+	return route >= 0 && route <= straight * 1.3f + 64.f;
 }
 
 // A walk to help never leaves the lane window nor goes back past `behind`.
