@@ -351,8 +351,11 @@ namespace ReactorRecovery {
         const bool first = !holding;
         holding = phase != NONE;
         HoldTurretOrders(phase != NONE);
-        HoldPlants(phase == FUSION);
-        for (uint i = 0; i < gantryDefs.length(); ++i) gantryDefs[i].SetBuildHeld(phase == FUSION);
+        // What stands goes on with the fusion; a new gantry or T2 plant waits for the advanced fusion (headless 12-30: a
+        // gantry begun beside the turret block took its energy, and the 16 turrets needed 340 s instead of 140 s).
+        const bool plantsWait = phase == FUSION || (phase != NONE && HasT2Builder());
+        HoldPlants(plantsWait);
+        for (uint i = 0; i < gantryDefs.length(); ++i) gantryDefs[i].SetBuildHeld(phase != NONE);
         array<Id>@ ids = ai.GetOwnedUnitIds();
         CCircuitUnit@ keeper = phase == FUSION ? KeeperPlant(ids) : null;
         TurretOrders();   // drops the orders that ended
@@ -368,10 +371,10 @@ namespace ReactorRecovery {
             const CCircuitDef@ d = u.circuitDef;
             const float done = u.GetBuildProgress();
             bool wait = false;
-            if (phase == FUSION && Has(gantryDefs, d)) { wait = done < 0.9f || done >= 1.0f; if (wait) ++gantries; }
+            if (phase != NONE && Has(gantryDefs, d)) { wait = done < 0.9f || (phase == FUSION && done >= 1.0f); if (wait) ++gantries; }
             else if (phase == FUSION && Has(siloDefs, d)) { wait = done >= 1.0f; if (wait) ++silos; }
-            else if (phase == FUSION && Has(plantDefs, d)) {
-                wait = done >= 1.0f ? u !is keeper : done < 0.9f && !(plantOwed && (plantFrame is null || plantFrame is u));
+            else if (plantsWait && Has(plantDefs, d)) {
+                wait = done >= 1.0f ? phase == FUSION && u !is keeper : done < 0.9f && !(plantOwed && (plantFrame is null || plantFrame is u));
                 if (wait) ++plants;
             } else if (phase != NONE && d is Layout::nano && done < 1.0f) {
                 const bool here = phase != FUSION && InReach(u);
@@ -427,7 +430,7 @@ namespace ReactorRecovery {
         phase = next; phaseSince = ai.frame; turretSlotFrame = ai.frame; stuckSince = -1; turretsHere = 0; plantFreeFrame = ai.frame;
         pendingFrame = ai.frame; turretGain = ai.frame; turretsMost = 0; noSlotSince = -1; holdFrame = 0; fusFreeRetry = 0;
         if (clearTask !is null && !clearTask.IsDead() && next == TURRETS) aiBuilderMgr.AbortTask(clearTask);   // the fusion's ground
-        if (next != AFUS) { @clearTask = null; clearFrame = 0; }
+        if (next != AFUS) { @clearTask = null; clearFrame = 0; clears = 0; }
         if (next != AFUS) DropGround();
         Log(why);
         Holds();
@@ -651,6 +654,17 @@ namespace ReactorRecovery {
             while (k < dist.length() && dist[k] <= d) ++k;
             dist.insertAt(k, d); crew.insertAt(k, u);
         }
+        CCircuitUnit@ frame = aiBuilderMgr.FindUnfinishedNear(at, Layout::nano.GetBuildDistance(), Layout::nano);
+        CCircuitDef@ fus = ai.GetCircuitDef(FusionName());
+        for (uint i = 0; frame !is null && fus !is null && i < ids.length(); ++i) {   // T2 constructors cannot begin a turret, but help
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || u.GetBuildProgress() < 1.0f || !u.circuitDef.CanBuild(fus) || UnitHelpers::IsCommander(u.circuitDef)
+                || Untouchable(u) || HoldsOrder(u) || MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos) > r2) continue;
+            IBuilderTask@ b = cast<IBuilderTask>(u.task);
+            if (b !is null && !b.IsDead() && b.target !is null) continue;
+            IUnitTask@ t = HelpFrame(u, frame);
+            if (t !is null && t !is u.task) aiBuilderMgr.AssignTask(u, t);
+        }
         for (uint i = 0; i < crew.length() && i < 8; ++i) {
             IUnitTask@ t = BlockTurret(crew[i]);
             if (t is null) break;
@@ -670,7 +684,7 @@ namespace ReactorRecovery {
     // others stood by (headless 12-30: 112 s from the order to the frame). Free constructors clear it together, the
     // advanced fusion's ground already while the turrets go up.
     IUnitTask@ clearTask;
-    int clearFrame = 0;
+    int clearFrame = 0, clears = 0;
     AIFloat3 ClearAt() {
         if (phase == FUSION) return fusTask is null || fusTask.IsDead() ? AIFloat3(-1.0f, 0.0f, -1.0f) : fusionAt;
         return ground;
@@ -680,15 +694,16 @@ namespace ReactorRecovery {
         if (clearTask !is null) return clearTask;
         const AIFloat3 at = ClearAt();
         CCircuitDef@ d = ai.GetCircuitDef(phase == FUSION ? FusionName() : AfusName());
-        if (ai.frame < clearFrame || at.x < 0.0f || d is null || aiBuilderMgr.FindUnfinishedNear(at, 64.0f, d) !is null) return null;
+        if (ai.frame < clearFrame || clears >= 3 || at.x < 0.0f || d is null || aiBuilderMgr.FindUnfinishedNear(at, 64.0f, d) !is null) return null;
         clearFrame = ai.frame + 20 * SECOND;   // ends at once on clear ground
         @clearTask = aiBuilderMgr.Enqueue(TaskB::Reclaim(Task::Priority::HIGH, at, 5000.0f, 120 * SECOND, 96.0f, false));
+        if (clearTask !is null) ++clears;
         if (clearTask !is null) Log("clearing the " + d.GetName() + " ground at " + int(at.x) + "," + int(at.z));
         return clearTask;
     }
     void ClearCrew() {   // up to 6 constructors with nothing to build
         if ((ai.frame / SECOND) % 3 != 0) return;
-        if (clearTask is null && ai.frame < clearFrame) return;
+        if (clearTask is null && (ai.frame < clearFrame || clears >= 3)) return;
         const float r2 = Global::RoleSettings::Tech::ReactorRecoveryRadius * Global::RoleSettings::Tech::ReactorRecoveryRadius;
         array<Id>@ ids = ai.GetOwnedUnitIds();
         array<CCircuitUnit@> free;
