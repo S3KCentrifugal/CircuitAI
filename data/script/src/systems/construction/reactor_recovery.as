@@ -85,7 +85,7 @@ namespace ReactorRecovery {
     IUnitTask@ PlantWork(CCircuitUnit@ u) {   // its own order passes the hold on T2 plants
         HoldPlants(false);
         IUnitTask@ t = _PlantWork(u);
-        HoldPlants(phase == FUSION);
+        HoldPlants(phase != NONE);
         return t;
     }
     IUnitTask@ _PlantWork(CCircuitUnit@ u) {
@@ -263,6 +263,9 @@ namespace ReactorRecovery {
                 + " frames " + PlantFrames() + " | on solars " + solarHands + " | lowest energy of 10 s +" + int(Economy::GetMinEnergyIncomeLast10s())
                 + " | turrets " + turretsHere);
         }
+        // An air constructor cannot build the bot lab: with a land one about it does not count as free (headless 12-30:
+        // it was asked for 5 minutes while the land constructor went on with solars).
+        if (plant && landBuilder && ai.frame >= labNoSite && best !is null && lab !is null && !best.circuitDef.CanBuild(lab)) @best = null;
         if (!plant || best !is null) plantFreeFrame = ai.frame;
         else if (busy !is null && ai.frame - plantFreeFrame >= Global::RoleSettings::Tech::ReactorRecoveryPlantForceSeconds * SECOND) @best = busy;
         CCircuitUnit@ sent = null;
