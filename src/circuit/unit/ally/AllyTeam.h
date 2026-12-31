@@ -243,6 +243,7 @@ private:
 	strategic::MobileAntiMemory mobileAntis;
 	std::unordered_map<const CCircuitDef*, float> mobileAntiCoverage;  // def -> coverage, 0 none
 	void UpdateMobileAntis();
+	void ScanReactorDebris();  // owner 2026-12-30: fusion, AFUS and advanced geo debris, for the lolcannons
 	tier::BlastLedger lolBlasts;
 	allied_layout::Reservations layoutReservations;
 	metal_field::Claims metalClaims;

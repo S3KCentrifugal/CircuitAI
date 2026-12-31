@@ -188,6 +188,12 @@ this program (owner, 2026-10-26):
           death blast would kill, and they fall BlastTierPenalty tiers (metal
           0) until radar or LOS shows them again. Each new blast sends a scout
           package there (ScoutAreas). CSuperTask::SetTierBlastWatch.
+          Reactor debris (owner 2026-12-30): the wreck or heap of any fusion,
+          advanced fusion or advanced geo proves its site destroyed. Every
+          roster structure within DebrisSiteRadius (or that reactor's death
+          blast, when wider) last seen before the debris appeared is no target
+          until radar or LOS shows it again; the first time, scouts go there.
+          CSuperTask::SetTierDebris, CAllyTeam::ScanReactorDebris.
   scouts  the first strike asks the allied AIR for ReconT1Scouts (10) T1
           scouts and ReconRadarScouts (3) radar planes at the strike, spread
           over ReconSpread (600) round it and on to the far map edge; every
@@ -3892,6 +3898,7 @@ namespace LolCannon {
         st.SetTierBlastWatch(Global::LolCannon::BlastMinRadius, Global::LolCannon::BlastDropElmos,
             Global::LolCannon::BlastMinPoints, Global::LolCannon::BlastTierPenalty);
         st.SetTierBlastDepth(Global::LolCannon::BlastDepthScale, Global::LolCannon::BlastDropShare);
+        st.SetTierDebris(Global::LolCannon::DebrisSiteRadius);
         ShieldControl(u, st);
         u.SetFireState(Global::LolCannon::FireState);   // owner 2026-10-26: fire at will; the tiered orders pick the target when one is in range
         GenericHelpers::LogUtil("[LolCannon] " + u.circuitDef.GetName() + " " + u.id + " fires at " + st.GetTierCount()

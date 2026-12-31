@@ -448,6 +448,11 @@ namespace LolCannon {
     float BlastDropShare = 0.35f;
     int BlastMinPoints = 4;
     int BlastTierPenalty = 16;      // owner 2026-11-30: below tier 8 + a shield/arc penalty of 8 (was 10)
+    // reactor debris (owner 2026-12-30): any fusion, advanced fusion or advanced geo
+    // wreck or heap proves its site destroyed: every roster structure within this many
+    // elmos of it (or the reactor's death blast, when wider: fusions 240, advanced 640)
+    // last seen before the debris appeared is no target until it is scouted again. 0: off
+    float DebrisSiteRadius = 300.0f;
     // the cover (owner 2026-10-31): once the turrets, the storages and the cannon
     // stand, the same crews (none released) build ExtraShields of the side's shield
     // (Keeper armgate, Overseer corgate, Soteria legdeflector) just ahead of the

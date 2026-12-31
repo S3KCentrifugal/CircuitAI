@@ -33,6 +33,10 @@
 
 #include "AIFloat3.h"
 #include "Team.h"
+#include "Feature.h"
+#include "FeatureDef.h"
+#include "UnitDef.h"
+#include "WeaponDef.h"
 
 namespace circuit {
 
@@ -385,6 +389,7 @@ void CAllyTeam::Update(CCircuitAI* ai)
 	}
 	if (circuit->GetLastFrame() % (FRAMES_PER_SEC * 2) == (uEnemyMark + 7) % (FRAMES_PER_SEC * 2)) {
 		UpdateMobileAntis();
+		ScanReactorDebris();
 	}
 	if (circuit->GetLastFrame() % THREAT_UPDATE_RATE == uEnemyMark) {
 		EnqueueUpdate();
@@ -392,6 +397,58 @@ void CAllyTeam::Update(CCircuitAI* ai)
 		enemyManager->UpdateEnemyDatas(quadField);
 	}
 	++enemyRevision;  // D-462: enemy records (and hidden flags) changed this frame
+}
+
+/*
+ * Reactor debris (owner 2026-12-30; TierTargeting.h DebrisSite). Every 2 s, by
+ * the authority AI, from the start of the game: the engine's feature list is
+ * compared with the last one and only new ids have their def read, so a scan
+ * is one list and one hash lookup per feature. Run from the start, not from the
+ * first lolcannon, so debris older than a rebuilt reactor is known to be older.
+ */
+void CAllyTeam::ScanReactorDebris()
+{
+	std::vector<tier::DebrisSite>& sites = lolBlasts.debris;
+	std::unordered_set<int>& known = lolBlasts.features;
+	const int frame = circuit->GetLastFrame();
+	auto features = circuit->GetCallback()->GetFeatures();
+	std::unordered_set<int> now;
+	now.reserve(features.size());
+	std::vector<Feature*> fresh;
+	for (Feature* f : features) {
+		if (f == nullptr) continue;
+		const int id = f->GetFeatureId();
+		now.insert(id);
+		if (known.find(id) == known.end()) fresh.push_back(f);
+	}
+	for (tier::DebrisSite& s : sites) {
+		if (s.present) s.present = (now.find(s.featureId) != now.end());
+	}
+	for (Feature* f : fresh) {
+		const std::unique_ptr<FeatureDef> fd(f->GetDef());
+		if (fd == nullptr) continue;
+		bool heap = false;
+		const std::string unit = tier::DebrisOf(fd->GetName(), heap);
+		if (unit.empty() || !tier::IsReactorName(unit)) continue;
+		CCircuitDef* cdef = circuit->GetCircuitDef(unit.c_str());
+		if (cdef == nullptr) continue;
+		const AIFloat3 pos = f->GetPosition();
+		const std::unique_ptr<WeaponDef> blast(cdef->GetDef()->GetDeathExplosion());
+		tier::DebrisSite d;
+		d.x = pos.x;
+		d.z = pos.z;
+		d.radius = (blast != nullptr) ? blast->GetAreaOfEffect() : 0.f;
+		d.frame = frame;
+		d.defId = cdef->GetId();
+		d.featureId = f->GetFeatureId();
+		d.heap = heap;
+		if (tier::AddDebris(sites, d)) {
+			circuit->LOG("DEBRIS: allyteam=%i frame=%i %s %s at (%.0f, %.0f): the site is destroyed, blast %.0f",
+					circuit->GetAllyTeamId(), frame, unit.c_str(), heap ? "heap" : "wreck", pos.x, pos.z, d.radius);
+		}
+	}
+	known.swap(now);
+	utils::free_clear(features);
 }
 
 /*

@@ -73,7 +73,12 @@ public:
 	// ring should sink by the engine's crater formula over the map's hardness, times
 	// `scale`; never below SetTierBlastWatch's drop. scale <= 0: the flat drop only.
 	void SetTierBlastDepth(float scale, float share);
-	// Each new blast found bumps the serial; the script scouts its position.
+	// Reactor debris (owner 2026-12-30, TierTargeting.h DebrisSite): a roster structure
+	// last seen before a fusion's, advanced fusion's or advanced geo's debris appeared
+	// within the larger of minRadius and that reactor's death blast is no target at all
+	// until radar or LOS shows it again. minRadius <= 0: off.
+	void SetTierDebris(float minRadius) { tierDebrisRadius = minRadius; }
+	// Each new blast or debris site found bumps the serial; the script scouts its position.
 	int GetTierBlastSerial() const { return tierBlastSerial; }
 	springai::AIFloat3 GetTierBlastPos() const { return tierBlastPos; }
 	int GetTierLikelyKilledCount() const { return int(tierDeadNow.size()); }  // in range at the last scan
@@ -281,6 +286,10 @@ private:
 	// ledger (CAllyTeam::GetLolBlasts), shared by every allied lolcannon.
 	tier::BlastLedger& Blasts() const;
 	bool IsMarked(const SEnemyData& e) const;  // a mark on this id, same def at the same spot
+	// Reactor debris: see SetTierDebris. The index of the debris site that proves this ghost dead, -1 none.
+	int DebrisOf(const SEnemyData& e) const;
+	float tierDebrisRadius = 0.f;              // off until the script sets it
+	std::unordered_map<int, int> tierDebrisLogged;  // enemy id -> the debris frame it was last logged for
 	std::unordered_set<int> tierDeadNow;       // candidate ids marked likely killed at the last scan
 	std::unordered_map<const CCircuitDef*, std::pair<float, float>> tierRingRadius;  // def -> ring radius (0 not watched), drop line
 	void SampleRing(tier::GroundRing& r) const;

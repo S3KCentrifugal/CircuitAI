@@ -1909,6 +1909,23 @@ void CSuperTask::UpdateTiered(CCircuitUnit* unit)
 				&& (circuit->GetMap()->GetElevationAt(e.pos.x, e.pos.z) < -tierUwMexDepth)) {
 				continue;
 			}
+			const int debris = DebrisOf(e);
+			if (debris >= 0) {
+				tier::DebrisSite& s = Blasts().debris[debris];
+				if ((position.SqDistance2D(e.pos) < boundSqRange) && (tierDebrisLogged[e.id] != s.frame)) {
+					tierDebrisLogged[e.id] = s.frame;
+					circuit->LOG("TIER: team=%i frame=%i %s(%i): %s(%i) at (%i,%i) struck off: reactor debris at (%i,%i), %.0f away, %i s old, newer than its last sighting; no target until it is seen again",
+							circuit->GetTeamId(), frame, cdef->GetDef()->GetName(), unit->GetId(), e.cdef->GetDef()->GetName(), e.id,
+							int(e.pos.x), int(e.pos.z), int(s.x), int(s.z), std::sqrt(SQUARE(s.x - e.pos.x) + SQUARE(s.z - e.pos.z)),
+							(frame - s.frame) / FRAMES_PER_SEC);
+					if (!s.struckOff) {  // one scout package a site, whichever cannon meets it first
+						s.struckOff = true;
+						tierBlastPos = AIFloat3(s.x, 0.f, s.z);
+						++tierBlastSerial;
+					}
+				}
+				continue;
+			}
 			const bool likelyKilled = IsMarked(e);
 			const int tierOf = it->second + (likelyKilled ? std::max(0, tierBlastPenalty) : 0);
 			if (!collect && (bestData != nullptr) && (tierOf > best.tier)) {
@@ -2186,7 +2203,7 @@ void CSuperTask::ShieldScan(CCircuitUnit* unit, std::vector<tier::Candidate>& ca
 			if (e.IsInLOS() && e.isBeingBuilt) continue;
 			if (position.SqDistance2D(e.pos) > SQUARE(maxRange + r)) continue;
 			// an image a big death blast likely killed (it leaves no wreck to clear it) shields nothing
-			if (!e.IsInRadarOrLOS() && IsMarked(e)) continue;
+			if (!e.IsInRadarOrLOS() && (IsMarked(e) || (DebrisOf(e) >= 0))) continue;
 			tierSpheres.push_back(tier::Sphere{e.pos.x, circuit->GetMap()->GetElevationAt(e.pos.x, e.pos.z), e.pos.z, r});
 		}
 	}
@@ -2345,6 +2362,16 @@ void CSuperTask::SampleRing(tier::GroundRing& r) const
 tier::BlastLedger& CSuperTask::Blasts() const
 {
 	return manager->GetCircuit()->GetAllyTeam()->GetLolBlasts();
+}
+
+int CSuperTask::DebrisOf(const SEnemyData& e) const
+{
+	if ((tierDebrisRadius <= 0.f) || (e.cdef == nullptr) || e.cdef->IsMobile() || e.IsInRadarOrLOS()) return -1;
+	const std::vector<tier::DebrisSite>& sites = Blasts().debris;
+	if (sites.empty()) return -1;
+	const CEnemyInfo* info = manager->GetCircuit()->GetEnemyInfo(e.id);
+	if (info == nullptr) return -1;
+	return tier::DebrisOver(sites, e.pos.x, e.pos.z, info->GetData()->GetLastSeen(), tierDebrisRadius);
 }
 
 bool CSuperTask::IsMarked(const SEnemyData& e) const

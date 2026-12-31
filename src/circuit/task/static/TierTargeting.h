@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace circuit::tier {
@@ -177,7 +179,82 @@ struct LikelyKilled {
 	int defId = -1;
 	float x = 0.f, z = 0.f;
 };
+/*
+ * Reactor debris (owner 2026-12-30): the wreck or heap of ANY fusion, advanced
+ * fusion or advanced geothermal proves its site was destroyed. Features are not
+ * limited to our LOS in BAR (featureVisibility 3), so CAllyTeam::ScanReactorDebris
+ * lists them from the start of the game and keeps when each was first there.
+ * Every roster structure within the site's radius that was last seen before that
+ * frame is off the lolcannons' roster until radar or LOS shows it again: its
+ * last-seen frame is then newer than the debris. A site stays on the list after
+ * its debris is reclaimed or shot away: only scouting reopens it.
+ */
+struct DebrisSite {
+	float x = 0.f, z = 0.f, radius = 0.f;
+	int frame = -1;        // the debris was first there
+	int defId = -1;        // the reactor that died
+	int featureId = -1;    // the debris, while it lies there
+	bool heap = false;
+	bool present = false;  // at the last scan
+	bool struckOff = false;  // a lolcannon struck targets off for it: scouts were asked for
+};
+
+// The unit a debris feature is of ("armfus_dead", "armfus_heap" -> "armfus"), "" for any other feature.
+inline std::string DebrisOf(const std::string& feature, bool& heap)
+{
+	if (feature.size() <= 5) return "";
+	const std::string tail = feature.substr(feature.size() - 5);
+	heap = (tail == "_heap");
+	return (heap || (tail == "_dead")) ? feature.substr(0, feature.size() - 5) : "";
+}
+
+// Fusions, advanced fusions and advanced geothermals, land and sea, of the three factions.
+inline bool IsReactorName(const std::string& unit)
+{
+	static const std::unordered_set<std::string> names = {
+		"armfus", "armckfus", "armuwfus", "corfus", "coruwfus", "legfus", "leganavalfusion",
+		"armafus", "corafus", "legafus",
+		"armageo", "armuwageo", "corageo", "coruwageo", "legageo",
+	};
+	return names.find(unit) != names.end();
+}
+
+// New debris: a new site, unless it is an older wreck shot down to its heap (same
+// reactor, its wreck gone since the last scan, within `slack`): that is no new
+// death, the site keeps its frame. True when a site was added.
+inline bool AddDebris(std::vector<DebrisSite>& sites, const DebrisSite& d, float slack = 96.f)
+{
+	if (d.heap) {
+		for (DebrisSite& s : sites) {
+			if (s.present || s.heap || (s.featureId < 0) || (s.defId != d.defId)) continue;
+			if ((s.x - d.x) * (s.x - d.x) + (s.z - d.z) * (s.z - d.z) > slack * slack) continue;
+			s.featureId = d.featureId;
+			s.heap = s.present = true;
+			return false;
+		}
+	}
+	sites.push_back(d);
+	sites.back().present = true;
+	return true;
+}
+
+// The debris that proves a structure at (x, z) dead: the newest site over it whose debris
+// appeared after the structure was last seen; -1 none. minRadius: the least a site covers.
+inline int DebrisOver(const std::vector<DebrisSite>& sites, float x, float z, int lastSeen, float minRadius)
+{
+	int best = -1;
+	for (int i = 0; i < int(sites.size()); ++i) {
+		const DebrisSite& s = sites[i];
+		if ((s.frame <= lastSeen) || ((best >= 0) && (s.frame <= sites[best].frame))) continue;
+		const float r = std::max(minRadius, s.radius);
+		if ((s.x - x) * (s.x - x) + (s.z - z) * (s.z - z) <= r * r) best = i;
+	}
+	return best;
+}
+
 struct BlastLedger {
+	std::vector<DebrisSite> debris;
+	std::unordered_set<int> features;              // every feature id at the last debris scan
 	std::unordered_map<int, GroundRing> rings;     // big-blast roster structure -> ground while last known alive
 	std::unordered_map<int, LikelyKilled> marks;   // enemy id -> its mark
 };

@@ -45,6 +45,14 @@ local function layout()
     -- a lone fusion (no advanced fusion near) and an LLT 150 beside it: its own crater alone
     at("armfus","F",-600,2400)
     at("armllt","Fllt",-600,2550)
+    -- reactor debris (owner 2026-12-30): G1 dies with F, G2 stands 280 away, outside a
+    -- fusion's 240 blast, and lives. Struck off with the site until the cameras of
+    -- minute 8 show it standing, then a target again. H1, H2: the same 80 apart
+    -- (2026-12-30 Carrot Mountains: twin fusions), H2 is destroyed with H1.
+    at("armfus","G1",-900,-2000)
+    at("armfus","G2",-900,-2280)
+    at("armfus","H1",300,-2000)
+    at("armfus","H2",300,-2100)
     gun2X,gun2Z=math.floor(gunX+px*400),math.floor(gunZ+pz*400)
     log(string.format("layout start0=(%.0f,%.0f) start1=(%.0f,%.0f) gun=(%d,%d) A=(%d,%d) apart=%.0f",x0,z0,x1,z1,gunX,gunZ,spots[1][2],spots[1][3],len))
 end
@@ -93,6 +101,17 @@ local function dropCameras()
     log("cameras destroyed="..#cams.." frame="..Spring.GetGameFrame())
     cams={}
 end
+local reactors={armfus_dead=1,armfus_heap=1,armafus_dead=1,armafus_heap=1}
+function widget:FeatureCreated(id)
+    local fd=FeatureDefs[Spring.GetFeatureDefID(id) or -1]
+    if fd and reactors[fd.name] then
+        local x,_,z=Spring.GetFeaturePosition(id)
+        log(string.format("debris %s id=%d x=%.0f z=%.0f frame=%d",fd.name,id,x,z,Spring.GetGameFrame()))
+    end
+end
+function widget:UnitDestroyed(id)
+    for k,v in pairs(roleOf) do if v==id then log(string.format("DIED %s unit=%d frame=%d",k,id,Spring.GetGameFrame())) end end
+end
 function widget:GameFrame(f)
     if f>=90 and f<450 and f%15==0 then poll(f) end
     if (f==505 or f==540 or f==900) and spots[1] then ring("A",spots[1][2],spots[1][3],192,f); ring("Afus",spots[2][2],spots[2][3],75,f); ring("Allt-at",spots[3][2],spots[3][3],40,f) end
@@ -111,6 +130,10 @@ function widget:GameFrame(f)
         else log("ERROR no unit A") end
         if roleOf.F then Spring.SendLuaRulesMsg("$dev$:destroyunits "..roleOf.F); log("destroyed F unit="..roleOf.F.." frame="..f)
         else log("ERROR no unit F") end
+        for _,k in ipairs({"G1","H1"}) do
+            if roleOf[k] then Spring.SendLuaRulesMsg("$dev$:destroyunits "..roleOf[k]); log("destroyed "..k.." unit="..roleOf[k].." frame="..f)
+            else log("ERROR no unit "..k) end
+        end
     end
     if once("power",600,f) then
         -- a Ragnarok shot costs 15,000 energy: four advanced fusions and two hardened storages behind it
@@ -118,6 +141,13 @@ function widget:GameFrame(f)
         give("armuwadves",0,1000,5600); give("armuwadves",0,1300,5600)
         log("power given")
     end
+    -- fresh scouting of the G site: G2 stands, so it is a target again
+    if once("lookG",8*60*30,f) then
+        local g={}
+        for _,s in ipairs(spots) do if s[4]=="G2" then g[#g+1]=s end end
+        camerasAt(g); log("cameras at G2 frame="..f)
+    end
+    if once("darkG",8*60*30+300,f) then dropCameras() end
     -- a second cannon, built after the blasts: it never saw the targets alive
     if once("gun2",700,f) then give("armvulc",0,gun2X,gun2Z); log("second gun given") end
     if once("lookagain",20*60*30,f) then camerasAt(spots); log("cameras again") end
