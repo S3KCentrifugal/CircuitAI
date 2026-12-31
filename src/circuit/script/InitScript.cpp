@@ -1178,6 +1178,12 @@ static void CCircuitUnit_CmdRepeat(CCircuitUnit* unit, bool on)
 	unit->GetUnit()->SetRepeat(on);
 }
 
+// The engine's on/off switch (reactor_recovery.as: extractors and targeting facilities without energy)
+static void CCircuitUnit_CmdOnOff(CCircuitUnit* unit, bool on)
+{
+	unit->GetUnit()->SetOn(on);
+}
+
 // Owner, 2026-10-26: T3 gantry lag fallback (RecruitTask::ExecuteLagRepeat).
 // Turning it off also drops the engine repeat flag it may have set.
 static void CCircuitUnit_SetLagRepeat(CCircuitUnit* unit, bool on)
@@ -1618,6 +1624,7 @@ void CInitScript::RegisterCore()
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdRepeat(bool)", asFUNCTION(CCircuitUnit_CmdRepeat), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-111
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdFactoryRoute(const array<AIFloat3>@+)", asFUNCTION(CCircuitUnit_CmdFactoryRoute), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-111
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdFactoryRoute(const array<AIFloat3>@+, bool)", asFUNCTION(CCircuitUnit_CmdFactoryRouteFull), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // owner 2026-12-06: spam factories keep the full lane
+	r = engine->RegisterObjectMethod("CCircuitUnit", "void CmdOnOff(bool)", asFUNCTION(CCircuitUnit_CmdOnOff), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void SetLagRepeat(bool)", asFUNCTION(CCircuitUnit_SetLagRepeat), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "bool IsLagRepeat() const", asMETHOD(CCircuitUnit, IsLagRepeat), asCALL_THISCALL); ASSERT(r >= 0);
 	// Auto-handle retains only a generation-validated task; preserve unit.task syntax.

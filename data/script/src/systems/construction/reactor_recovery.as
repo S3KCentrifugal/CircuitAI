@@ -16,6 +16,9 @@
 //   the base build or help the fusion. No advanced fusion and no construction turret starts. A gantry, a second T2
 //   plant and a silo's stockpile take nothing until the fusion stands (Holds; headless 12-30: a silo took 500 to
 //   1,000 energy a second, a gantry 960 to 1,800, a second T2 plant as much as the fusion).
+//   While the energy bank is empty the targeting facilities are switched off, and with metal banked the T2 extractors too
+//   (SwitchDrains; laptop headless 12-31, Cortex: 14 extractors, one targeting facility and a Juno took 455 of 600
+//   energy a second on a full metal bank of 12,600, and the fusion stood at 69 % after 14 minutes).
 // Phase 2 TURRETS: the fusion stands. The advanced fusion's ground is chosen and reserved first: a lost slot, else
 //   free ground beside the lost one. T1 constructors (the only ones that build this turret) put up
 //   ReactorRecoveryTurrets turrets in reach of it, those that still stand there counted in, and no others anywhere
@@ -542,7 +545,7 @@ namespace ReactorRecovery {
     bool HoldsTurrets() { return phase != NONE; }
 
     // ---- what waits ----
-    array<CCircuitDef@> gantryDefs, plantDefs, siloDefs;
+    array<CCircuitDef@> gantryDefs, plantDefs, siloDefs, mexDefs, targetDefs;
     void AddDefs(array<CCircuitDef@>@ to, const array<string> &in names) {
         for (uint i = 0; i < names.length(); ++i) { CCircuitDef@ d = ai.GetCircuitDef(names[i]); if (d !is null) to.insertLast(d); }
     }
@@ -551,6 +554,9 @@ namespace ReactorRecovery {
         AddDefs(gantryDefs, UnitHelpers::GetAllLandGantries()); AddDefs(gantryDefs, UnitHelpers::GetAllWaterGantries());
         AddDefs(plantDefs, UnitHelpers::GetAllT2BotLabs()); AddDefs(plantDefs, UnitHelpers::GetAllT2VehicleLabs()); AddDefs(plantDefs, UnitHelpers::GetAllT2AircraftPlants());
         AddDefs(siloDefs, UnitHelpers::GetAllNukeSilos());
+        array<string> junos = {"armjuno", "corjuno", "legjuno"}, targets = {"armtarg", "cortarg", "legtarg"};
+        AddDefs(siloDefs, junos);   // 12,000 energy a missile
+        AddDefs(mexDefs, UnitHelpers::GetAllT2Mexes()); AddDefs(targetDefs, targets);
     }
     bool Has(const array<CCircuitDef@>@ defs, const CCircuitDef@ d) {
         for (uint i = 0; i < defs.length(); ++i) if (defs[i] is d) return true;
@@ -564,6 +570,38 @@ namespace ReactorRecovery {
         return false;
     }
     bool InReach(CCircuitUnit@ u) { return Layout::nano !is null && u.GetPos(ai.frame).distance2D(Site()) <= Layout::nano.GetBuildDistance(); }
+    // ---- what is switched off ----
+    // T2 extractors take 20 energy a second each, a targeting facility 100. Off only in the FUSION phase
+    // with an empty energy bank, the extractors only on a metal bank that carries the fusion; on again at the latest when
+    // the fusion stands.
+    array<Id> offMexes, offTargets;
+    void Switch(array<Id>@ ids, const array<CCircuitDef@>@ defs, array<Id>@ off, bool wantOff, const string &in what) {
+        if (!wantOff && off.length() == 0) return;
+        int n = 0;
+        if (wantOff) {
+            for (uint i = 0; i < ids.length(); ++i) {
+                CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+                if (u is null || u.circuitDef is null || !Has(defs, u.circuitDef) || u.GetBuildProgress() < 1.0f || off.find(ids[i]) >= 0) continue;
+                u.CmdOnOff(false); off.insertLast(ids[i]); ++n;
+            }
+        } else {
+            for (uint i = 0; i < off.length(); ++i) {
+                CCircuitUnit@ u = ai.GetTeamUnit(off[i]);
+                if (u is null) continue;
+                u.CmdOnOff(true); ++n;
+            }
+            off.resize(0);
+        }
+        if (n > 0) Log(what + (wantOff ? " switched off: " : " switched on: ") + n);
+    }
+    void SwitchDrains(array<Id>@ ids) {
+        const float bank = aiEconomyMgr.energy.current, most = aiEconomyMgr.energy.storage, metal = aiEconomyMgr.metal.current;
+        const bool dry = phase == FUSION && bank < Global::RoleSettings::Tech::ReactorRecoveryDrainOffShare * most;
+        const bool full = phase != FUSION || bank > Global::RoleSettings::Tech::ReactorRecoveryDrainOnShare * most;
+        if (dry || full) Switch(ids, targetDefs, offTargets, dry, "targeting facilities");
+        if (dry && metal >= Global::RoleSettings::Tech::ReactorRecoveryMexOffMetal) Switch(ids, mexDefs, offMexes, true, "T2 extractors");
+        else if (full || metal < Global::RoleSettings::Tech::ReactorRecoveryMexOnMetal) Switch(ids, mexDefs, offMexes, false, "T2 extractors");
+    }
     int holdFrame = 0, foreignFrames = 0;   // turret frames in reach of the block that are not this system's orders
     bool holding = false;
     // The T2 plant that makes the constructor goes on: the bot lab nearest home, else the aircraft plant.
@@ -605,6 +643,7 @@ namespace ReactorRecovery {
         HoldPlants(plantsWait);
         for (uint i = 0; i < gantryDefs.length(); ++i) gantryDefs[i].SetBuildHeld(phase != NONE);
         array<Id>@ ids = ai.GetOwnedUnitIds();
+        SwitchDrains(ids);
         CCircuitUnit@ keeper = phase == FUSION ? KeeperPlant(ids) : null;
         TurretOrders();   // drops the orders that ended
         IBuilderTask@ pb = cast<IBuilderTask>(plantTask);
