@@ -427,7 +427,9 @@ namespace LolCannon {
     // likely killed (owner 2026-11-12): a roster structure out of sight whose death
     // blast is BlastMinRadius (200; fusions 240, advanced fusions and advanced geos
     // 640) or more is watched on a ring of 8 ground points just outside its
-    // footprint; when BlastMinPoints of them sank BlastDropElmos or more it is
+    // footprint; when BlastMinPoints of them sank BlastDropElmos or more
+    // in one go and on opposite sides (TierTargeting.h BurstOf, 2026-12-31: ground
+    // levelled for new neighbours had marked a living storage) it is
     // likely killed (its own death crater), with every roster structure out of
     // sight that blast would kill. They are no targets (BlastTierPenalty) until
     // radar or LOS shows them again, and a scout package goes to the blast (no more

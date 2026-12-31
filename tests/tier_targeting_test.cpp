@@ -133,6 +133,28 @@ void test_ring_blast_needs_enough_sunk_points()
     assert(!RingBlasted(before, shell, BLAST_RING_POINTS, 2.f, 4));
     assert(!RingBlasted(before, before, BLAST_RING_POINTS, 2.f, 0));  // minPoints is at least 1
 }
+void test_only_its_own_blast_marks_a_structure()
+{
+    const float flat[BLAST_RING_POINTS] = {100, 100, 100, 100, 100, 100, 100, 100};
+    auto burst = [&](std::vector<float> older, std::vector<float> newer, std::vector<float> now) {
+        float last[2][BLAST_RING_POINTS];
+        for (int i = 0; i < BLAST_RING_POINTS; ++i) { last[0][i] = newer[i]; last[1][i] = older[i]; }
+        return BurstOf(last, now.data(), 0.5f);
+    };
+    const std::vector<float> f(flat, flat + BLAST_RING_POINTS);
+    // its own blast: at once, or straddling a reading
+    assert(burst(f, f, {99, 99, 99, 99, 99, 99, 99, 99}).IsBlast(4));
+    assert(burst(f, {99, 99, 100, 100, 100, 100, 100, 100}, {99, 99, 99, 99, 99, 99, 99, 99}).IsBlast(4));
+    // a neighbour shields two points
+    assert(burst(f, f, {99, 99, 100, 100, 99, 99, 99, 99}).IsBlast(4));
+    // three neighbours going up one after the other: 4 points sank, the last one alone
+    const std::vector<float> three = {97.5f, 99, 100, 100, 100, 100, 100, 99}, four = {97.5f, 99, 99, 100, 100, 100, 100, 99};
+    assert(SunkPoints(flat, four.data(), BLAST_RING_POINTS, 0.5f) == 4 && !burst(three, three, four).IsBlast(4));
+    // a nuke beside it: five points at once, all on one side
+    const RingBurst nuke = burst(f, f, {92, 95, 99, 100, 100, 100, 99, 95});
+    assert(nuke.points == 5 && nuke.pairs == 1 && !nuke.IsBlast(4));
+    assert(!burst(f, f, f).IsBlast(0));
+}
 void test_likely_killed_target_falls_below_live_tiers()
 {
     const Candidate afusGhost = Downranked(At(1, 1, 9000.f, 0.f, 0.f), 10);
@@ -245,6 +267,7 @@ int main()
     test_top_change_needs_fresh_news();
     test_blast_ring_sits_outside_the_footprint_inside_the_bowl();
     test_ring_blast_needs_enough_sunk_points();
+    test_only_its_own_blast_marks_a_structure();
     test_likely_killed_target_falls_below_live_tiers();
     test_drop_line_follows_the_engine_crater();
     test_debris_names();

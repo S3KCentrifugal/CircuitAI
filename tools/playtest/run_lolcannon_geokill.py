@@ -4,6 +4,8 @@ Carrot Mountains v2.0. Team 1 (SMRTBARb) builds, with its own advanced construct
 aircraft on real vents: the three factions' advanced geothermals, two Ramparts, two
 Cerberuses. Team 0 (SMRTBARb) is given a Ragnarok; cameras show the sites for 13 s
 and go; then the gun is powered and kills them out of sight.
+A living energy storage has its ring dented one point at a time out of sight: it
+must not be marked before it dies ('storage' in the result).
 Later a new plant goes up on one dead site and is scouted: a target again.
 --mode after: the gun stands while the sites are scouted; before: it is built once
 the sites are dark again. Truth (deaths, debris, ground) is the observer's
@@ -122,7 +124,18 @@ def analyse(d):
             'targeted': targeted, 'seconds_on_dead_image': round(waste/30, 1),
             'ground': re.findall(rf'SINK {tag} (.*)', t),
             'partial': re.findall(rf'{name}\({u}\) at \S+ out of sight: (\d of 8)', t)}
-    return {'watching': sorted(set(re.findall(r'allyteam=0 frame=(\d+) watching (\w+)\(', t))), 'sites': out,
+    st = re.search(r'\[GeoKill\] STORE unit=(\d+)', t)
+    store = None
+    if st:
+        u = st.group(1)
+        died = re.search(r'STORE-DIED frame=(\d+) by=(\w+)', t)
+        marks = [int(a) for a in re.findall(rf'CRATER: allyteam=0 frame=(\d+) corestor\({u}\) at \S+ (?:likely killed|gone from the records)', t)]
+        store = {'unit': int(u), 'died': int(died.group(1)) if died else None, 'marks': marks,
+            'false_mark': bool(marks and (not died or marks[0] < int(died.group(1)))),
+            'dents': re.findall(r'STORE-DENT (.*)', t),
+            'lines': re.findall(rf'CRATER: allyteam=0 frame=(\d+ corestor\({u}\).*)', t),
+            'targeted': [int(a) for a in re.findall(rf'TIER: team=0 frame=(\d+) armvulc\(\d+\): tier \d+ corestor\({u}\)', t)]}
+    return {'storage': store, 'watching': sorted(set(re.findall(r'allyteam=0 frame=(\d+) watching (\w+)\(', t))), 'sites': out,
             'holds': [int(x) for x in re.findall(r'TIER: team=0 frame=(\d+) \S+ no roster target in range', t)],
             'errors': re.findall(r'.*(?:: ERR\s+:|SCRIPT CRASH|Lib exception).*', t)[:5]}
 

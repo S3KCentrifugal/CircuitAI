@@ -4,6 +4,10 @@
 -- Cerberuses. Team 0 gets a finished Ragnarok, cameras show the seven sites for 13 s, then
 -- are destroyed, and only then has the gun energy: every kill is out of its sight.
 -- MODE after: the gun stands while the cameras do; before: it is given once they are gone.
+-- A living energy storage of team 1 stands apart, scouted with the sites; in the dark six
+-- small blasts, 10 s apart, dent its ring one point at a time: no death, so no mark (a
+-- storage in the owner's test games of 2026-12-31 was marked by such dents, there from
+-- ground levelled for new neighbours).
 -- The observer is a spectator with full view, so deaths, debris and the ground
 -- round each site are the engine's truth. run_lolcannon_geokill.py stages and analyses.
 function widget:GetInfo()
@@ -18,6 +22,7 @@ local ECO1 = {11991, 11816}
 local ECO0 = {9657, 700}
 local RINGS = {192, 81}
 local function log(s) Spring.Echo("[GeoKill] "..s) end
+local STORE, DENTS = {}, 6    -- the storage: x, z, id; blasts round it
 local done={}
 local function once(key,at,f) if done[key] or f<at then return false end done[key]=true; return true end
 local function give(name,n,team,x,z) Spring.SendCommands(string.format("give %d %s %d @%d,%d,%d",n,name,team,x,Spring.GetGroundHeight(x,z),z)) end
@@ -68,10 +73,26 @@ local function layout()
     end
     table.sort(use,function(a,b) return a.near>b.near end)   -- the loneliest vents take the 640-blast plants
     for i,p in ipairs(PLANTS) do if use[i] then SITES[#SITES+1]={p[1],p[2],p[3],use[i].x,use[i].z}; log(string.format("site %s %s (%d,%d)",p[1],p[2],use[i].x,use[i].z)) end end
+    -- the storage: level ground in the gun's reach, away from every vent and from the gun
+    local sd,flat=UnitDefNames.corestor.id,1e9
+    for x=600,Game.mapSizeX-600,160 do for z=600,Game.mapSizeZ-600,160 do
+        local d=dist({x=gunX,z=gunZ},x,z)
+        if d>2000 and d<4800 and Spring.TestBuildOrder(sd,x,Spring.GetGroundHeight(x,z),z,0)>=2 then
+            local ok=true
+            for _,v in ipairs(vents) do if dist(v,x,z)<1100 then ok=false break end end
+            if ok then
+                local lo,hi=1e9,-1e9
+                for _,h in ipairs(heights(x,z,69)) do lo=math.min(lo,h); hi=math.max(hi,h) end
+                if hi-lo<flat then flat=hi-lo; STORE.x,STORE.z=x,z end
+            end
+        end
+    end end
+    log(string.format("storage spot (%d,%d), ring level within %.1f",STORE.x or -1,STORE.z or -1,flat))
     log(string.format("gun spot (%d,%d), %d vents, %d in reach, %d sites",gunX,gunZ,#vents,#use,#SITES))
 end
 local function cameras(tag)
     for _,s in ipairs(SITES) do give("armeyes",1,0,s[4]-200,s[5]) end
+    if STORE.x then give("armeyes",1,0,STORE.x-200,STORE.z) end
     log("cameras up "..tag.." frame="..Spring.GetGameFrame())
 end
 local function dark(tag)
@@ -87,6 +108,9 @@ local rebuild=nil   -- the dead site a new plant is being given at
 function widget:UnitCreated(id,def,team)
     local n=UnitDefs[def].name
     if team==0 and n=="armeyes" then cams[#cams+1]=id
+    elseif team==1 and n=="corestor" and not STORE.id then
+        STORE.id=id; log(string.format("STORE unit=%d x=%d z=%d frame=%d",id,STORE.x,STORE.z,Spring.GetGameFrame()))
+        Spring.SendLuaRulesMsg("$dev$:maxhealth "..id..":20000")   -- it must outlive the dents
     elseif rebuild and team==1 and n==rebuild.def then
         site[id]={tag="rebuilt",def=n,x=rebuild.x,z=rebuild.z,base=snapshot(rebuild)}; site[id].last=site[id].base
         log(string.format("BUILT rebuilt unit=%d def=%s x=%.0f z=%.0f frame=%d",id,n,rebuild.x,rebuild.z,Spring.GetGameFrame())); rebuild=nil
@@ -110,6 +134,7 @@ local function adopt(f)
     end
 end
 function widget:UnitDestroyed(id,def,team,attacker,adef)
+    if id==STORE.id then log(string.format("STORE-DIED frame=%d by=%s",Spring.GetGameFrame(),adef and UnitDefs[adef].name or "none")); STORE.dead=true end
     local s=site[id]
     if not s or s.died then return end
     s.died=Spring.GetGameFrame()
@@ -129,6 +154,7 @@ function widget:GameFrame(f)
         give("armafus",6,1,ECO1[1]-500,ECO1[2]-500); give("armuwadves",2,1,ECO1[1]-900,ECO1[2]-300)
         give("armmmkr",14,1,ECO1[1]-500,ECO1[2]-1200); give("armuwadvms",3,1,ECO1[1]-1100,ECO1[2]-700)
         for _,s in ipairs(SITES) do give(s[3],5,1,s[4]+(s[2]:find("ageo") and -230 or 170),s[5]+60) end
+        if STORE.x then give("corestor",1,1,STORE.x,STORE.z) end
         log("constructors given"); local a,b=Spring.GetSpectatingState(); log("observer spectator="..tostring(a).." fullview="..tostring(b))
     end
     if f<60 then return end
@@ -158,6 +184,20 @@ function widget:GameFrame(f)
         if once("gun",T+600,f) then give("armvulc",1,0,gunX,gunZ) end
     end
     if once("base",T+500,f) then for _,s in pairs(site) do s.base=snapshot(s); s.last=s.base end end
+    if STORE.id then
+        if once("ring",T+470,f) then STORE.h=heights(STORE.x,STORE.z,69) end
+        for i=1,DENTS do
+            if once("dent"..i,T+300+300*i,f) then
+                local a=(i-1)*math.pi/4; local x,z=STORE.x+math.cos(a)*79,STORE.z+math.sin(a)*79
+                Spring.SendLuaRulesMsg(string.format("$dev$:spawnunitexplosion armthor %d %d %d 0",x,Spring.GetGroundHeight(x,z),z))
+            end
+            if once("dented"..i,T+390+300*i,f) then
+                local h,n,deep=heights(STORE.x,STORE.z,69),0,0
+                for k=1,8 do local d=STORE.h[k]-h[k]; if d>=0.5 then n=n+1 end; deep=math.max(deep,d) end
+                log(string.format("STORE-DENT %d frame=%d points05=%d deepest=%.2f health=%s",i,f,n,deep,tostring(Spring.GetUnitHealth(STORE.id))))
+            end
+        end
+    end
     if once("power",T+700,f) then
         give("armafus",8,0,ECO0[1],ECO0[2]); give("armuwadves",3,0,ECO0[1]+700,ECO0[2])
         log("power given frame="..f)

@@ -487,8 +487,9 @@ void CAllyTeam::SampleRing(tier::GroundRing& r) const
  * it missed every reactor scouted only before the cannon stood). An enemy
  * structure with a big death blast has the ring round it read while it is in
  * radar or LOS, and any mark is cleared; out of sight the ring is read again,
- * and a sunk ring marks it, plus every structure out of sight that its blast
- * (AreaDamage) would kill. O(known enemies) hash lookups per scan, 8 height
+ * and a ring that sank in one go on opposite sides (tier::BurstOf: ground levelled
+ * for new neighbours is no death, 2026-12-31) marks it, plus every structure out of
+ * sight that its blast (AreaDamage) would kill. O(known enemies) hash lookups per scan, 8 height
  * reads per ring.
  */
 void CAllyTeam::WatchBlasts()
@@ -520,6 +521,11 @@ void CAllyTeam::WatchBlasts()
 		}
 		mean = sum / float(tier::BLAST_RING_POINTS);
 	};
+	// The ring's two readings before this one, for the next check.
+	auto remember = [](tier::GroundRing& r, const tier::GroundRing& now) {
+		std::copy(std::begin(r.last[0]), std::end(r.last[0]), r.last[1]);
+		std::copy(std::begin(now.h), std::end(now.h), r.last[0]);
+	};
 	// A watched structure that left the records (its wreck seen, or the engine
 	// told us) over a sunk ring died in its own blast: whatever that blast
 	// killed out of sight stays an image unless it is marked (headless
@@ -534,7 +540,9 @@ void CAllyTeam::WatchBlasts()
 		tier::GroundRing now = it->second;
 		SampleRing(now);
 		const int sunk = tier::SunkPoints(it->second.h, now.h, tier::BLAST_RING_POINTS, it->second.drop);
-		if ((rdef != nullptr) && (sunk >= W.points)) {
+		if ((rdef != nullptr) && (sunk >= W.points)
+			&& tier::BurstOf(it->second.last, now.h, it->second.drop).IsBlast(W.points))
+		{
 			float mean, deepest;
 			meanDeepest(it->second, now, mean, deepest);
 			circuit->LOG("CRATER: allyteam=%i frame=%i %s(%i) at (%i,%i) gone from the records over its own crater (%i of %i ground points %.0f round it sank %.2f+ elmos; mean %.1f, deepest %.1f): its death blast marks what it killed out of sight",
@@ -584,7 +592,10 @@ void CAllyTeam::WatchBlasts()
 				r.radius = w.ring;
 				r.defId = e.cdef->GetId();
 				r.sunk = 0;
+				r.strays = false;
 				SampleRing(r);
+				remember(r, r);  // twice: what the ground did before this sighting is no news
+				remember(r, r);
 				continue;
 			}
 			if (isMarked(e)) {
@@ -597,6 +608,18 @@ void CAllyTeam::WatchBlasts()
 			tier::GroundRing now = rit->second;
 			SampleRing(now);
 			const int sunk = tier::SunkPoints(rit->second.h, now.h, tier::BLAST_RING_POINTS, rit->second.drop);
+			const tier::RingBurst burst = tier::BurstOf(rit->second.last, now.h, rit->second.drop);
+			remember(rit->second, now);
+			if ((sunk >= W.points) && !burst.IsBlast(W.points)) {
+				if (!rit->second.strays) {
+					rit->second.strays = true;
+					circuit->LOG("CRATER: allyteam=%i frame=%i %s(%i) at (%i,%i) out of sight: %i of %i ground points sank %.2f+ elmos, but not by its own death blast (%i in one go, on %i of 4 diameters; %i on %i needed): building work or a blast beside it; still a target",
+							circuit->GetAllyTeamId(), frame, name(e.cdef), e.id, int(e.pos.x), int(e.pos.z),
+							sunk, tier::BLAST_RING_POINTS, rit->second.drop, burst.points, burst.pairs, W.points, tier::BLAST_RING_PAIRS);
+				}
+				rit->second.sunk = sunk;
+				continue;
+			}
 			if (sunk < W.points) {
 				if (sunk != rit->second.sunk) {  // a partial sink, logged when it changes (shells, a far blast)
 					rit->second.sunk = sunk;
@@ -608,9 +631,9 @@ void CAllyTeam::WatchBlasts()
 			}
 			float mean, deepest;
 			meanDeepest(rit->second, now, mean, deepest);
-			circuit->LOG("CRATER: allyteam=%i frame=%i %s(%i) at (%i,%i) likely killed: %i of %i ground points %.0f round it sank %.2f+ elmos (mean %.1f, deepest %.1f) out of sight; no lolcannon's target until radar or LOS shows it",
+			circuit->LOG("CRATER: allyteam=%i frame=%i %s(%i) at (%i,%i) likely killed: %i of %i ground points %.0f round it sank %.2f+ elmos (%i in one go; mean %.1f, deepest %.1f) out of sight; no lolcannon's target until radar or LOS shows it",
 					circuit->GetAllyTeamId(), frame, name(e.cdef), e.id, int(e.pos.x), int(e.pos.z),
-					sunk, tier::BLAST_RING_POINTS, rit->second.radius, rit->second.drop, mean, deepest);
+					sunk, tier::BLAST_RING_POINTS, rit->second.radius, rit->second.drop, burst.points, mean, deepest);
 			mark(e);
 			blasts.push_back({e.pos, &WatchedOf(e.cdef), e.id});
 			L.rings.erase(rit);
