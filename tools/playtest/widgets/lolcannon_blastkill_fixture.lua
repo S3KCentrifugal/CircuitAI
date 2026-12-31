@@ -51,8 +51,8 @@ local function layout()
     -- (2026-12-30 Carrot Mountains: twin fusions), H2 is destroyed with H1.
     at("armfus","G1",-900,-2000)
     at("armfus","G2",-900,-2280)
-    at("armfus","H1",300,-2000)
-    at("armfus","H2",300,-2100)
+    at("armfus","H1",-300,-2000)
+    at("armfus","H2",-300,-2100)
     gun2X,gun2Z=math.floor(gunX+px*400),math.floor(gunZ+pz*400)
     log(string.format("layout start0=(%.0f,%.0f) start1=(%.0f,%.0f) gun=(%d,%d) A=(%d,%d) apart=%.0f",x0,z0,x1,z1,gunX,gunZ,spots[1][2],spots[1][3],len))
 end
