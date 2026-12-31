@@ -17,7 +17,10 @@ local myTeam
 local frameNow=0
 local finished=false
 local aa={}          -- unitID -> {def,x,z,created,done,builder}
-local aaDefs={armrl=true,corrl=true,legrl=true,armcir=true,corerad=true,leglupara=true,armferret=true,cormadsam=true,legrhapsis=true}
+local aaDefs={armrl=true,corrl=true,legrl=true,armcir=true,corerad=true,leglupara=true,armferret=true,cormadsam=true,legrhapsis=true,armflak=true,corflak=true,legflak=true}
+local droneDefs={legdrone=true,legheavydronesmall=true,legheavydrone=true}
+local myr={}          -- owner 2026-12-30: host Myrmidons
+local lost={n=0,metal=0,byDrone=0,byDroneMetal=0,droneDamage=0}  -- AI losses after the carriers came
 local deaths={}
 local hostUnits={}   -- unitID -> def (hive, porc, drones)
 local inReach={}     -- builder unitID -> true while inside the porc's reach
@@ -45,15 +48,18 @@ function widget:UnitCreated(u,ud,team)
     local d=UnitDefs[ud]
     if not d then return end
     hostUnits[u]=d.name
-    if d.name=="legdrone" then drones.born=drones.born+1 return end
+    if d.name=="legeallterrainmech" then myr[u]=true end
+    if droneDefs[d.name] then drones.born=drones.born+1 return end
     local x,_,z=Spring.GetUnitPosition(u)
     echo(string.format("host unit id=%d def=%s pos=(%.0f,%.0f)",u,d.name,x or -1,z or -1))
 end
 
 function widget:UnitDamaged(u,ud,team,damage,para,wd,pid,attacker,attackerDef)
-    if team~=A or firstHit then return end
+    if team~=A then return end
     local ad=attackerDef and UnitDefs[attackerDef]
-    if ad and ad.name=="legdrone" then
+    if ad and droneDefs[ad.name] then lost.droneDamage=lost.droneDamage+damage end
+    if firstHit then return end
+    if ad and droneDefs[ad.name] then
         firstHit=frameNow
         echo(string.format("first drone hit frame=%d on id=%d def=%s",frameNow,u,UnitDefs[ud] and UnitDefs[ud].name or "?"))
     end
@@ -63,10 +69,16 @@ function widget:UnitDestroyed(u,ud,team,attacker,attackerDef)
     local by=attackerDef and UnitDefs[attackerDef] and UnitDefs[attackerDef].name or "-"
     local name=UnitDefs[ud] and UnitDefs[ud].name or "?"
     if team==myTeam then
-        if name=="legdrone" then drones.dead=drones.dead+1; drones[by]=(drones[by] or 0)+1 return end
+        myr[u]=nil
+        if droneDefs[name] then drones.dead=drones.dead+1; drones[by]=(drones[by] or 0)+1 return end
         echo(string.format("host death frame=%d id=%d def=%s by=%s",frameNow,u,name,by))
     elseif team==A then
         if aa[u] then aa[u].dead=frameNow end
+        if cmdr then
+            local m=UnitDefs[ud] and UnitDefs[ud].metalCost or 0
+            lost.n=lost.n+1; lost.metal=lost.metal+m
+            if droneDefs[by] then lost.byDrone=lost.byDrone+1; lost.byDroneMetal=lost.byDroneMetal+m end
+        end
         local x,_,z=Spring.GetUnitPosition(u)
         echo(string.format("ai death frame=%d id=%d def=%s pos=(%.0f,%.0f) by=%s",frameNow,u,name,x or -1,z or -1,by))
     end
@@ -120,9 +132,18 @@ local function result()
     local kills={}
     for k,v in pairs(drones) do if k~="born" and k~="dead" then kills[#kills+1]=k.."="..v end end
     echo(string.format("RESULT firstHit=%s aa=%d finished=%d alive=%d drones born=%d dead=%d killers={%s}",tostring(firstHit),n,done,alive,drones.born,drones.dead,table.concat(kills,",")))
+    echo(string.format("RESULT losses n=%d metal=%.0f byDrone=%d byDroneMetal=%.0f droneDamage=%.0f",lost.n,lost.metal,lost.byDrone,lost.byDroneMetal,lost.droneDamage))
     for _,r in ipairs(rows) do echo("RESULT aa "..r) end
 end
 
+local function findCommander()
+    for _,u in ipairs(Spring.GetTeamUnits(A) or {}) do
+        local d=UnitDefs[Spring.GetUnitDefID(u) or -1]
+        if d and d.customParams and d.customParams.iscommander then return u,Spring.GetUnitPosition(u) end
+    end
+end
+
+local lastCmd={}
 local function gameFrame(f)
     frameNow=f
     if f==30 then cmd("cheat 1") end
@@ -149,6 +170,37 @@ local function gameFrame(f)
             if hostUnits[u]==cfg.tank.def and not tanked[u] then tanked[u]=true; Spring.GiveOrderToUnit(u,CMD.FIGHT,{cfg.sx,Spring.GetGroundHeight(cfg.sx,cfg.sz),cfg.sz},0) end
         end
     end
+    if cfg.gift and f==(cfg.hiveAt or 450)-1800 then
+        local u,x,_,z=findCommander()
+        if u then for i=1,cfg.gift[2] do give(cfg.gift[1],A,x-120,z-60*i) end echo("gift "..cfg.gift[1].." x"..cfg.gift[2]) end
+    end
+    -- Owner 2026-12-30: Myrmidons follow the AI commander at cfg.dist and hold position there.
+    if (cfg.myrmidons or 0)>0 and f>(cfg.hiveAt or 450) and f%150==0 then
+        local u,x,_,z=findCommander()
+        for id in pairs(myr) do
+            local mx,_,mz=Spring.GetUnitPosition(id)
+            if u and mx then
+                local d=dist(mx,mz,x,z)
+                if lastCmd[id]==nil then Spring.GiveOrderToUnit(id,CMD.MOVE_STATE,{0},0); lastCmd[id]=0 end
+                if d>cfg.dist+15 or d<cfg.dist-150 then
+                    local tx,tz=x+(mx-x)/d*cfg.dist,z+(mz-z)/d*cfg.dist
+                    Spring.GiveOrderToUnit(id,CMD.MOVE,{tx,Spring.GetGroundHeight(tx,tz),tz},0)
+                end
+                if f%900==0 then
+                    local s=Spring.GetUnitStates(id); local hp=Spring.GetUnitHealth(id)
+                    echo(string.format("myrmidon frame=%d id=%d dist=%.0f hp=%.0f movestate=%s stock=%s",f,id,d,hp or -1,tostring(s and s.movestate),tostring(Spring.GetUnitStockpile(id))))
+                end
+            end
+        end
+        if u and f%300==0 then
+            local near=0
+            for id,name in pairs(hostUnits) do if droneDefs[name] then
+                local dx,_,dz=Spring.GetUnitPosition(id)
+                if dx and dist(dx,dz,x,z)<900 then near=near+1 end
+            end end
+            echo(string.format("heavy near commander frame=%d n=%d",f,near))
+        end
+    end
     if f==(cfg.hiveAt or 450) and cfg.follow then
         -- Carriers 850 from the AI commander toward the map centre, Mantis 250 to either side of the Hive.
         for _,u in ipairs(Spring.GetTeamUnits(A) or {}) do
@@ -162,7 +214,11 @@ local function gameFrame(f)
             local dx,dz=mx-cmdr.x,mz-cmdr.z
             local l=math.max(1,math.sqrt(dx*dx+dz*dz)); dx,dz=dx/l,dz/l
             cfg.hx,cfg.hz=cmdr.x+dx*850,cmdr.z+dz*850
-            cfg.hives={{cfg.hx,cfg.hz}}
+            if #(cfg.hives or {})>0 then cfg.hives={{cfg.hx,cfg.hz}} end
+            for i=1,(cfg.myrmidons or 0) do
+                local off=(i-(cfg.myrmidons+1)/2)*160
+                give("legeallterrainmech",myTeam,cmdr.x+dx*cfg.dist-dz*off,cmdr.z+dz*cfg.dist+dx*off)
+            end
             cfg.px,cfg.pz=cfg.hx-dx*150,cfg.hz-dz*150
             for i=1,(cfg.mantis or 0) do
                 local side=(i%2==1) and 1 or -1
@@ -177,6 +233,11 @@ local function gameFrame(f)
         for _,h in ipairs(cfg.hives or {{cfg.hx,cfg.hz}}) do give("leghive",myTeam,h[1],h[2]) end
         if cfg.porc~="none" then give(cfg.porc,myTeam,cfg.px,cfg.pz) end
         for _,e in ipairs(cfg.power or {}) do give(e[1],myTeam,e[2],e[3]) end
+        if (cfg.myrmidons or 0)>0 then  -- metal for the drones: 90 M and 1000 E each
+            local hx,hz=(cfg.power or {{0,0,0}})[1][2],(cfg.power or {{0,0,0}})[1][3]
+            for i=1,8 do give("armmoho",myTeam,hx-200-120*i,hz) end
+            give("armmmkr",myTeam,hx,hz-300); give("armuwadvms",myTeam,hx-300,hz-300)
+        end
         echo(string.format("hives %d, first at (%d,%d), %s at (%d,%d)",#(cfg.hives or {1}),cfg.hx,cfg.hz,cfg.porc,cfg.px,cfg.pz))
     end
     if #queue>0 then Spring.SendCommands(table.remove(queue,1)) end

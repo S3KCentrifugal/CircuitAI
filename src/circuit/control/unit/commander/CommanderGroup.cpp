@@ -1480,18 +1480,26 @@ IUnitTask* CCommanderController::GroupWork(CCircuitUnit* unit) {
 // Cost: once a second per group, O(remembered drone hits) for the trigger; on a
 // trigger 7 seats + the commander, one friendly query and <= 64 candidate sites.
 void CCommanderController::GroupDroneAA(CCircuitUnit* anchor,int frame) {
-    if(cfg->group.droneAA<=0 || !anchor || frame<groupDroneNext) return;
+    if(cfg->group.droneAA<=0 || !anchor) return;
     auto* military=ai->GetMilitaryManager();
     const auto center=anchor->GetPos(frame);
+    // Owner 2026-12-30: heavy drones first. Two of them are below droneMin, and a T1
+    // tower alone does not stop them. The count is one bounded enemy query a second.
+    springai::AIFloat3 heavyAt=center;
+    const int heavies=cfg->group.droneHeavyMin>0?military->HeavyDronesNear(center,cfg->group.droneRadius,
+        int(cfg->group.droneSeconds*FRAMES_PER_SEC),&heavyAt):0;
+    const bool heavy=heavies>0 && heavies>=int(cfg->group.droneHeavyMin);
+    if(!heavy && frame<groupDroneNext) return;
     const int drones=military->DroneAAHitsNear(center,cfg->group.droneRadius,int(cfg->group.droneSeconds*FRAMES_PER_SEC));
-    if(drones<int(cfg->group.droneMin)) return;
+    const bool light=frame>=groupDroneNext && drones>=int(cfg->group.droneMin);
+    if(!heavy && !light) return;
     // Free builders, nearest first: the front commander and the group seats.
     // Played 12-02 (Cortex fixture): the nearest, the commander, was refused by the
     // task (shelling keep-out under the drones) while a constructor could build,
     // so each candidate is tried in turn (at most 8, only on a trigger).
     std::vector<std::pair<float,CCircuitUnit*>> workers;
     const float reachSq=SQUARE(cfg->group.droneReach);
-    const auto consider=[&](int id) {
+    const auto consider=[&](int id,int kind) { // kind 0: light AA, 1: T1.5 AA or flak, 2: any builder (crew)
         auto* unit=id>=0?ai->GetTeamUnit(id):nullptr;
         if(!unit || unit->IsDead() || !unit->IsFinished() || !unit->GetCircuitDef()->IsBuilder()) return;
         for(const auto& w:workers) if(w.second==unit) return;
@@ -1506,11 +1514,36 @@ void CCommanderController::GroupDroneAA(CCircuitUnit* anchor,int frame) {
             if(!state || !state->keep.active || std::strcmp(state->keep.reason,"drones")!=0) return;
         }
         const float d=unit->GetPos(frame).SqDistance2D(center);
-        if(d>reachSq || !military->DroneAAGroupCanBuild(unit)) return;
+        if(d>reachSq || (kind==0 && !military->DroneAAGroupCanBuild(unit)) || (kind==1 && !military->DroneAAStrongCanBuild(unit))) return;
         workers.emplace_back(d,unit);
     };
-    consider(FrontCommanderId());
-    for(int id:{groupUnit,groupMembers[0],groupMembers[1],groupMembers[2],groupMembers[3],groupMembers[4],groupMembers[5]}) consider(id);
+    const auto gather=[&](int kind) {
+        workers.clear();
+        consider(FrontCommanderId(),kind);
+        for(int id:{groupUnit,groupMembers[0],groupMembers[1],groupMembers[2],groupMembers[3],groupMembers[4],groupMembers[5]}) consider(id,kind);
+    };
+    if(heavy) {
+        std::vector<CCircuitUnit*> units;
+        const auto list=[&](int kind) {gather(kind);units.clear();for(const auto& w:workers) units.push_back(w.second);};
+        if(frame>=groupHeavyDroneNext) {
+            // The tower stands for the group: the drones' mean position, at most 500 from the anchor.
+            const float off=std::sqrt(heavyAt.SqDistance2D(center));
+            if(off>500.f) {heavyAt=center+(heavyAt-center)*(500.f/off);CTerrainManager::CorrectPosition(heavyAt);}
+            list(1);
+            int covered=0;
+            const char* why="";
+            auto* strong=military->DroneAAStrong(units,heavyAt,heavies,"group",&covered,&why);
+            groupHeavyDroneNext=frame+(strong?int(cfg->group.droneHeavyCooldown*FRAMES_PER_SEC):5*FRAMES_PER_SEC);
+            if(strong) groupDroneNext=std::max(groupDroneNext,groupHeavyDroneNext); // the others help it before a light tower
+            // At most one line per 5 s ("covered" is the steady state).
+            else ai->LOG("[CommanderGroup] drone_aa_heavy team=%i heavies=%i at=%.0f,%.0f covered=%i free=%i skip=%s",
+                ai->GetTeamId(),heavies,heavyAt.x,heavyAt.z,covered,int(units.size()),why);
+        }
+        list(2);
+        military->DroneAACrew(units);
+        if(!light || frame<groupDroneNext) return;
+    }
+    gather(0);
     // Owner 2026-12-03: constructors first, the commander only when no seat can (its own
     // retreats took it off most towers in the round 7 fixture).
     std::sort(workers.begin(),workers.end(),[this](const auto& a,const auto& b){

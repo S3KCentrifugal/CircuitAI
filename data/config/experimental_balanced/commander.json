@@ -259,6 +259,12 @@
 		"commander_group_drone_max": 2,
 		"commander_group_drone_cooldown": 20,
 		"commander_group_drone_reach": 1200,
+		// owner 2026-12-30: drone_heavy_min+ heavy drones (1000+ health: the Legion Heavy Drones a Myrmidon or
+		// Rampart launches) hitting us or seen within drone_radius of the group, carrier seen or not: the group's
+		// constructors build T1.5 AA (Ferret / SAM / Rhapsis, Chainsaw / Eradicator / Lupara) or T2 flak (Arbalest /
+		// Birdshot / Pluto), one tower per 2 heavy drones up to 3, one order per drone_heavy_cooldown. 0 = off.
+		"commander_group_drone_heavy_min": 2,
+		"commander_group_drone_heavy_cooldown": 10,
 		// owner 2026-11-03: probe Juno. 3+ jammed ghost images (pulse probe_*) within juno_porc_range of our
 		// forward-most porc and the juno_seconds minimum income above juno_metal / juno_energy: the group's
 		// T1 constructor builds a Juno juno_behind behind the porc nearest them; its first pulse goes to their centre.

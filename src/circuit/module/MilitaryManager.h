@@ -1295,6 +1295,18 @@ public:
 	IBuilderTask* DroneAAGroupOrder(CCircuitUnit* worker, const springai::AIFloat3& at, int want, int* covered, const char** why);
 	bool DroneAAFreeBuilder(CCircuitUnit* w, CCircuitDef* def) const;
 	bool DroneAAGroupCanBuild(CCircuitUnit* w) const;  // free for some available light drone AA def
+	// Owner 2026-12-30: heavy drones (Legion Heavy Drones of Myrmidons / Ramparts).
+	// Distinct heavy drones that hit us within `window` frames or are seen now within
+	// `radius` of `at`; `centre` gets their mean position. The carrier need not be seen.
+	int HeavyDronesNear(const springai::AIFloat3& at, float radius, int window, springai::AIFloat3* centre) const;
+	int HeavyDroneMin() const { return droneAA.enabled ? droneAA.heavyDrones : 0; }  // 0: rule off
+	int HeavyDroneCooldown() const { return droneAA.heavyCooldown; }
+	bool DroneAAStrongCanBuild(CCircuitUnit* w) const;  // free for some available T1.5 AA or flak
+	// Orders and assigns one T1.5 AA or flak against `heavies` heavy drones round `at`:
+	// the first tower is the soonest up, further ones the strongest. nullptr: `why`.
+	IBuilderTask* DroneAAStrong(const std::vector<CCircuitUnit*>& workers, const springai::AIFloat3& at, int heavies,
+		const char* source, int* covered, const char** why);
+	void DroneAACrew(const std::vector<CCircuitUnit*>& workers);  // more builders on a started T1.5 / flak frame
 private:
 	void ReadDroneAAConfig();
 	void DroneAAStrike(CCircuitUnit* unit, CEnemyInfo* attacker);
@@ -1308,13 +1320,15 @@ private:
 	bool DroneAAGroundThreat(const springai::AIFloat3& pos, springai::AIFloat3* enemyPos);
 	bool DroneAASiteOk(CCircuitDef* def, const springai::AIFloat3& p);
 	bool IsDroneAAHeavyDef(const CCircuitDef* def) const;
+	bool IsHeavyDrone(const CCircuitDef* def) const;
+	bool DroneAAMidFrame(CCircuitUnit* w) const;
 	void DroneAARetreat(CCircuitUnit* unit, const springai::AIFloat3& enemyPos, int frame);
 	struct SDroneAACarrier { springai::AIFloat3 pos; float reach; };
 	struct SDroneAASite { springai::AIFloat3 pos; float score; bool inCarrier; float gunClear; };
 	void DroneAACarriers(std::vector<SDroneAACarrier>& out);
 	int DroneAACovered(const springai::AIFloat3& at, float cover, int tier);
 	void DroneAAPickSites(CCircuitDef* aaDef, const springai::AIFloat3& at, float cover, int tier, int need,
-		const std::vector<SDroneAACarrier>& carriers, std::vector<SDroneAASite>& chosen);
+		const std::vector<SDroneAACarrier>& carriers, std::vector<SDroneAASite>& chosen, const springai::AIFloat3* ideal);
 	struct SDroneAA {
 		bool enabled = true;
 		int count = 2;
@@ -1346,7 +1360,19 @@ private:
 		int retreatTime = 15 * FRAMES_PER_SEC;
 		float anchorRadius = 500.f;      // a drone hit on a mobile unit counts for our structure this near
 		float carrierScan = 4000.f;
+		// Owner 2026-12-30: heavy drones get T1.5 AA or flak
+		std::vector<std::string> flakUnits;
+		float heavyHealth = 1000.f;      // a drone with this much health is heavy
+		int heavyDrones = 2;             // this many attacking at once trigger it; 0: off
+		int heavyPerTower = 2;           // one T1.5+ tower per this many
+		int heavyTowers = 3;             // at most
+		float heavyBack = 0.35f;         // site this fraction of the tower's cover behind the struck units
+		int heavyCooldown = 10 * FRAMES_PER_SEC;
+		int heavyCrew = 3;               // builders on one frame
+		float flakIncome = 30.f;
+		float flakBank = 800.f;
 	} droneAA;
+	int droneAAStrongNext = 0;
 	struct SDroneAAZone { springai::AIFloat3 pos; springai::AIFloat3 dir; int frame; };
 	std::vector<SDroneAAZone> droneAAZones;  // bounded (32), pruned after zoneTime
 	// Only positions, ids and frames: no unit or task pointers survive a frame here.
@@ -1355,8 +1381,9 @@ private:
 	std::unordered_map<int, int> droneAARetreat;  // builder unit id -> frame its retreat ends
 	int droneAANext = 0;
 	int droneAALogFrame = -1000;
-	std::unordered_map<const IUnitTask*, int> droneAATasks;  // task -> tier (0 light, 1 T1.5)
-	std::unordered_map<int, std::pair<int, springai::AIFloat3>> droneAAHits;  // drone id -> last hit on us (frame, position)
+	std::unordered_map<const IUnitTask*, int> droneAATasks;  // task -> tier (0 light, 1 T1.5, 2 flak)
+	struct SDroneAAHit { int frame; springai::AIFloat3 pos; bool heavy; };
+	std::unordered_map<int, SDroneAAHit> droneAAHits;  // drone id -> last hit on us
 	std::unordered_map<int, float> carrierReach;  // def id -> drone reach, < 0 when not a carrier
 
 	/*

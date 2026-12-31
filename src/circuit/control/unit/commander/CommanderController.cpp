@@ -242,6 +242,8 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Group<&GC::droneMax>("commander_group_drone_max",0,10),
         Group<&GC::droneCooldown>("commander_group_drone_cooldown",1,600),
         Group<&GC::droneReach>("commander_group_drone_reach",100,4000),
+        Group<&GC::droneHeavyMin>("commander_group_drone_heavy_min",0,50),      // owner 2026-12-30 heavy drones
+        Group<&GC::droneHeavyCooldown>("commander_group_drone_heavy_cooldown",1,600),
         Group<&GC::junoProbe>("commander_group_juno_probe",0,1),
         Group<&GC::junoMetal>("commander_group_juno_metal",0,100000),
         Group<&GC::junoEnergy>("commander_group_juno_energy",0,1000000),

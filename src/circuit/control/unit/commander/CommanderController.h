@@ -428,6 +428,10 @@ struct CommanderGroupConfig {
     // droneReach) builds one light T1 AA (drone_aa units: Nettle/Thistle/Bramble) by the drone AA
     // site rules, until droneMax static AA cover the anchor; one order per droneCooldown. 0: off.
     float droneAA=0,droneMin=3,droneRadius=900,droneSeconds=8,droneMax=2,droneCooldown=20,droneReach=1200;
+    // Owner 2026-12-30: droneHeavyMin+ heavy drones (Legion Heavy Drones of Myrmidons and Ramparts)
+    // seen or hitting us within droneRadius of the group anchor: the group's constructors build T1.5 AA
+    // or flak against them (drone_aa heavy_* settings), one order per droneHeavyCooldown. 0: off.
+    float droneHeavyMin=0,droneHeavyCooldown=10;
     float combatDistance=1000,combatMemory=30,radius=600;
     float maintenance=1,lineReviewSeconds=5,projectHoldSeconds=30;
     // Owner 2026-11-03: probe Juno. 3+ jammed ghost images (in our radar, no
@@ -960,6 +964,7 @@ private:
     IUnitTask* GroupRadar(CCircuitUnit* unit,CCircuitDef* radar,const springai::AIFloat3& center,
         const springai::AIFloat3& probe,int frame);
     float RadarSightMargin(const springai::AIFloat3& from,const springai::AIFloat3& to) const;
+    int groupHeavyDroneNext=0; // owner 2026-12-30: next T1.5 AA / flak order against heavy drones
     int groupDroneNext=0; // owner 2026-12-02: next group drone AA check (cooldown after an order)
     void GroupDroneAA(CCircuitUnit* anchor,int frame);
     IUnitTask* GroupLightFloor(CCircuitUnit* unit,CCircuitUnit* anchor,int frame);
