@@ -7,6 +7,7 @@
 #include "../../helpers/spatial/map_helpers.as"
 #include "../construction/silo_antinukes.as"
 #include "../world/lanes.as"
+#include "defensive_groups.as"
 
 // FRONT mobile antinukes (owner, 2026-11-24; Global::MobileAntiNuke).
 //
@@ -46,8 +47,14 @@
 // one, for our own shortfall first while we own none, else for an ally's request first. Trade: a FRONT with a
 // shortfall and no such lab for AskAfterSeconds broadcasts barbmabm|req|<token>; every FRONT ally with the lab
 // answers barbmabm|offer|<token>; after OfferSeconds the nearest start (to ours) gets barbmabm|accept|<token>,
-// builds it and sends it with ai.GiveUnits + barbmabm|sent|<token>|<id>. No delivery in DeliverSeconds: cancel,
-// skip that donor 3 x RetrySeconds, ask again. Log [MobileAntiNuke].
+// builds it and sends it with ai.GiveUnits + barbmabm|sent|<token>|<id>. An offer also says how many the donor
+// already owes (its own first one included): the least busy donor wins, then the nearest. No delivery in
+// DeliverSeconds: cancel, skip that donor 3 x RetrySeconds, ask again. Log [MobileAntiNuke].
+//
+// Slow donor (2026-12-30, Kolmogorov: one lab owed two allies and built neither in 8 min): the donor says
+// barbmabm|started|<token> when its lab takes the order (|stopped| when that order dies). Not started StartSeconds
+// after the acceptance: we ask again while keeping the promise, and change donor only when another one offers. One
+// already being built is never given up, and a donor told too late keeps the antinuke for itself.
 //
 // Cost: Update every UpdateSeconds: one pass over our units (artillery, porc, antinukes), O(antinukes x groups)
 // pairing and a few dozen point tests per antinuke; messages only per trade.
@@ -77,13 +84,24 @@ namespace MobileAntiNuke {
     // ---- requester
     int reqState = 0;          // 0 idle, 1 collecting offers, 2 accepted
     int token = -1, askFrame = -1, acceptFrame = -1, donor = -1, nextAsk = 0, noLabSince = -1;
-    array<int> offerTeam;
+    array<int> offerTeam, offerLoad;
+    int startedFrame = -1;     // the donor's lab took our order (-1: not yet)
+    int secondToken = -1, secondAsk = 0;   // a second round of offers while a donor has not started
     dictionary avoidUntil;
     array<int> incoming;       // ids sent to us, not admitted yet ...
     array<int> incomingAt;     // ... and when each "sent" came
     // ---- donor
     class Owed { int team = -1, token = -1, since = -1, gift = -1; }
     array<Owed@> owed;
+
+    // Promised or needed before a new request: allies' antinukes not built yet, and our own first one.
+    int DonorLoad()
+    {
+        int n = 0;
+        for (uint i = 0; i < owed.length(); ++i) if (owed[i].gift < 0) ++n;
+        if (antis.length() == 0 && Wanted() > 0) ++n;
+        return n;
+    }
 
     bool IsFront() { return Global::AISettings::Role == AiRole::FRONT; }
     bool Active() { return Global::MobileAntiNuke::Enabled && IsFront(); }
@@ -436,14 +454,35 @@ namespace MobileAntiNuke {
     }
     void ClearOrder() { ReleaseCap(); @order = null; orderFactory = -1; orderDef = -1; orderFor = -1; }
 
+    // An order that ended without its unit; a gift's receiver is told, so that it may ask another ally.
+    void CheckOrder()
+    {
+        if (order is null) return;
+        if (!order.IsDead() && ai.GetTeamUnit(orderFactory) !is null && ai.frame - orderFrame <= Global::MobileAntiNuke::OrderTimeoutSeconds * SECOND) return;
+        const int at = orderFor >= 0 ? FindOwed(orderFor) : -1;
+        Log("the order in factory " + orderFactory + (orderFor < 0 ? " for us" : " for team " + orderFor) + " ended with no antinuke");
+        if (at >= 0 && owed[at].gift < 0) AiSendMessage(MSG + "|stopped|" + owed[at].token, orderFor);
+        ClearOrder();
+    }
+
+    // Our first one and those promised to allies: ahead of fort launchers, Brush Guard and the artillery screen,
+    // behind a Commander Intercept or a raid still short of chasers (2026-12-30; Factory::AiMakeTask).
+    IUnitTask@ UrgentTask(CCircuitUnit@ factory)
+    {
+        if (!Active() || factory is null || factory.circuitDef is null) return null;
+        bool due = false;
+        for (uint i = 0; i < owed.length() && !due; ++i) due = owed[i].gift < 0;
+        if (!due && (antis.length() > 0 || Shortfall() <= 0)) return null;
+        if (DefensiveGroups::LabNeededNow(factory)) return null;
+        return FactoryMakeTask(factory);
+    }
+
     // Factory::AiMakeTask (FRONT)
     IUnitTask@ FactoryMakeTask(CCircuitUnit@ factory)
     {
         if (!Active() || factory is null || factory.circuitDef is null) return null;
-        if (order !is null) {
-            if (order.IsDead() || ai.GetTeamUnit(orderFactory) is null || ai.frame - orderFrame > Global::MobileAntiNuke::OrderTimeoutSeconds * SECOND) ClearOrder();
-            else return null;   // one at a time
-        }
+        CheckOrder();
+        if (order !is null) return null;   // one at a time
         CCircuitDef@ product = BuildableBy(factory.circuitDef);
         if (product is null || !product.IsBuildAllowed()) return null;
         const int own = Shortfall();
@@ -462,6 +501,7 @@ namespace MobileAntiNuke {
         if (order is null) { ReleaseCap(); orderDef = -1; return null; }
         orderFactory = factory.id; orderFrame = ai.frame; orderFor = forTeam;
         Log("ordered " + product.GetName() + " in " + factory.circuitDef.GetName() + " " + factory.id + (forTeam < 0 ? " for us" : " for team " + forTeam));
+        if (forTeam >= 0) { owed[owedAt].since = ai.frame; AiSendMessage(MSG + "|started|" + owed[owedAt].token, forTeam); }
         return order;
     }
 
@@ -505,7 +545,49 @@ namespace MobileAntiNuke {
     {
         if (reqState == 2 && donor >= 0) AiSendMessage(MSG + "|cancel|" + token, donor);
         if (reqState != 0) Log("request " + token + " closed: " + why);
-        reqState = 0; donor = -1;
+        reqState = 0; donor = -1; startedFrame = -1; secondToken = -1;
+    }
+
+    // The least busy of the offering donors, then the nearest start to ours; -1 none.
+    int BestOffer(int except)
+    {
+        int best = -1, bl = 0; float bd = 1e30f;
+        for (uint i = 0; i < offerTeam.length(); ++i) {
+            if (offerTeam[i] == except || Avoided(offerTeam[i])) continue;
+            Team::Roster::Entry@ e = Team::Roster::Get(offerTeam[i]);
+            const float d = (e is null) ? 1e29f : MapHelpers::SqDist(e.startPos, Global::Map::StartPos);
+            if (best < 0 || offerLoad[i] < bl || (offerLoad[i] == bl && d < bd)) { bd = d; bl = offerLoad[i]; best = offerTeam[i]; }
+        }
+        return best;
+    }
+
+    void Accept(int team, int tok, const string &in why)
+    {
+        donor = team; token = tok; reqState = 2; acceptFrame = ai.frame; startedFrame = -1; secondToken = -1;
+        secondAsk = ai.frame + Global::MobileAntiNuke::StartSeconds * SECOND;
+        AiSendMessage(MSG + "|accept|" + token, donor);
+        Log("team " + donor + " (" + why + ") builds our mobile antinuke");
+    }
+
+    // The donor has not started: offers from the others, the promise kept until one of them takes it.
+    void SecondRound()
+    {
+        if (startedFrame >= 0) { secondToken = -1; return; }
+        if (secondToken < 0) {
+            if (ai.frame < secondAsk) return;
+            secondToken = ai.frame; askFrame = ai.frame; offerTeam.resize(0); offerLoad.resize(0);
+            AiSendMessage(MSG + "|req|" + secondToken);
+            Log("team " + donor + " has not started our mobile antinuke in " + ((ai.frame - acceptFrame) / SECOND) + " s; asking the others too");
+            return;
+        }
+        if (ai.frame - askFrame < Global::MobileAntiNuke::OfferSeconds * SECOND) return;
+        const int best = BestOffer(donor), tok = secondToken;
+        secondToken = -1;
+        secondAsk = ai.frame + Global::MobileAntiNuke::StartSeconds * SECOND;
+        if (best < 0) { Log("no other allied FRONT can; team " + donor + " stays on it"); return; }
+        avoidUntil.set("" + donor, int64(ai.frame + 3 * Global::MobileAntiNuke::RetrySeconds * SECOND));
+        AiSendMessage(MSG + "|cancel|" + token, donor);
+        Accept(best, tok, "instead of team " + donor);
     }
 
     void RequesterUpdate()
@@ -516,37 +598,31 @@ namespace MobileAntiNuke {
         if (HasLab()) { noLabSince = -1; if (reqState != 0) Cancel("we have the lab now"); return; }
         const int need = Shortfall();
         if (reqState == 1 && ai.frame - askFrame >= Global::MobileAntiNuke::OfferSeconds * SECOND) {
-            int best = -1; float bd = 1e30f;
-            for (uint i = 0; i < offerTeam.length(); ++i) {
-                if (Avoided(offerTeam[i])) continue;
-                Team::Roster::Entry@ e = Team::Roster::Get(offerTeam[i]);
-                const float d = (e is null) ? 1e29f : MapHelpers::SqDist(e.startPos, Global::Map::StartPos);
-                if (d < bd) { bd = d; best = offerTeam[i]; }
-            }
+            const int best = BestOffer(-1);
             if (best < 0) {
                 reqState = 0; nextAsk = ai.frame + Global::MobileAntiNuke::RetrySeconds * SECOND;
                 Log("no allied FRONT can build a mobile antinuke for us (" + offerTeam.length() + " offers); asking again in " + Global::MobileAntiNuke::RetrySeconds + " s");
                 return;
             }
-            donor = best; reqState = 2; acceptFrame = ai.frame;
-            AiSendMessage(MSG + "|accept|" + token, donor);
-            Log("team " + donor + " (nearest with the lab) builds our mobile antinuke");
+            Accept(best, token, "the least busy, then nearest, with the lab");
             return;
         }
         if (reqState == 2) {
             if (need < 0) { Cancel("no longer wanted"); return; }
-            if (ai.frame - acceptFrame >= Global::MobileAntiNuke::DeliverSeconds * SECOND) {
+            if (ai.frame - AiMax(acceptFrame, startedFrame) >= Global::MobileAntiNuke::DeliverSeconds * SECOND) {
                 avoidUntil.set("" + donor, int64(ai.frame + 3 * Global::MobileAntiNuke::RetrySeconds * SECOND));
                 Cancel("team " + donor + " sent nothing in " + Global::MobileAntiNuke::DeliverSeconds + " s");
                 nextAsk = ai.frame;
+                return;
             }
+            SecondRound();
             return;
         }
         if (need <= 0) { noLabSince = -1; return; }
         if (noLabSince < 0) { noLabSince = ai.frame; Log("mobile antinuke wanted, no lab that builds one; asking allies in " + Global::MobileAntiNuke::AskAfterSeconds + " s if none comes"); }
         if (ai.frame - noLabSince < Global::MobileAntiNuke::AskAfterSeconds * SECOND || ai.frame < nextAsk || reqState != 0) return;
         if (FrontAllies() == 0) { nextAsk = ai.frame + Global::MobileAntiNuke::RetrySeconds * SECOND; Log("no allied FRONT to ask"); return; }
-        token = ai.frame; askFrame = ai.frame; reqState = 1; offerTeam.resize(0);
+        token = ai.frame; askFrame = ai.frame; reqState = 1; offerTeam.resize(0); offerLoad.resize(0);
         AiSendMessage(MSG + "|req|" + token);
         Log("asked " + FrontAllies() + " allied FRONTs for a mobile antinuke (request " + token + ")");
     }
@@ -586,6 +662,7 @@ namespace MobileAntiNuke {
         if (ai.frame - lastUpdate < Global::MobileAntiNuke::UpdateSeconds * SECOND) return;
         lastUpdate = ai.frame;
         if (!started && Wanted() > 0) { started = true; Log("enemy nukes: FRONT mobile antinukes on (" + Wanted() + " wanted)"); }
+        CheckOrder();
         RequesterUpdate();
         if (owed.length() > 0) DonorUpdate();
         Control();
@@ -601,13 +678,17 @@ namespace MobileAntiNuke {
         const int tok = int(parseInt(p[2]));
         if (verb == "req") {
             if (!Active()) return true;
-            if (HasLab()) { AiSendMessage(MSG + "|offer|" + tok, from); Log("team " + from + " asks for a mobile antinuke: our lab can build one"); }
+            if (HasLab()) { AiSendMessage(MSG + "|offer|" + tok + "|" + DonorLoad(), from); Log("team " + from + " asks for a mobile antinuke: our lab can build one (" + DonorLoad() + " before it)"); }
             return true;
         }
         if (verb == "accept") {
             if (!Active()) return true;
             const int at = FindOwed(from);
-            if (at >= 0) { owed[at].token = tok; owed[at].since = ai.frame; return true; }
+            if (at >= 0) {
+                owed[at].token = tok; owed[at].since = ai.frame;
+                if (order !is null && orderFor == from) AiSendMessage(MSG + "|started|" + tok, from);
+                return true;
+            }
             Owed@ o = Owed(); o.team = from; o.token = tok; o.since = ai.frame;
             owed.insertLast(o);
             Log("owe team " + from + " a mobile antinuke");
@@ -618,13 +699,18 @@ namespace MobileAntiNuke {
             if (at >= 0 && owed[at].token == tok) { Log("owed mobile antinuke for team " + from + " cancelled" + (owed[at].gift >= 0 ? " (the built one stays ours)" : "")); owed.removeAt(uint(at)); }
             return true;
         }
+        if (verb == "offer" && ((reqState == 1 && tok == token) || (reqState == 2 && tok == secondToken))) {
+            if (offerTeam.find(from) < 0) { offerTeam.insertLast(from); offerLoad.insertLast(p.length() >= 4 ? int(parseInt(p[3])) : 0); }
+            return true;
+        }
         if (tok != token) return true;
-        if (verb == "offer" && reqState == 1) { if (offerTeam.find(from) < 0) offerTeam.insertLast(from); return true; }
+        if (verb == "started" && reqState == 2 && from == donor) { startedFrame = ai.frame; Log("team " + from + " started our mobile antinuke"); return true; }
+        if (verb == "stopped" && reqState == 2 && from == donor) { startedFrame = -1; secondAsk = ai.frame; return true; }
         if (verb == "sent" && p.length() >= 4) {
             const int id = int(parseInt(p[3]));
             if (incoming.find(id) < 0 && FindAnti(id) < 0) { incoming.insertLast(id); incomingAt.insertLast(ai.frame); }
             Log("team " + from + " sent mobile antinuke " + id);
-            if (reqState == 2) { reqState = 0; donor = -1; acceptFrame = ai.frame; }
+            if (reqState == 2) { reqState = 0; donor = -1; acceptFrame = ai.frame; startedFrame = -1; secondToken = -1; }
             return true;
         }
         return true;

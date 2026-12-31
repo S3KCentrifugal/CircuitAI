@@ -9,6 +9,7 @@
 #include "../../helpers/spatial/map_helpers.as"
 #include "../../helpers/spatial/layout_helpers.as"
 #include "../world/lanes.as"
+#include "front_layout.as"
 
 // Antinukes against scouted enemy nuclear silos (owner, 2026-11-15; Global::SiloAntiNukes).
 //
@@ -43,7 +44,10 @@
 // (siloanti|launch|unit|shots); the higher of the two counts stands. Launches in the last LaunchWindowSeconds, divided by the most
 // one silo can fire in that time (window / LaunchStockSeconds + 1), rounded up, are the silos
 // that must exist. Wanted() takes the higher of scouted and inferred, so FRONT, TECH and AIR all
-// react. Without a human host (no warnings) a launch that no antinuke fires at is not seen, and a silo that saved many missiles and fires them together can read as two.
+// react. A nuke that hits our ally team counts too (owner 2026-11-24 and 12-30: with the host spectating BAR
+// relays no warning, and FRONTs learnt of the first nuke from the second one's interception 3 min later):
+// AllyTeam::NuclearHit, one per detonation. Without a human host a launch that hits nothing and that no
+// antinuke fires at is still not seen, and a silo that saved many missiles and fires them together can read as two.
 //
 // Cost: the silo count once per CountSeconds (one pass over the published contacts/ghosts);
 // a FRONT site search once per block (backs off after a failure); a periphery search
@@ -170,12 +174,25 @@ namespace SiloAntiNukes {
             + " (team " + team + ", " + shots + " shot" + (shots == 1 ? "" : "s") + "); " + launchesSeen + " launches seen", 1);
     }
 
+    // Enemy nukes that hit our ally team (native AllyTeam::NuclearHit), each a launch: frames in the window.
+    array<int> hits;
+    int hitsSeen = 0;
+    void ReadHits()
+    {
+        const int now = aiMilitaryMgr.GetEnemyNuclearHits();
+        if (now <= hitsSeen) return;
+        for (int i = hitsSeen; i < now; ++i) hits.insertLast(ai.frame);
+        hitsSeen = now;
+        GenericHelpers::LogUtil(Tag() + "[SiloAntiNuke] enemy nuke hit our ally team (" + now + " so far)", 1);
+    }
+
     // Our finished antinukes' stockpiles, every LaunchScanSeconds (Team::CheckOrphaned).
     void Tick()
     {
         if (!Global::SiloAntiNukes::Enabled || !Global::SiloAntiNukes::InferFromLaunches) return;
         if (ai.frame - scannedAt < Global::SiloAntiNukes::LaunchScanSeconds * SECOND) return;
         scannedAt = ai.frame;
+        ReadHits();
         array<Id>@ ids = ai.GetOwnedUnitIds();
         if (ids is null) return;
         dictionary now;
@@ -215,8 +232,8 @@ namespace SiloAntiNukes {
     // player hosting the AIs (the widget ignores spectators), so interceptions stay the fallback.
     array<int> warnings;
     int warningsEver = 0;
-    // Enemy launches seen so far, either signal (MobileAntiNuke: the first launch starts FRONT's mobile antinukes)
-    int LaunchesEver() { return AiMax(warningsEver, launchesSeen); }
+    // Enemy launches seen so far: warned, or intercepted plus landed (MobileAntiNuke: the first launch starts FRONT's mobile antinukes)
+    int LaunchesEver() { return AiMax(warningsEver, launchesSeen + hitsSeen); }
     void Warning()
     {
         if (!Global::SiloAntiNukes::Enabled || !Global::SiloAntiNukes::InferFromLaunches) return;
@@ -238,15 +255,16 @@ namespace SiloAntiNukes {
         int caught = 0;
         for (uint k = 0; k < eventLast.length(); ++k) caught += EventCount(k);
         while (warnings.length() > 0 && ai.frame - warnings[0] > window * SECOND) warnings.removeAt(0);
-        // a warned launch is usually also intercepted 10-30 s later: the two are counts of the
-        // same missiles, so the higher one stands
-        const int warned = int(warnings.length());
-        const int n = AiMax(warned, caught);
+        while (hits.length() > 0 && ai.frame - hits[0] > window * SECOND) hits.removeAt(0);
+        // a warned launch is usually also intercepted or lands 10-30 s later: the two are counts of the
+        // same missiles, so the higher one stands; an intercepted missile never lands, so those two add up
+        const int warned = int(warnings.length()), landed = int(hits.length());
+        const int n = AiMax(warned, caught + landed);
         const int perSilo = window / AiMax(1, Global::SiloAntiNukes::LaunchStockSeconds) + 1;
         inferred = (n + perSilo - 1) / perSilo;
         if (inferred != inferLogged) {
             GenericHelpers::LogUtil(Tag() + "[SiloAntiNuke] enemy silos inferred from launches: " + inferred + " (" + n
-                + " launches in the last " + window + " s: " + warned + " warned, " + caught + " intercepted; at most " + perSilo + " per silo); scouted " + known, 1);
+                + " launches in the last " + window + " s: " + warned + " warned, " + caught + " intercepted, " + landed + " hit us; at most " + perSilo + " per silo); scouted " + known, 1);
             inferLogged = inferred;
         }
         if (inferred > 0 && firstSeen < 0) firstSeen = ai.frame;
@@ -381,6 +399,7 @@ namespace SiloAntiNukes {
     int pendingSlot = -1, pendingFrame = 0;
     int nextSearch = 0, searchFails = 0, nextHeld = -1000000, nextRecruit = -1000000, nearFrom = -1;
     int recruitId = -1, recruitTries = 0, nextNote = -1000000;
+    bool padTaken = false;
     // a note with its own rate limit, so it never hides the Held reason that follows
     void Note(const string &in why)
     {
@@ -411,7 +430,7 @@ namespace SiloAntiNukes {
                     || (bt.buildDef !is null && bt.buildDef is d) || bt.target !is null)) continue;
             }
             const float dd = MapHelpers::SqDist(w.GetPos(ai.frame), near);
-            if (dd >= bestD || !aiTerrainMgr.CanReachAt(w, near, w.circuitDef.GetBuildDistance())) continue;
+            if (dd >= bestD || !ai.DefenceSiteAllowed(w, d, near)) continue;
             bestD = dd; @best = w;
         }
         return best;
@@ -450,7 +469,7 @@ namespace SiloAntiNukes {
     {
         if (s < 0 || s >= int(slots.length())) return;
         if (slotWait.length() < slots.length()) { slotWait.resize(slots.length()); slotDeaths.resize(slots.length()); }
-        const int wait = AiMin(600, Global::SiloAntiNukes::SlotBackoffSeconds * (1 << AiMin(slotDeaths[s], 2)));
+        const int wait = AiMin(Global::SiloAntiNukes::SlotBackoffMaxSeconds, Global::SiloAntiNukes::SlotBackoffSeconds * (1 << AiMin(slotDeaths[s], 3)));
         ++slotDeaths[s];
         slotWait[s] = ai.frame + wait * SECOND;
         GenericHelpers::LogUtil(Tag() + "[SiloAntiNuke] slot " + s + ": " + why + "; parked " + wait + " s", 1);
@@ -468,6 +487,31 @@ namespace SiloAntiNukes {
     {
         if (abs(axis.x) > abs(axis.z)) return axis.x > 0.0f ? 1 : 3;
         return axis.z > 0.0f ? 0 : 2;
+    }
+
+    // The builder's own order would be taken there now, and the slot is not parked.
+    bool SlotUsable(uint s, CCircuitUnit@ b, CCircuitDef@ d)
+    {
+        return aiTerrainMgr.GetReservationState(slots[s]) == 0 && (s >= slotWait.length() || ai.frame >= slotWait[s])
+            && ai.DefenceSiteAllowed(b, d, aiTerrainMgr.GetReservationPos(slots[s]));
+    }
+
+    // Slot 0: the pad FrontLayout reserved for our antinuke at the start of the game (2026-12-30: three of
+    // six FRONTs found no room for one at 37 min, and nothing had ever used that pad). Still free, for this antinuke.
+    void AdoptHomePad(CCircuitDef@ d)
+    {
+        if (padTaken || slots.length() > 0) return;
+        const int id = FrontLayout::AntiNukeSlot(d);
+        if (id < 0 || !aiTerrainMgr.IsReservationBuildable(id)) {
+            Note("no antinuke pad left from the opening layout (slot " + id + (id < 0 ? "" : ", state " + aiTerrainMgr.GetReservationState(id)) + ")");
+            return;
+        }
+        padTaken = true;
+        slots.insertLast(id);
+        centre = aiTerrainMgr.GetReservationPos(id);
+        gridDef = d.GetName();
+        GenericHelpers::LogUtil(Tag() + "[SiloAntiNuke] slot 0: the pad reserved at the start, " + d.GetName() + " at (" + int(centre.x) + ", "
+            + int(centre.z) + "), " + int(Dist(centre, Global::Map::StartPos)) + " from start", 1);
     }
 
     // One cols x rows block, or nothing. True when reserved.
@@ -498,7 +542,7 @@ namespace SiloAntiNukes {
             return false;
         }
         array<AIFloat3> candC; array<int> candF; array<float> candScore, candLane;
-        int offMap = 0, uncovered = 0, unreachable = 0, refused = 0, unbuildable = 0, onLane = 0, forwardCut = 0, hazard = 0;
+        int offMap = 0, uncovered = 0, unreachable = 0, refused = 0, unbuildable = 0, onLane = 0, forwardCut = 0, hazard = 0, unsafe = 0;
         const float step = centre.x >= 0.0f ? Global::SiloAntiNukes::SearchStep * 0.75f : Global::SiloAntiNukes::SearchStep;
         for (int turn = 0; turn < 2; ++turn) {
             const int f = (f0 + turn) % 4;
@@ -526,6 +570,8 @@ namespace SiloAntiNukes {
                     if (laneD < own) score += 2.0f * Global::SiloAntiNukes::LanePenalty;
                     if (laneD < own + Global::SiloAntiNukes::LaneClear) score += Global::SiloAntiNukes::LanePenalty;
                     if (!aiTerrainMgr.CanReachAt(u, c, u.circuitDef.GetBuildDistance() + halfAcross)) { ++unreachable; continue; }
+                    // 2026-12-30: the builder task's own test (threat, enemy porc), or its order dies at once
+                    if (!ai.DefenceSiteAllowed(u, d, c)) { ++unsafe; continue; }
                     if (!aiTerrainMgr.CanReserveArea(c, f, halfAcross, halfAlong)) { ++refused; continue; }
                     array<AIFloat3>@ at = SlotsAt(c, f, cols, rows, w, dep);
                     bool ok = true;
@@ -567,13 +613,13 @@ namespace SiloAntiNukes {
                 + int(candC[i].x) + ", " + int(candC[i].z) + ") facing " + f + ": " + int(Dist(candC[i], home)) + " from start, "
                 + int(Dist(candC[i], front)) + " from the front point (" + int(front.x) + ", " + int(front.z) + "), coverage " + int(R)
                 + ", " + int(candLane[i]) + " from the nearest allied lane; " + candC.length() + " candidates (skipped " + offMap
-                + " off map, " + uncovered + " not covering the base, " + forwardCut + " too far forward, " + hazard + " in enemy reach, " + onLane + " on lanes, " + unreachable + " unreachable, "
+                + " off map, " + uncovered + " not covering the base, " + forwardCut + " too far forward, " + hazard + " in enemy reach, " + onLane + " on lanes, " + unreachable + " unreachable, " + unsafe + " under threat, "
                 + refused + " refused by layouts, " + unbuildable + " unbuildable), " + tried + " tried", 1);
         }
         if (!layoutOn) aiTerrainMgr.SetLayoutEnabled(false);
         if (!found)
             GenericHelpers::LogUtil(Tag() + "[SiloAntiNuke] no " + cols + "x" + rows + " site: " + candC.length() + " candidates (skipped " + offMap
-                + " off map, " + uncovered + " not covering the base, " + forwardCut + " too far forward, " + hazard + " in enemy reach, " + onLane + " on lanes, " + unreachable + " unreachable, "
+                + " off map, " + uncovered + " not covering the base, " + forwardCut + " too far forward, " + hazard + " in enemy reach, " + onLane + " on lanes, " + unreachable + " unreachable, " + unsafe + " under threat, "
                 + refused + " refused by layouts, " + unbuildable + " unbuildable), " + tried + " tried" + (relax ? " (relaxed)" : ""), 1);
         return found;
     }
@@ -649,15 +695,17 @@ namespace SiloAntiNukes {
         }
         if (!d.IsAvailable(ai.frame)) { Held(d.GetName() + " not available"); return null; }
         RaiseCaps(want);
+        AdoptHomePad(d);
+        // a parked slot, or one the builder's order would be refused at, no longer stops the search for another
         bool freeSlot = false;
-        for (uint s = 0; s < slots.length() && !freeSlot; ++s) freeSlot = aiTerrainMgr.GetReservationState(slots[s]) == 0;
+        for (uint s = 0; s < slots.length() && !freeSlot; ++s) freeSlot = SlotUsable(s, b, d);
         if (!freeSlot && int(slots.length()) < Global::SiloAntiNukes::Max) {
             if (ai.frame < nextSearch) { Held("block site search backing off " + ((nextSearch - ai.frame) / SECOND) + " s"); return null; }
             bool reserved = false;
             const array<int>@ shapes = @Global::SiloAntiNukes::Shapes;
             // Owner 2026-11-16: one silo known reserves only the first pad; the block (3x2 .. 1x1)
             // is reserved beside it once more silos are scouted (Reserve stands round `centre`).
-            const int room = want <= 1 && slots.length() == 0 ? 1 : Global::SiloAntiNukes::Max - int(slots.length());
+            const int room = want <= 1 ? 1 : Global::SiloAntiNukes::Max - int(slots.length());
             for (uint k = 0; k + 1 < shapes.length() && !reserved; k += 2) {
                 if (shapes[k] * shapes[k + 1] > room) continue;
                 reserved = Reserve(b, d, shapes[k], shapes[k + 1], searchFails >= 2);
@@ -673,10 +721,8 @@ namespace SiloAntiNukes {
             gridDef = d.GetName();
         }
         for (uint s = 0; s < slots.length(); ++s) {
-            if (aiTerrainMgr.GetReservationState(slots[s]) != 0) continue;
-            if (s < slotWait.length() && ai.frame < slotWait[s]) continue;
+            if (!SlotUsable(s, b, d)) continue;
             const AIFloat3 at = aiTerrainMgr.GetReservationPos(slots[s]);
-            if (!aiTerrainMgr.CanReachAt(b, at, b.circuitDef.GetBuildDistance())) continue;
             // played (v1): far builders' orders died unframed after 120 s; a near one first
             // (nearFrom: the first frame this slot was offered), any after NearOnlySeconds
             if (nearFrom < 0) nearFrom = ai.frame;

@@ -39,7 +39,10 @@ namespace Global { namespace MobileAntiNuke {
 
         // Trade (FRONTs without the lab): ask every allied FRONT, the nearest with the lab builds and gives it.
         int OfferSeconds = 4;
-        int DeliverSeconds = 480;
+        int DeliverSeconds = 480;       // from the donor's start of it
+        // Not started this long after the acceptance: the other FRONTs are asked too, and one of them takes over
+        // (2026-12-30: the only limit was the 480 s above).
+        int StartSeconds = 60;
         int RetrySeconds = 60;
         // A FRONT that has no lab yet waits this long before asking (its T2 lab may be on the way).
         int AskAfterSeconds = 30;

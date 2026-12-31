@@ -199,6 +199,8 @@ private:
 	CEnemyInfo* RegisterEnemyInfo(springai::Unit* e);
 	void UnregisterEnemyInfo(CEnemyInfo* enemy);
 	void CreateFakeEnemy(int weaponId, const springai::AIFloat3& startPos, const springai::AIFloat3& dir);
+	bool IsNuclearSiloWeapon(int weaponId);  // owner 2026-11-24: a weapon of armsilo/corsilo/legsilo (any variant)
+	std::vector<signed char> nuclearSiloWeapon;  // weapon id -> -1 unknown, 0 no, 1 yes
 	void CheckDecoy(CEnemyInfo* enemy, int weaponId);
 public:
 	CEnemyInfo* GetEnemyInfo(ICoreUnit::Id unitId) const;

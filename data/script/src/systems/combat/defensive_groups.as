@@ -1631,6 +1631,17 @@ namespace DefensiveGroups {
         }
         return null;
     }
+    // 2026-12-30: a Commander Intercept (or dive restock) fed from this lab, or a raid still short of chasers:
+    // these stay ahead of the first mobile antinuke (MobileAntiNuke::UrgentTask). O(operations).
+    bool LabNeededNow(CCircuitUnit@ f) {
+        if (!Enabled() || f is null || f.circuitDef is null) return false;
+        for (uint i=0; i<operations.length(); ++i) {
+            Operation@ op=operations[i];
+            if (op.kind==1 && (op.dive ? DiveRestockName(op,f)!="" : op.front && !op.launched)) return true;
+            if (op.raid && RaidWants(op)) return true;
+        }
+        return false;
+    }
     // T3 shift (owner 2026-12-06, systems/production/t3_shift.as): a launched Brush Guard this AI
     // answers with at least minMembers living members of ours. "" = none, else a short description.
     // O(operations x members).

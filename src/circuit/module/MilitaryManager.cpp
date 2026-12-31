@@ -1228,6 +1228,11 @@ void CMilitaryManager::InitMilitary()
 	circuit->GetSetupManager()->ExecOnFindStart(subinit);
 }
 
+int CMilitaryManager::GetEnemyNuclearHits() const
+{
+	return circuit->GetAllyTeam()->GetNuclearHits();
+}
+
 int CMilitaryManager::UnitCreated(CCircuitUnit* unit, CCircuitUnit* builder)
 {
 	auto search = createdHandler.find(unit->GetCircuitDef()->GetId());
