@@ -40,6 +40,10 @@ namespace TechT3Answer {
     bool NearGate() { return near && Active(); }
     bool Rushed() { return rushed; }
     bool AnySeen() { return anyFrame >= 0; }
+    // Losing every reactor comes first: TECH's reactor recovery builds fusion, turrets, then an advanced fusion, and holds new
+    // gantries meanwhile, so this hold gives way to it (else each waits for the other). That change is not in this branch yet:
+    // when the two are merged, return ReactorRecovery::Active() here.
+    bool RecoveryFirst() { return false; }
     // No new advanced fusion until the gantry stands. Lifted while a due gantry finds no site for
     // T3AnswerAfusReleaseSeconds, so a base with no room for one is not left without reactors.
     bool HoldsAfus() { return held; }
@@ -148,8 +152,9 @@ namespace TechT3Answer {
         gateOpen = open;
         near = window && share > 0.0f && mi >= share * wantM && ei >= share * wantE;
         const int release = Global::RoleSettings::Tech::T3AnswerAfusReleaseSeconds;
-        const bool hold = release <= 0 || !TechGantryCrew::DueFor(release);
-        if (held && !hold) GenericHelpers::LogUtil("[TECH][T3Answer] no gantry could be ordered for " + release
+        const bool stuck = release > 0 && TechGantryCrew::DueFor(release);
+        const bool hold = !stuck && !RecoveryFirst();
+        if (held && stuck) GenericHelpers::LogUtil("[TECH][T3Answer] no gantry could be ordered for " + release
             + " s: advanced fusions resume meanwhile", 1);
         held = hold;
         if (held) DropUnbegunAfus();
