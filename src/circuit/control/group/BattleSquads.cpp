@@ -3023,6 +3023,7 @@ bool CBattleSquads::FireStep(Squad& s, const BattleSquadTemplate& t, Member& m, 
     const AIFloat3& here = unit->GetPos(frame);
     auto world = military->GetRangedWorld();
     const auto& contacts = world->Contacts();
+    if (gun) world->UpdateWallFire(unit, here, range, frame);   // owner 2026-12-31: the push-in shot is not for walls
     // true_reach: a cannon reaches past its flat range downhill (WeaponReach.h), so the query is widened.
     world->Nearby(here, range * (t.trueReach > 0.f ? 1.4f : 1.f) + approach + 64.f, fireNearby);
     int best = -1, bestTier = 99; float bestD = 0.f;

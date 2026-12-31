@@ -259,6 +259,12 @@ public:
 	void CmdRestoreArea(const springai::AIFloat3& pos, float radius, short options = 0, int timeout = INT_MAX);  // terrain restore (CMD_RESTORE)
 	void CmdSetFireState(CCircuitDef::FireT state);
 	void TrySetFireState(CCircuitDef::FireT state);  // safe CmdSetFireState
+	// Owner 2026-12-31 (dragon's teeth as a lightning rod): a gun going in on a real target keeps its shot for it.
+	// true: a fire-at-neutral hull is held at plain fire at will, so the engine leaves walls alone; false: back to it.
+	void HoldWallFire(bool hold);
+	struct WallFire { springai::AIFloat3 anchor; int still = -100000, next = -100000; };
+	WallFire wallFire;   // CRangedWorld::UpdateWallFire: where the gun has stood since, next check
+	bool IsWallFireHeld() const { return wallHold; }
     void TrySetIdleMode(int mode); // 0 fly, 1 land; aircraft only
 	void CmdSetMoveState(CCircuitDef::MoveT state);
 	void TrySetMoveState(CCircuitDef::MoveT state);  // safe CmdSetMoveState
@@ -331,6 +337,8 @@ private:
 	terrain::SArea* area;  // = nullptr if a unit flies
 
 	CDGunAction* dgunAct;
+    // Owner 2026-12-31: while true, fire at will stops at 2 (no neutral walls); see HoldWallFire.
+    bool wallHold=false;
     int requestedFire=CCircuitDef::FireType::OPEN, requestedMove=CCircuitDef::MoveType::MANEUVRE;
     // Owner 2026-10-24: the last fire/move/cloak state we actually sent, and
     // when. The same value is not resent within STATE_RESEND_FRAMES (commander

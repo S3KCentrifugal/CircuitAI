@@ -89,6 +89,11 @@ public:
     void SetSlot(int id, const springai::AIFloat3& pos, float spacing, float value);
     bool FreeSlot(int id, const springai::AIFloat3& pos, float spacing) const;
     void Nearby(const springai::AIFloat3& pos, float radius, std::vector<int>& result) const;
+    // Owner 2026-12-31: dragon's teeth and fortification walls stay idle targets (fire at neutral), but never take
+    // the shot of a gun that goes in on something else. While a real ground target (seen, remembered or a ghost)
+    // is within reach + WALL_PUSH and the gun is on the move (or stood less than WALL_IDLE_FRAMES), its fire state
+    // stays at plain fire at will. One check per gun per 8 frames, O(contacts near + ghosts of the side).
+    void UpdateWallFire(CCircuitUnit* unit, const springai::AIFloat3& pos, float range, int frame);
     const std::vector<Contact>& Contacts() const { return contacts; }
     bool PeerSeesCommander(const Contact& contact,CCircuitDef* def,const springai::AIFloat3& shooter,float peerRadius) const;
     // Owner 2026-11-24 23:38Z: an Ambassador/Negotiator/Boreas of the ally team on a snipe

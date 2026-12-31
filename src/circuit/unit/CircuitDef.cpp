@@ -12,6 +12,8 @@
 #include "util/Utils.h"
 
 #include <cstring>
+#include <set>
+#include <string>
 
 #include "spring/SpringCallback.h"
 
@@ -147,6 +149,7 @@ CCircuitDef::CCircuitDef(CCircuitAI* circuit, UnitDef* def, std::unordered_set<I
 		, immobileTypeId(-1)
 		, mobileTypeId(-1)
 		, isIgnore(false)
+		, isWall(false)
 		, isAttacker(false)
 		, isAlwaysHit(false)
 		, hasSurfToAir(false)
@@ -183,6 +186,11 @@ CCircuitDef::CCircuitDef(CCircuitAI* circuit, UnitDef* def, std::unordered_set<I
 		, height(-1.f)
 		, topOffset(-1.f)
 {
+	{
+		static const std::set<std::string> walls = {"armdrag", "cordrag", "legdrag", "armfort", "corfort", "legforti",
+			"armfdrag", "corfdrag", "legfdrag", "corscavdrag", "corscavfort", "scavfort"};
+		isWall = walls.count(def->GetName()) > 0;
+	}
 	thrDmgMod.fill(1.f);
 	maxRange.fill(.0f);
 	threatRange.fill(0);

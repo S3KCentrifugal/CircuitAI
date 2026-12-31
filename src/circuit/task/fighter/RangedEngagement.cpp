@@ -163,6 +163,7 @@ void CRangedEngagement::Release(CCircuitUnit* unit,bool commands)
     // default fire state only while no spam is in reach (retreat, routes).
     const auto& p=unit->GetCircuitDef()->GetRangedPolicy();
     const bool spamHold=p.fireAtWill && !p.alwaysFireAtWill && !p.coordinated && p.HasSpam();
+    unit->HoldWallFire(false);   // owner 2026-12-31: outside this controller walls are idle targets again
     unit->TrySetFireState(spamHold ? CCircuitDef::HOLD : unit->GetCircuitDef()->GetFireState());
 }
 // D-511: BAR drops a unit priority target once it is neither in sight nor on
@@ -2019,6 +2020,7 @@ void CRangedEngagement::Update(CCircuitUnit* unit)
     world.Nearby(pos,maxRange+1000.f,nearby);
     const auto& contacts=world.Contacts();
     TimingTick(unit,pos,maxRange,false);   // owner 2026-11-16: RANGEDTIME
+    world.UpdateWallFire(unit,pos,maxRange,frame);   // owner 2026-12-31: the push-in shot is not for walls
     const bool report=trace && frame>=traceFrame+150;
     if(report) { traceFrame=frame; ai->LOG("RANGED: sample unit=%d contacts=%u near=%u range=%.1f",id,unsigned(contacts.size()),unsigned(nearby.size()),maxRange); }
     if(report && world.SpamFilter()!=nullptr) {
