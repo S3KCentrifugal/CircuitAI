@@ -1024,7 +1024,7 @@ namespace TechFactories {
         // EnqueueLandGantry, native found no site, and the dead order's 120 s cooldown kept
         // MayPlan from the planned cluster until +366.
         if (!GantryMath::ClusterEligible(TechGantry::RecoveryEnabled(), TechBuild::EcoOnline(),
-            TechPlan::plan == "t3rush", gantry, Active())) return null;
+            TechPlan::plan == "t3rush" || TechT3Answer::Active(), gantry, Active())) return null;
         routed = true;
         return Work(ai.GetCircuitDef(defName), u);
     }

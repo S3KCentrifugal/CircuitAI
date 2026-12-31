@@ -264,7 +264,7 @@ namespace TechGrowth {
         if(floats && afusIdleSince<0) afusIdleSince=ai.frame;
         string why;
         if(fusionOwed) why="first fusion owed";
-        else if(TechHeavyRush::HoldsAfus()) why="heavy rush holds the AFUS";
+        else if(TechHeavyRush::HoldsAfus()) why=TechT3Answer::HoldsAfus()?"the gantry against enemy T3 first":"heavy rush holds the AFUS";
         else if(!TechBuild::CanStartAfus(afus)) why="AFUS commitment";
         else if(floats && !funded && !stalled) why="not funded, floating "+((ai.frame-afusIdleSince)/SECOND)+" of "
             +Global::RoleSettings::Tech::EcoSeatFloatStallSeconds+" s";
@@ -353,7 +353,7 @@ namespace TechGrowth {
         if(Builder::EnergyBuildTask !is null && !Builder::EnergyBuildTask.IsDead())
             return Note(seat,u,"helps the energy project"+flags,
                 Builder::EnqueueAssistEnergy(Task::Priority::HIGH,30*SECOND,Global::RoleSettings::Tech::EnergyFocusMaxAssists));
-        string afusWhy=afus is null?"no def":TechHeavyRush::HoldsAfus()?"heavy rush holds the AFUS":(!TechBuild::CanStartAfus(afus)?"AFUS commitment":(!TechBuild::EnergyAllowed(afusName)?"energy not allowed":"no AFUS site"));
+        string afusWhy=afus is null?"no def":TechHeavyRush::HoldsAfus()?"AFUS held (heavy rush or enemy T3)":(!TechBuild::CanStartAfus(afus)?"AFUS commitment":(!TechBuild::EnergyAllowed(afusName)?"energy not allowed":"no AFUS site"));
         return Note(seat,u,"waits ("+afusWhy+")"+flags,null);
     }
     IUnitTask@ Work(CCircuitUnit@ u, const EcoPlanner::State@ state, CCircuitUnit@ project) {

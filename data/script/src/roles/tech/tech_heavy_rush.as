@@ -47,6 +47,7 @@ namespace TechHeavyRush {
     // AFUS seat / D-108 air role (ordinary builders meanwhile). O(1): cached target, one compare.
     bool afusHoldReleased = false;
     bool HoldsAfus() {
+        if (TechT3Answer::HoldsAfus()) return true;   // owner 2026-12-31: enemy T3 before our gantry: the gantry first
         if (afusHoldReleased || !Pending()) return false;
         const float cap = Global::RoleSettings::Tech::HeavyRushAfusHoldMaxSeconds;
         if (cap > 0.0f && ai.frame >= int(cap * float(SECOND))) {

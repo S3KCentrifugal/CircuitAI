@@ -382,6 +382,7 @@
 		// it marches on the nearest valid enemy (not air, sea, or a mobile of 150 metal or less), held 60 s; attacks only
 		// within the guns' reach x range_fraction + 250; keeps its aim 15 s, turns past 25 degrees only, fire-at-will once
 		"hunt": 1, "hunt_spam_cost": 150, "hunt_hold_seconds": 60, "engage_reach": 250,
+		"join_radius": 1200,   // owner 2026-12-31: units still walking in do not pull the group back
 		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
 		// owner 2026-12-16: on until the guns are dead (break_size 0: never walks home broken)
 		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
@@ -415,6 +416,7 @@
 		// it marches on the nearest valid enemy (not air, sea, or a mobile of 150 metal or less), held 60 s; attacks only
 		// within the guns' reach x range_fraction + 250; keeps its aim 15 s, turns past 25 degrees only, fire-at-will once
 		"hunt": 1, "hunt_spam_cost": 150, "hunt_hold_seconds": 60, "engage_reach": 250,
+		"join_radius": 1200,   // owner 2026-12-31: units still walking in do not pull the group back
 		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
 		// owner 2026-12-16: on until the guns are dead (break_size 0: never walks home broken)
 		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
@@ -447,8 +449,50 @@
 		// it marches on the nearest valid enemy (not air, sea, or a mobile of 150 metal or less), held 60 s; attacks only
 		// within the guns' reach x range_fraction + 250; keeps its aim 15 s, turns past 25 degrees only, fire-at-will once
 		"hunt": 1, "hunt_spam_cost": 150, "hunt_hold_seconds": 60, "engage_reach": 250,
+		"join_radius": 1200,   // owner 2026-12-31: units still walking in do not pull the group back
 		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
 		// owner 2026-12-16: on until the guns are dead (break_size 0: never walks home broken)
+		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
+		"march_step": 700, "march_arrive": 250, "march_timeout": 45,
+		"ghost_margin": 50, "ghost_max_range": 1800, "period": 1, "log": 1
+	},
+	// Owner 2026-12-31 (enemy T3 before TECH's gantry): the rush pair sent unit by unit down the FRONT lane of the last enemy T3
+	// seen: t3_rush_close / _legion without the hunt (the script's lane goal leads), marching on; later units and utility walk in
+	// without pulling it back (join_radius). tech_rush_squad.as, settings T3AnswerTemplate*.
+	"t3_answer_close": {
+		"screen": ["armraz", "corshiva"],
+		"utility": ["armmark", "armaser", "armaak", "armseer", "armjam", "armyork", "corvoyr", "corspec", "coraak", "corvrad", "coreter", "corsent"],
+		"artillery": ["armvang", "corcat"],
+		"utility_ahead": 90, "screen_ahead": 110, "spacing": 120, "row_width": 600, "row_depth": 120,
+		"utility_trail": 75, "artillery_trail": 150,
+		"range_fraction": 0.95, "screen_range_fraction": 0.9, "min_screen_distance": 96,
+		"threat_radius": 2200, "engage_radius": 2800, "static_weight": 1.5,
+		"advantage_enter": 1.1, "advantage_exit": 0.6,
+		"pace_step": 300, "pace_tolerance": 160, "wait_seconds": 25, "repath": 72, "withdraw_step": 600,
+		"withdraw_screen_delay": 2, "order_min_seconds": 5,
+		"momentum_prior": 2000, "momentum_half_life": 180,
+		"momentum_fall_back": 0, "no_retreat": 1, "guns_hurt_seconds": 3, "guns_hurt_tanky_health": 5000, "guns_hurt_fraction": 0.05, "guns_hurt_leg": 200, "overwhelm_ratio": 2.5, "withdraw_min": 300, "withdraw_max": 500, "withdraw_hold_seconds": 16,
+		"engage_reach": 250, "join_radius": 1200,
+		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
+		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
+		"march_step": 700, "march_arrive": 250, "march_timeout": 45,
+		"ghost_margin": 50, "ghost_max_range": 1800, "period": 1, "log": 1
+	},
+	"t3_answer_close_legion": {
+		"screen": ["legerailtank"],
+		"utility": ["legaradk", "legajamk", "legadvaabot", "legavrad", "legavjam", "legvflak"],
+		"artillery": ["legeallterrainmech"],
+		"utility_ahead": 90, "screen_ahead": 110, "spacing": 120, "row_width": 600, "row_depth": 120,
+		"utility_trail": 75, "artillery_trail": 150, "screen_leash": 240, "leash_trail_guns": 1,
+		"range_fraction": 0.95, "screen_range_fraction": 0.9, "min_screen_distance": 96,
+		"threat_radius": 2200, "engage_radius": 2800, "static_weight": 1.5,
+		"advantage_enter": 1.1, "advantage_exit": 0.6,
+		"pace_step": 300, "pace_tolerance": 160, "wait_seconds": 25, "repath": 72, "withdraw_step": 600,
+		"withdraw_screen_delay": 2, "order_min_seconds": 5,
+		"momentum_prior": 2000, "momentum_half_life": 180,
+		"momentum_fall_back": 0, "no_retreat": 1, "guns_hurt_seconds": 3, "guns_hurt_tanky_health": 5000, "guns_hurt_fraction": 0.05, "guns_hurt_leg": 200, "overwhelm_ratio": 2.5, "withdraw_min": 300, "withdraw_max": 500, "withdraw_hold_seconds": 16,
+		"engage_reach": 250, "join_radius": 1200,
+		"aim_lock_seconds": 15, "facing_deadband": 25, "fire_state_seconds": 0,
 		"break_size": 0, "size_max": 24, "merge_radius": 2000, "home_radius": 1500,
 		"march_step": 700, "march_arrive": 250, "march_timeout": 45,
 		"ghost_margin": 50, "ghost_max_range": 1800, "period": 1, "log": 1
