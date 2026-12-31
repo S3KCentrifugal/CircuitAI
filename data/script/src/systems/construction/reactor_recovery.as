@@ -583,7 +583,7 @@ namespace ReactorRecovery {
             string who = "nobody";
             if (hands.length() > 0 && hands[0] !is null) who = hands[0].circuitDef.GetName() + " " + hands[0].id + " at " + int(hands[0].GetPos(ai.frame).distance2D(p));
             Log("a turret order at " + int(p.x) + "," + int(p.z) + " has no frame after 30 s (" + who + "): given up");
-            badGround.insertLast(p);
+            if (hands.length() > 0) badGround.insertLast(p);   // without a builder the ground is not at fault
             EndOrder(turretTasks[i]);
         }
         TurretOrders();
@@ -614,9 +614,14 @@ namespace ReactorRecovery {
         const float reach = Layout::nano.GetBuildDistance();
         array<int> groups = {Layout::nanoGroup, Layout::fwdGroup};
         for (uint i = 0; i < Layout::overflowSupportGroups.length(); ++i) groups.insertLast(Layout::overflowSupportGroups[i]);
-        for (uint i = 0; i < groups.length(); ++i) {
-            const int s = SupportSites::Nearest(u, Layout::nano, groups[i], at);
-            if (s >= 0 && aiTerrainMgr.GetReservationPos(s).distance2D(at) <= reach && !Bad(aiTerrainMgr.GetReservationPos(s))) return s;
+        // Nearest to the reactor first, then to four points round it: one bad slot must not hide those behind it
+        // (headless 12-30: 10 turrets stood, the free slots were never asked for).
+        for (int k = 0; k < (badGround.length() == 0 ? 1 : 5); ++k) {
+            const AIFloat3 from(at.x + (k == 1 ? 200.0f : k == 2 ? -200.0f : 0.0f), 0.0f, at.z + (k == 3 ? 200.0f : k == 4 ? -200.0f : 0.0f));
+            for (uint i = 0; i < groups.length(); ++i) {
+                const int s = SupportSites::Nearest(u, Layout::nano, groups[i], from);
+                if (s >= 0 && aiTerrainMgr.GetReservationPos(s).distance2D(at) <= reach && !Bad(aiTerrainMgr.GetReservationPos(s))) return s;
+            }
         }
         return -1;
     }
