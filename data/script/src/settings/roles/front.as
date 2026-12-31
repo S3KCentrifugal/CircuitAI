@@ -387,6 +387,10 @@ namespace Front {
             // Owner 2026-12-28: the first fusion (none stands yet) starts a little earlier than the later reactors
             float FirstFusionBankShare = 0.25f;
             float FirstFusionMetalIncome = 35.0f;
+            // All That Glitters 2026-12-31, AI 12: two pad fusion orders died unframed at 21:10 and 21:17 and kept both fusion
+            // bays reserved until a fusion stood elsewhere (55:38). A bay whose order ended unframed is free again at once,
+            // also while no fusion stands (front_eco_pad.as Tick). false = only after the first fusion
+            bool FusionBayFreedAtOnce = true;
             // Owner 2026-12-02: overflow AFUS sites once no bay is free (half the pad's turrets must reach), and extra pads
             int EcoPadMaxPads = 1;                 // pads per FRONT, the first included
             int EcoPadExtraFreeBays = 0;           // the next pad is reserved once the pads' free AFUS bays drop to this

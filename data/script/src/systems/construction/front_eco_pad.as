@@ -1009,7 +1009,22 @@ namespace FrontEcoPad {
         // reservations (native placement matches a reserved slot of its def) before the 10 s return below, and the
         // bays held fusions again. In the fusions' reclaim era an emptied fusion bay goes back to AFUS at once.
         if (ReclaimFusions() && Total(3, 0) > 0) restoreAfter = 0;
-        if (ai.frame >= restoreAfter && FinishedFusions() >= 1) {
+        const bool fusionStands = FinishedFusions() >= 1;
+        if (!fusionStands && Global::RoleSettings::Front::FusionBayFreedAtOnce && Total(3, 0) > 0) {
+            // no fusion yet: only the emptied fusion bays are laid back, the T1 eco still stands on the rest
+            const int freed = ReturnFusionBays();
+            bool wasOpen;
+            if (freed > 0 && LayoutOpen(wasOpen)) {
+                int laid = 0;
+                for (uint i = 0; i < pads.length(); ++i)
+                    laid += aiTerrainMgr.RestoreEconomyPad(pads[i].key, NanoDef(), AfusDef(), ConvDef(), 32);
+                if (!wasOpen) aiTerrainMgr.SetLayoutEnabled(false);
+                restoredTotal += laid;
+                GenericHelpers::LogUtil("[FRONT][Pad] " + freed + " fusion bay(s) freed before the first fusion, " + laid
+                    + " bays laid back | AFUS bays " + Total(1, -1) + " free " + Total(1, 0) + " at " + FrontEcoLadder::Clock(ai.frame), 1);
+            }
+        }
+        if (ai.frame >= restoreAfter && fusionStands) {
             restoreAfter = ai.frame + Global::RoleSettings::Front::EcoPadRestoreSeconds * SECOND;
             const int returned = ReturnFusionBays();
             bool wasOn;
