@@ -18,7 +18,7 @@ namespace AirBaseResponse {
     // Late-game load, item 1 of util/PerfOptions.h
     int bomberCount = 0;                  // bombers on the support target
     float bomberDamage = 0, bomberNeed = 0;
-    float freeBombs = -1.0f;              // this tick, counted for the first candidate that needs it
+    array<float> freeBombs(2, -1.0f);     // this tick, all / beyond the wave reserve; counted when first needed
     int bomberSeen = -100000, bomberLast = -100000;  // target last in sight; a target last chosen
     bool Steady() { return Global::RoleSettings::Air::BomberSupportEnabled && AiPerfItem(1); }
     bool BombersEnough() {
@@ -34,13 +34,23 @@ namespace AirBaseResponse {
             if (MapHelpers::SqDist(p, aiBattle.GetGroundContactPos(i)) <= radius*radius) sum += aiBattle.GetGroundContactCost(i);
         return sum >= minimum;
     }
-    // Bombs of every bomber the support could take now, on it or at home.
-    float FreeBombs() {
+    bool OwnBase(const AIFloat3 &in p) {
+        return AirMath::BaseContact(MapHelpers::SqDist(p, Global::Map::StartPos), Global::RoleSettings::Air::BaseResponseRadius);
+    }
+    // Held bombers kept for the next wave: raiders in an ally's base took every one (Pawn Retreat, All That
+    // Glitters: no wave at all). An attack on this AI's own base still gets them.
+    int WaveReserve(const AIFloat3 &in p) {
+        return AirSteady::Enabled() && AirEconomy::t2 > 0 && !OwnBase(p) ? Global::RoleSettings::Air::SteadyWaveReserve : 0;
+    }
+    // Bombs of every bomber the support could take now, on it or at home beyond the reserve.
+    float FreeBombs(int reserve) {
         array<Id>@ ids = ai.GetOwnedUnitIds();
         float sum = 0;
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (Free(u) && Kind(u.circuitDef) == 1) sum += aiBattle.BombLoad(u.circuitDef);
+            if (!Free(u) || Kind(u.circuitDef) != 1) continue;
+            if (reserve > 0 && AirWaves::heldBombers.exists("" + ids[i])) { --reserve; continue; }
+            sum += aiBattle.BombLoad(u.circuitDef);
         }
         return sum;
     }
@@ -48,8 +58,10 @@ namespace AirBaseResponse {
     // for the waves (Scylla: 25 bombers, no wave). A target needs enough free bombs for one kill.
     bool CanKill(int contactIndex) {
         if (!AirSteady::Enabled() || AirEconomy::t2 == 0) return true;
-        if (freeBombs < 0) freeBombs = FreeBombs();
-        return freeBombs >= AirMath::BomberSupportDamage(aiBattle.GetGroundContactHealth(contactIndex), 1.0f,
+        const int reserve = WaveReserve(aiBattle.GetGroundContactPos(contactIndex));
+        const uint k = reserve > 0 ? 1 : 0;
+        if (freeBombs[k] < 0) freeBombs[k] = FreeBombs(reserve);
+        return freeBombs[k] >= AirMath::BomberSupportDamage(aiBattle.GetGroundContactHealth(contactIndex), 1.0f,
             Global::RoleSettings::Air::StrikePassFraction);
     }
     int JoinNearestBombers(array<Id>@ ids) {
@@ -158,6 +170,8 @@ namespace AirBaseResponse {
         if (kind == 1 ? !bomberContact : !contact) return null;
         if (kind < 0 || groups[kind] is null || groups[kind].IsDead()) return null;
         if (kind == 1 && !members.exists("" + u.id) && BombersEnough()) return null;
+        if (kind == 1 && !members.exists("" + u.id) && AirWaves::IsWaveBomber(u.circuitDef)
+            && int(AirWaves::heldBombers.getSize()) <= WaveReserve(aims[1])) return null;
         // Let the existing interceptor controller answer simultaneous aircraft.
         if (kind == 2 && AirScreen::IntrusionCost() > 0) return null;
         if (kind == 0 && !members.exists("" + u.id)) {
@@ -280,7 +294,7 @@ namespace AirBaseResponse {
         bool sawGunshipPriority = false;
         const bool steady = Steady();
         int held = -1; bool heldBase = false; float heldCost = 0;
-        freeBombs = -1.0f;
+        freeBombs[0] = -1.0f; freeBombs[1] = -1.0f;
         const int contacts = aiBattle.GetGroundContactCount();
         for (int i = 0; i < contacts; ++i) {
             const AIFloat3 p = aiBattle.GetGroundContactPos(i);
