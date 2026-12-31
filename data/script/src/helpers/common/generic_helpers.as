@@ -43,13 +43,13 @@ namespace GenericHelpers {
         return level;
     }
 
-    void LogUtil(string message, int level) {
+    void LogUtil(const string &in message, int level) {
         if (LOG_LEVEL >= EffectiveLevel(message, level)) {
             AiLog(":::AI LOG:S:" + ai.skirmishAIId + ":T:" + ai.teamId + ":F:" + ai.frame + ":L:" + ":" + message);
         } 
     }
 
-    void LogUtil(string message, AiRole aiRole, int level) {
+    void LogUtil(const string &in message, AiRole aiRole, int level) {
         if (LOG_LEVEL >= EffectiveLevel(message, level)) {
             AiLog(":::AI LOG:S:" + ai.skirmishAIId + ":T:" + ai.teamId + ":F:" + ai.frame + ":L:" + ":R:" + aiRole + ":" + message);
         } 

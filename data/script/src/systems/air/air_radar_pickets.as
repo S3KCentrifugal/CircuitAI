@@ -118,24 +118,27 @@ namespace AirRadarPickets {
         }
         return lane.points[0];
     }
-    bool InBox(Lane@ lane, const AIFloat3 &in p, float pad) {
-        // cheap reject before the per-segment projection
-        float minX = 1.0e9f, maxX = -1.0e9f, minZ = 1.0e9f, maxZ = -1.0e9f;
+    // the lane's bounding box, read once per scan: a cheap reject before the per-segment projection
+    float boxMinX = 0.0f, boxMaxX = 0.0f, boxMinZ = 0.0f, boxMaxZ = 0.0f;
+    void ReadBox(Lane@ lane, float pad) {
+        boxMinX = 1.0e9f; boxMaxX = -1.0e9f; boxMinZ = 1.0e9f; boxMaxZ = -1.0e9f;
         for (uint i = 0; i < lane.points.length(); ++i) {
-            minX = AiMin(minX, lane.points[i].x); maxX = AiMax(maxX, lane.points[i].x);
-            minZ = AiMin(minZ, lane.points[i].z); maxZ = AiMax(maxZ, lane.points[i].z);
+            boxMinX = AiMin(boxMinX, lane.points[i].x); boxMaxX = AiMax(boxMaxX, lane.points[i].x);
+            boxMinZ = AiMin(boxMinZ, lane.points[i].z); boxMaxZ = AiMax(boxMaxZ, lane.points[i].z);
         }
-        return p.x >= minX - pad && p.x <= maxX + pad && p.z >= minZ - pad && p.z <= maxZ + pad;
+        boxMinX -= pad; boxMaxX += pad; boxMinZ -= pad; boxMaxZ += pad;
     }
+    bool InBox(const AIFloat3 &in p) { return p.x >= boxMinX && p.x <= boxMaxX && p.z >= boxMinZ && p.z <= boxMaxZ; }
     void Scan(Lane@ lane) {
         lane.scanned = ai.frame;
         const float W = Global::RoleSettings::Air::RadarPicketLateral;
         float lateral = 0.0f;
         lane.held = -1.0f;
+        ReadBox(lane, W);
         const int na = aiBattle.GetAllyAssetCount();
         for (int i = 0; i < na; ++i) {
             const AIFloat3 p = aiBattle.GetAllyAssetPos(i);
-            if (!InBox(lane, p, W)) continue;
+            if (!InBox(p)) continue;
             const float s = Project(lane, p, lateral);
             if (lateral <= W && s > lane.held) lane.held = s;
         }
@@ -143,7 +146,7 @@ namespace AirRadarPickets {
         const int nc = aiBattle.GetGroundContactCount();
         for (int i = 0; i < nc; ++i) {
             const AIFloat3 p = aiBattle.GetGroundContactPos(i);
-            if (!InBox(lane, p, W)) continue;
+            if (!InBox(p)) continue;
             const float s = Project(lane, p, lateral);
             if (lateral > W) continue;
             at.insertLast(s); cost.insertLast(AiMax(1.0f, aiBattle.GetGroundContactCost(i)));
@@ -151,7 +154,7 @@ namespace AirRadarPickets {
         const int ng = aiBattle.GetGhostCount();
         for (int i = 0; i < ng; ++i) {
             const AIFloat3 p = aiBattle.GetGhostPos(i);
-            if (!InBox(lane, p, W)) continue;
+            if (!InBox(p)) continue;
             const float s = Project(lane, p, lateral);
             if (lateral > W) continue;
             CCircuitDef@ d = ai.GetCircuitDef(aiBattle.GetGhostDefId(i));

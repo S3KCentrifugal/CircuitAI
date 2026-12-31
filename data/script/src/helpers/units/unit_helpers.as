@@ -559,10 +559,17 @@ namespace UnitHelpers {
     }
 
     // Determine if a unit def is a constructor and which tier (0=non-constructor, 1=T1, 2=T2)
+    array<int> constructorTiers;   // unit def id -> tier, -1 not looked up yet (a unit's name never changes)
     int GetConstructorTier(const CCircuitDef@ cdef)
     {
-        GenericHelpers::LogUtil("[TECH] Enter GetConstructorTier", 4);
-
+        if (cdef is null || cdef.id < 0) return 0;
+        const uint slot = uint(cdef.id);
+        while (constructorTiers.length() <= slot) constructorTiers.insertLast(-1);
+        if (constructorTiers[slot] < 0) constructorTiers[slot] = _ConstructorTier(cdef);
+        return constructorTiers[slot];
+    }
+    int _ConstructorTier(const CCircuitDef@ cdef)
+    {
         int tier = 0;
         string uname = "";
 
@@ -1857,10 +1864,7 @@ namespace UnitHelpers {
     // Aircraft plants
     bool IsT1AircraftPlant(const string &in unitName)
     {
-        if (unitName == "armap" || unitName == "corap" || unitName == "legap") return true;
-        // Trace unexpected names to help diagnose misconfig
-        GenericHelpers::LogUtil("[UnitHelpers] IsT1AircraftPlant: '" + unitName + "' not in T1 list", 5);
-        return false;
+        return unitName == "armap" || unitName == "corap" || unitName == "legap";
     }
 
     // Determine if a unit definition is an air constructor (T1 or T2)
@@ -2013,20 +2017,12 @@ namespace UnitHelpers {
 
     bool IsLandGantry(const string &in unitName)
     {
-        array<string> labs = GetAllLandGantries();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armshltx" || unitName == "corgant" || unitName == "leggant";
     }
 
     bool IsWaterGantry(const string &in unitName)
     {
-        array<string> labs = GetAllWaterGantries();
-        for (uint i = 0; i < labs.length(); ++i) {
-            if (labs[i] == unitName) return true;
-        }
-        return false;
+        return unitName == "armshltxuw" || unitName == "corgantuw" || unitName == "leggantuw";
     }
 
     bool IsGantryLab(const string &in unitName)
