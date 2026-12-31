@@ -10,9 +10,11 @@ namespace BlockShields {
     float DropShare = 0.35f;
     int DropSeconds = 20;
     // "Overwhelmed", while hits were taken in the last DropSeconds: the charge of them all together at or below this
-    // share, one of them knocked down to nothing, or one of them destroyed.
+    // share, one of them destroyed, or one of them knocked down to nothing with all together at or below DownPool (the
+    // one nearest the guns takes every shell first: with the rest nearly full the others still hold).
     float LowShare = 0.30f;
     float DownShare = 0.01f;
+    float DownPool = 0.60f;
     int SettleSeconds = 20;           // after a shield finishes, its effect is watched this long before the next is decided
     int CalmSeconds = 60;             // an order with no frame is dropped once no hit was taken for this long and ...
     float CalmShare = 0.90f;          // ... the charge is back at this share
@@ -31,6 +33,8 @@ namespace BlockShields {
     int StartSeconds = 120;           // an order with no frame by then is dropped
     int Crew = 3;                     // T2 constructors on one shield; the block's construction turrets join by themselves
     float CrewDistance = 6000.0f;
+    int CrewLosses = 3;               // this many of them killed within CrewLossSeconds: no further crew for as long
+    int CrewLossSeconds = 90;
     int TraceSeconds = 0;             // diagnostics: every block's charge logged this often; 0: off
 }
 }

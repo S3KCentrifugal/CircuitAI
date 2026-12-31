@@ -36,7 +36,7 @@ namespace BlockShields {
         string owed = "";
         int owedFrame = -1, added = 0, orderFrame = -1, slot = -1, unitId = -1;
         IUnitTask@ task;
-        array<int> crew;
+        array<int> crew, crewLosses;
         int nextClaim = 0, nextPower = 0, nextHold = 0, nextTrace = 0, nextStarved = 0;
         // the grid
         array<AIFloat3> spots;
@@ -245,9 +245,9 @@ namespace BlockShields {
         if (!UnderFire(b)) return "";
         if (ai.frame - b.lostFrame <= Global::BlockShields::DropSeconds * SECOND) return "overwhelmed: a shield was destroyed under fire";
         if (b.ids.length() == 0) return "";
-        for (uint i = 0; i < b.charge.length(); ++i)
-            if (b.charge[i] <= Global::BlockShields::DownShare * d.GetMaxShield()) return "overwhelmed: a shield is down";
         const float share = Share(b, d), fall = Fall(b, d);
+        for (uint i = 0; i < b.charge.length() && share <= Global::BlockShields::DownPool; ++i)
+            if (b.charge[i] <= Global::BlockShields::DownShare * d.GetMaxShield()) return "overwhelmed: a shield is down, " + Percent(share) + "% charge left in all";
         if (share <= Global::BlockShields::LowShare) return "overwhelmed: " + Percent(share) + "% charge left";
         if (fall >= Global::BlockShields::DropShare)
             return "rapidly depleted: down " + Percent(fall) + "% in " + (b.pool.length() - 1) + " s to " + Percent(share) + "%";
@@ -372,7 +372,7 @@ namespace BlockShields {
     // The nearest free T2 constructors that reach the spot safely; one on a frame of its own counts as further away
     void Claim(Block@ b, CCircuitDef@ d, const AIFloat3 &in p)
     {
-        for (int i = int(b.crew.length()) - 1; i >= 0; --i) if (ai.GetTeamUnit(b.crew[i]) is null) b.crew.removeAt(i);
+        for (int i = int(b.crew.length()) - 1; i >= 0; --i) if (ai.GetTeamUnit(b.crew[i]) is null) { b.crew.removeAt(i); b.crewLosses.insertLast(ai.frame); }
         if (int(b.crew.length()) >= Global::BlockShields::Crew || ai.frame < b.nextClaim) return;
         b.nextClaim = ai.frame + 5 * SECOND;
         array<Id>@ ids = OwnedEconomy::Workers(d);
@@ -472,8 +472,14 @@ namespace BlockShields {
                 + " banked; it recharges for " + int(d.GetShieldRegenEnergy()) + "/s)");
             return;
         }
-        const string fight = SiteSafety::On() ? SiteSafety::Fight(b.site) : "";
-        if (fight.length() > 0) { Hold(b, fight); return; }
+        // not SiteSafety::Fight: its count of our losses would hold the shield back while shells tear the block down
+        int armed = 0;
+        if (SiteSafety::On() && SiteSafety::EnemyFight(b.site, Global::SiteSafety::FightRadius, armed) >= Global::SiteSafety::FightEnemyCost) {
+            Hold(b, armed + " enemy armed ground units at the block");
+            return;
+        }
+        if (b.crewLosses.length() > 0 && ai.frame - b.crewLosses[0] > Global::BlockShields::CrewLossSeconds * SECOND) b.crewLosses.removeAt(0);
+        if (int(b.crewLosses.length()) >= Global::BlockShields::CrewLosses) { Hold(b, b.crewLosses.length() + " of its constructors were killed"); return; }
         const int n = OpenSpot(b, d);
         if (n < 0) { Search(b, d); return; }
         Claim(b, d, b.spots[n]);
@@ -519,10 +525,15 @@ namespace BlockShields {
                 + ": short of energy, not of shields");
         }
         if (b.owed.length() == 0) {
-            if (!b.ready || ai.frame < b.settleUntil || Count(b) >= Global::BlockShields::Maximum) return;
-            if (Starved(b)) return;
+            if (!b.ready || ai.frame < b.settleUntil || Starved(b)) return;
             const string why = Trigger(b, d);
             if (why.length() == 0) return;
+            if (Count(b) >= Global::BlockShields::Maximum) {
+                if (ai.frame < b.nextHold) return;
+                b.nextHold = ai.frame + 60 * SECOND;
+                Log("REPORT full at " + b.Name() + ": " + why + ", with all " + Count(b) + " shields; hits " + int(HitRate(b)) + "/s");
+                return;
+            }
             b.owed = why; b.owedFrame = ai.frame; b.nextHold = 0; b.nextPower = 0; b.nextClaim = 0;
             Log("REPORT owed at " + b.Name() + ": " + why + "; " + b.ids.length() + " standing at " + Percent(Share(b, d)) + "%, hits " + int(HitRate(b))
                 + "/s against " + int(d.GetShieldRegen() * float(b.ids.length())) + "/s recharge, at=" + ai.frame / SECOND + "s");
