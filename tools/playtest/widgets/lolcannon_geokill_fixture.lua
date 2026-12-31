@@ -83,9 +83,13 @@ function widget:Initialize()
     Spring.SendCommands("specfullview 3")   -- not globallos: a spectator's ally team is 0, the gun's
     log("loaded mode="..MODE)
 end
+local rebuild=nil   -- the dead site a new plant is being given at
 function widget:UnitCreated(id,def,team)
     local n=UnitDefs[def].name
     if team==0 and n=="armeyes" then cams[#cams+1]=id
+    elseif rebuild and team==1 and n==rebuild.def then
+        site[id]={tag="rebuilt",def=n,x=rebuild.x,z=rebuild.z,base=snapshot(rebuild)}; site[id].last=site[id].base
+        log(string.format("BUILT rebuilt unit=%d def=%s x=%.0f z=%.0f frame=%d",id,n,rebuild.x,rebuild.z,Spring.GetGameFrame())); rebuild=nil
     elseif team==0 and n=="armvulc" then log("gun unit="..id.." frame="..Spring.GetGameFrame()) end
 end
 local function adopt(f)
@@ -168,6 +172,13 @@ function widget:GameFrame(f)
             end
         end
     end
-    if once("look",T+21600,f) then cameras("again") end
-    if once("dark2",T+22200,f) then dark("again"); for id,s in pairs(site) do log(string.format("END %s %s",s.tag,s.died and "dead" or "alive")) end; log("finished") end
+    -- a dead site built up again and scouted is a target again
+    if once("rebuild",T+12000,f) then
+        for _,s in pairs(site) do if s.tag=="ageo-leg" and s.died then rebuild={def=s.def,x=s.x,z=s.z} end end
+        if rebuild then give(rebuild.def,1,1,rebuild.x,rebuild.z); log("rebuilding ageo-leg frame="..f) end
+    end
+    if once("scout2",T+12300,f) then give("armeyes",1,0,(SITES[3][4])-200,SITES[3][5]); log("camera at the rebuilt site frame="..f) end
+    if once("dark3",T+12600,f) then dark("rebuilt") end
+    if once("look",T+16200,f) then cameras("again") end
+    if once("dark2",T+16800,f) then dark("again"); for id,s in pairs(site) do log(string.format("END %s %s",s.tag,s.died and "dead" or "alive")) end; log("finished") end
 end

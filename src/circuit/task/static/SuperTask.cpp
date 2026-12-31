@@ -671,7 +671,12 @@ float CSuperTask::AreaDamage(float damage, float radius, float edge, float dist)
 CSuperTask::SDeathBlast CSuperTask::DeathBlastOf(const CCircuitDef* cdef)
 {
 	auto it = deathBlasts.find(cdef);
-	if (it != deathBlasts.end()) return it->second;
+	if (it == deathBlasts.end()) it = deathBlasts.emplace(cdef, ReadDeathBlast(cdef)).first;
+	return it->second;
+}
+
+CSuperTask::SDeathBlast CSuperTask::ReadDeathBlast(const CCircuitDef* cdef)
+{
 	SDeathBlast b;
 	CCircuitDef* d = const_cast<CCircuitDef*>(cdef);
 	b.volume = d->GetRadius();
@@ -693,7 +698,6 @@ CSuperTask::SDeathBlast CSuperTask::DeathBlastOf(const CCircuitDef* cdef)
 		b.damage = (types.empty() || wd->IsParalyzer()) ? 0.f : types[0];
 		delete damage;
 	}
-	deathBlasts.emplace(cdef, b);
 	return b;
 }
 
@@ -1816,6 +1820,9 @@ void CSuperTask::UpdateTiered(CCircuitUnit* unit)
 	if ((tierTargetId >= 0) && (circuit->GetEnemyInfo(tierTargetId) == nullptr)) {
 		targetFrame = frame - tierRetargetFrames;  // the target is gone: the next one now
 	}
+	if (IsTargetMarked()) {
+		targetFrame = frame - tierRetargetFrames;  // likely killed: the next one now
+	}
 	if ((tierAreaMax > 1) && (tierDwellShots <= 0) && !tierAreas.empty()
 		&& (frame - tierRotation.since >= ((tierCurDwellFrames > 0) ? tierCurDwellFrames : tierDwellFrames)))
 	{
@@ -1872,8 +1879,12 @@ void CSuperTask::UpdateTiered(CCircuitUnit* unit)
 	const float boundSqRange = SQUARE(boundRange);
 	const float maxSqRange = boundSqRange;
 	tierDeadNow.clear();
-	if (WatchBlasts(unit, maxSqRange)) {
+	tierMarkedNow = 0;
+	tier::BlastSite blast;
+	if (tier::ClaimBlast(Blasts().fresh, position.x, position.z, boundRange + 800.f, blast)) {
 		tierRotation.topId = -1;  // a new likely kill: the rotation restarts at the top (TopChanged)
+		tierBlastPos = AIFloat3(blast.x, 0.f, blast.z);
+		++tierBlastSerial;
 	}
 	const int canTargetCat = cdef->GetTargetCategory();
 	tier::Candidate best{-1, 0, 0.f, 0.f};
@@ -1927,6 +1938,12 @@ void CSuperTask::UpdateTiered(CCircuitUnit* unit)
 				continue;
 			}
 			const bool likelyKilled = IsMarked(e);
+			if (likelyKilled && (tierBlastPenalty < 0)) {
+				// owner 2026-12-31: a dead site is not shelled again, not even with nothing
+				// else in range, until new scouting shows the building there
+				if (position.SqDistance2D(e.pos) < boundSqRange) ++tierMarkedNow;
+				continue;
+			}
 			const int tierOf = it->second + (likelyKilled ? std::max(0, tierBlastPenalty) : 0);
 			if (!collect && (bestData != nullptr) && (tierOf > best.tier)) {
 				continue;
@@ -1980,6 +1997,7 @@ void CSuperTask::UpdateTiered(CCircuitUnit* unit)
 			if (likelyKilled) {
 				c = tier::Downranked(c, tierBlastPenalty);
 				tierDeadNow.insert(e.id);
+				++tierMarkedNow;
 			}
 			if (collect) {
 				candidates.push_back(c);
@@ -2019,8 +2037,8 @@ void CSuperTask::UpdateTiered(CCircuitUnit* unit)
 			TRY_UNIT(circuit, unit,
 				unit->CmdStop();
 			)
-			circuit->LOG("TIER: team=%i %s(%i): no roster target in range (%.0f); holding fire",
-					circuit->GetTeamId(), cdef->GetDef()->GetName(), unit->GetId(), cdef->GetMaxRange());
+			circuit->LOG("TIER: team=%i frame=%i %s(%i): no roster target in range (%.0f), %i likely killed; holding fire",
+					circuit->GetTeamId(), frame, cdef->GetDef()->GetName(), unit->GetId(), cdef->GetMaxRange(), tierMarkedNow);
 		}
 		tierTargetId = -1;
 		tierTargetSince = -1;
@@ -2073,18 +2091,18 @@ void CSuperTask::SetTierRotation(int areas, int dwellFrames, int dwellShots, flo
 
 void CSuperTask::SetTierBlastWatch(float minRadius, float drop, int minPoints, int penalty)
 {
-	tierBlastMinRadius = minRadius;
-	tierBlastDrop = std::max(0.1f, drop);
-	tierBlastPoints = std::clamp(minPoints, 1, tier::BLAST_RING_POINTS);
-	tierBlastPenalty = std::max(0, penalty);
-	tierRingRadius.clear();  // the drop lines follow the floor
+	tier::BlastWatch& w = Blasts().watch;
+	w.minRadius = minRadius;
+	w.drop = std::max(0.1f, drop);
+	w.points = std::clamp(minPoints, 1, tier::BLAST_RING_POINTS);
+	tierBlastPenalty = penalty;
 }
 
 void CSuperTask::SetTierBlastDepth(float refDepth, float share)
 {
-	tierBlastRefDepth = refDepth;
-	tierBlastShare = std::max(0.f, share);
-	tierRingRadius.clear();
+	tier::BlastWatch& w = Blasts().watch;
+	w.scale = refDepth;
+	w.share = std::max(0.f, share);
 }
 
 void CSuperTask::SetTierShields(int maxShields, int penalty, int dwellAreas, float muzzle, bool high)
@@ -2348,17 +2366,6 @@ std::vector<bool> CSuperTask::ChainFrom(unsigned seed, const std::vector<SChainU
 	return dead;
 }
 
-void CSuperTask::SampleRing(tier::GroundRing& r) const
-{
-	CMap* map = manager->GetCircuit()->GetMap();
-	constexpr float STEP = 2.f * 3.14159265f / float(tier::BLAST_RING_POINTS);
-	for (int i = 0; i < tier::BLAST_RING_POINTS; ++i) {
-		const float a = STEP * float(i);
-		r.h[i] = map->GetElevationAt(r.x + std::cos(a) * r.radius, r.z + std::sin(a) * r.radius);
-	}
-	r.frame = manager->GetCircuit()->GetLastFrame();
-}
-
 tier::BlastLedger& CSuperTask::Blasts() const
 {
 	return manager->GetCircuit()->GetAllyTeam()->GetLolBlasts();
@@ -2382,188 +2389,14 @@ bool CSuperTask::IsMarked(const SEnemyData& e) const
 	return (it != L.marks.end()) && tier::MarkMatches(it->second, e.cdef->GetId(), e.pos.x, e.pos.z);
 }
 
-/*
- * Likely killed (owner 2026-11-12; TierTargeting.h). Run before each roster
- * scan, on the ally team's ledger (BlastLedger: one for every allied
- * lolcannon, so a ring read or a mark set by one cannon serves all, a cannon
- * built after the blast included). Roster structures with a big death blast
- * within range + 800: in radar or LOS the ring round each is read (at most
- * every 10 s, by whichever cannon scans first) and any mark is cleared; out of
- * sight the ring is read again, and a sunk ring marks the structure, plus
- * every roster structure out of sight that its death blast (DeathBlastOf,
- * AreaDamage) would kill. O(roster structures in reach) per scan; 8 height
- * reads per ring checked.
- */
-bool CSuperTask::WatchBlasts(CCircuitUnit* unit, float maxSqRange)
+bool CSuperTask::IsTargetMarked() const
 {
-	if (tierBlastMinRadius <= 0.f) {
-		return false;
-	}
-	CCircuitAI* circuit = manager->GetCircuit();
-	tier::BlastLedger& L = Blasts();
-	const int frame = circuit->GetLastFrame();
-	const char* gunName = unit->GetCircuitDef()->GetDef()->GetName();
-	struct SBlast { AIFloat3 pos; SDeathBlast b; int id; };
-	std::vector<SBlast> blasts;
-	auto mark = [&L, frame](int id, const CCircuitDef* cdef, const AIFloat3& pos) {
-		L.marks[id] = tier::LikelyKilled{frame, cdef->GetId(), pos.x, pos.z};
-	};
-	auto meanDeepest = [](const tier::GroundRing& before, const tier::GroundRing& now, float& mean, float& deepest) {
-		float sum = 0.f;
-		deepest = 0.f;
-		for (int i = 0; i < tier::BLAST_RING_POINTS; ++i) {
-			const float d = before.h[i] - now.h[i];
-			deepest = std::max(deepest, d);
-			sum += d;
-		}
-		mean = sum / float(tier::BLAST_RING_POINTS);
-	};
-	// A watched structure that left the roster (its wreck seen, or the engine
-	// told us) over a sunk ring died in its own blast: whatever that blast
-	// killed out of sight stays an image unless it is marked (headless
-	// 2026-11-12: the advanced fusion's image went, the fusion and LLT beside
-	// it stayed). A ring that did not sink (reclaimed, say) marks nothing.
-	for (auto it = L.rings.begin(); it != L.rings.end();) {
-		if (circuit->GetEnemyInfo(it->first) != nullptr) {
-			++it;
-			continue;
-		}
-		const CCircuitDef* rdef = (it->second.defId >= 0) ? circuit->GetCircuitDefSafe(it->second.defId) : nullptr;
-		tier::GroundRing now = it->second;
-		SampleRing(now);
-		const int sunk = tier::SunkPoints(it->second.h, now.h, tier::BLAST_RING_POINTS, it->second.drop);
-		if ((rdef != nullptr) && (sunk >= tierBlastPoints)) {
-			float mean, deepest;
-			meanDeepest(it->second, now, mean, deepest);
-			circuit->LOG("TIER: team=%i frame=%i %s(%i): %s(%i) at (%i,%i) gone from the roster over its own crater (%i of %i ground points %.0f round it sank %.1f+ elmos; mean %.1f, deepest %.1f): its death blast marks what it killed out of sight",
-					circuit->GetTeamId(), frame, gunName, unit->GetId(), const_cast<CCircuitDef*>(rdef)->GetDef()->GetName(), it->first,
-					int(it->second.x), int(it->second.z), sunk, tier::BLAST_RING_POINTS, it->second.radius, it->second.drop, mean, deepest);
-			blasts.push_back({AIFloat3(it->second.x, 0.f, it->second.z), DeathBlastOf(rdef), it->first});
-		}
-		it = L.rings.erase(it);
-	}
-	for (auto it = L.marks.begin(); it != L.marks.end();) {
-		if (circuit->GetEnemyInfo(it->first) == nullptr) it = L.marks.erase(it); else ++it;  // the image is gone (allies share LOS)
-	}
-	const float reach = std::sqrt(maxSqRange) + 800.f;
-	const float sqReach = reach * reach;
-	const auto* enemies = circuit->GetEnemyManager();
-	auto onRoster = [this, &sqReach](const SEnemyData& e) {
-		return !(e.IsFake() || e.IsDead() || e.IsDying() || e.IsIgnore() || (e.cdef == nullptr) || e.cdef->IsMobile())
-			&& (tierByDef.find(e.cdef->GetId()) != tierByDef.end())
-			&& (position.SqDistance2D(e.pos) < sqReach);
-	};
-	for (const auto* pool : {&enemies->GetHostileDatas(), &enemies->GetPeaceDatas()}) {
-		for (const SEnemyData& e : *pool) {
-			if (!onRoster(e)) {
-				continue;
-			}
-			if (e.IsInRadarOrLOS()) {
-				const auto mit = L.marks.find(e.id);
-				if (mit != L.marks.end()) {
-					if (tier::MarkMatches(mit->second, e.cdef->GetId(), e.pos.x, e.pos.z)) {
-						circuit->LOG("TIER: team=%i frame=%i %s(%i): %s(%i) at (%i,%i) seen again %i s after it was marked likely killed; back on its tier for every lolcannon",
-								circuit->GetTeamId(), frame, gunName, unit->GetId(), e.cdef->GetDef()->GetName(), e.id,
-								int(e.pos.x), int(e.pos.z), (frame - mit->second.frame) / FRAMES_PER_SEC);
-					}
-					L.marks.erase(mit);  // alive, or a recycled id: either way not that mark
-				}
-				auto rr = tierRingRadius.find(e.cdef);
-				if (rr == tierRingRadius.end()) {
-					const SDeathBlast b = DeathBlastOf(e.cdef);
-					float ring = 0.f, drop = tierBlastDrop;
-					if ((b.damage > 0.f) && (b.radius >= tierBlastMinRadius)) {
-						UnitDef* ud = e.cdef->GetDef();
-						const float hx = ud->GetXSize() * SQUARE_SIZE * 0.5f, hz = ud->GetZSize() * SQUARE_SIZE * 0.5f;
-						ring = tier::BlastRingRadius(b.radius, std::sqrt(hx * hx + hz * hz));
-						const float hardness = circuit->GetMap()->GetHardness();
-						const float expected = tier::ExpectedRingDepth(b.radius, b.damage, ring, hardness, tierBlastRefDepth);
-						drop = tier::BlastDropLine(expected, tierBlastShare, tierBlastDrop);
-						if (ring > 0.f) {  // once per def and gun
-							circuit->LOG("TIER: team=%i %s(%i): watching %s ground: ring %.0f of blast %.0f, map hardness %.0f, expected sink %.1f elmos, drop line %.2f",
-									circuit->GetTeamId(), gunName, unit->GetId(), ud->GetName(), ring, b.radius, hardness, expected, drop);
-						}
-					}
-					rr = tierRingRadius.emplace(e.cdef, std::make_pair(ring, drop)).first;
-				}
-				if (rr->second.first <= 0.f) {
-					continue;
-				}
-				tier::GroundRing& r = L.rings[e.id];
-				if ((r.frame >= 0) && (frame - r.frame < FRAMES_PER_SEC * 10) && (r.x == e.pos.x) && (r.z == e.pos.z)
-					&& (r.defId == e.cdef->GetId()))
-				{
-					continue;
-				}
-				r.x = e.pos.x;
-				r.z = e.pos.z;
-				r.radius = rr->second.first;
-				r.drop = rr->second.second;
-				r.defId = e.cdef->GetId();
-				r.sunk = 0;
-				SampleRing(r);
-				continue;
-			}
-			if (IsMarked(e)) {
-				continue;
-			}
-			const auto rit = L.rings.find(e.id);
-			if ((rit == L.rings.end()) || (rit->second.defId != e.cdef->GetId())) {
-				continue;
-			}
-			tier::GroundRing now = rit->second;
-			SampleRing(now);
-			const int sunk = tier::SunkPoints(rit->second.h, now.h, tier::BLAST_RING_POINTS, rit->second.drop);
-			if (sunk < tierBlastPoints) {
-				if (sunk != rit->second.sunk) {  // a partial sink, logged when it changes (shells, a far blast)
-					rit->second.sunk = sunk;
-					circuit->LOG("TIER: team=%i frame=%i %s(%i): %s(%i) at (%i,%i) out of sight: %i of %i ground points sank %.2f+ elmos (%i needed)",
-							circuit->GetTeamId(), frame, gunName, unit->GetId(), e.cdef->GetDef()->GetName(), e.id, int(e.pos.x), int(e.pos.z),
-							sunk, tier::BLAST_RING_POINTS, rit->second.drop, tierBlastPoints);
-				}
-				continue;
-			}
-			float mean, deepest;
-			meanDeepest(rit->second, now, mean, deepest);
-			circuit->LOG("TIER: team=%i frame=%i %s(%i): %s(%i) at (%i,%i) likely killed: %i of %i ground points %.0f round it sank %.2f+ elmos (mean %.1f, deepest %.1f) out of sight; down %i tiers for every lolcannon until radar or LOS shows it",
-					circuit->GetTeamId(), frame, gunName, unit->GetId(), e.cdef->GetDef()->GetName(), e.id, int(e.pos.x), int(e.pos.z),
-					sunk, tier::BLAST_RING_POINTS, rit->second.radius, rit->second.drop, mean, deepest, tierBlastPenalty);
-			mark(e.id, e.cdef, e.pos);
-			blasts.push_back({e.pos, DeathBlastOf(e.cdef), e.id});
-			L.rings.erase(rit);
-		}
-	}
-	if (blasts.empty()) {
-		return false;
-	}
-	// what those blasts would have killed with them
-	for (const auto* pool : {&enemies->GetHostileDatas(), &enemies->GetPeaceDatas()}) {
-		for (const SEnemyData& e : *pool) {
-			if (!onRoster(e) || e.IsInRadarOrLOS() || IsMarked(e)
-				|| (circuit->GetEnemyInfo(e.id) == nullptr))  // the blast's own entry, gone but not yet swept from the pool
-			{
-				continue;
-			}
-			const float health = e.cdef->GetHealth();
-			for (const SBlast& s : blasts) {
-				const float dist = std::sqrt(s.pos.SqDistance2D(e.pos));
-				const float dmg = AreaDamage(s.b.damage, s.b.radius, s.b.edge, dist);
-				if ((health <= 0.f) || (dmg < health)) {
-					continue;
-				}
-				circuit->LOG("TIER: team=%i frame=%i %s(%i): %s(%i) at (%i,%i) likely killed with it: %.0f from the blast of %i (%.0f away) >= %.0f health",
-						circuit->GetTeamId(), frame, gunName, unit->GetId(), e.cdef->GetDef()->GetName(), e.id, int(e.pos.x), int(e.pos.z),
-						dmg, s.id, dist, health);
-				mark(e.id, e.cdef, e.pos);
-				L.rings.erase(e.id);
-				break;
-			}
-		}
-	}
-	tierBlastPos = blasts.back().pos;
-	++tierBlastSerial;
-	return true;
+	const tier::BlastLedger& L = Blasts();
+	if ((tierBlastPenalty >= 0) || (tierTargetId < 0) || L.marks.empty()) return false;
+	const CEnemyInfo* info = manager->GetCircuit()->GetEnemyInfo(tierTargetId);
+	return (info != nullptr) && IsMarked(info->GetData()->GetData());
 }
+
 AIFloat3 CSuperTask::GetTierAreaPos(int i) const
 {
 	if (!ValidArea(i)) return -RgtVector;

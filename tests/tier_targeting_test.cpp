@@ -220,8 +220,19 @@ void test_debris_outlives_its_feature_and_a_new_death_counts_again()
     assert(DebrisOver(sites, 0.f, 0.f, 3000, 300.f) == 1);
 }
 
+void test_a_new_blast_is_scouted_once_by_a_cannon_in_reach()
+{
+    std::vector<BlastSite> fresh = {{0.f, 0.f, 100}, {500.f, 0.f, 200}, {9000.f, 0.f, 300}};
+    BlastSite out;
+    assert(!ClaimBlast(fresh, 0.f, 5000.f, 1000.f, out) && fresh.size() == 3);   // out of reach: left for another cannon
+    assert(ClaimBlast(fresh, 0.f, 0.f, 1000.f, out) && out.frame == 200);        // the newest in reach ...
+    assert(fresh.size() == 1 && fresh[0].frame == 300);                          // ... takes the older one with it
+    assert(!ClaimBlast(fresh, 0.f, 0.f, 1000.f, out));                           // no second package
+}
+
 int main()
 {
+    test_a_new_blast_is_scouted_once_by_a_cannon_in_reach();
     test_first_candidate_is_taken();
     test_lower_tier_wins_whatever_the_cost_and_distance();
     test_current_target_is_kept_inside_its_tier();

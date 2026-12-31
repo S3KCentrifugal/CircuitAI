@@ -159,9 +159,10 @@ inline float ExpectedRingDepth(float blastRadius, float damage, float ringRadius
 
 /*
  * The ally team's blast ledger (owner 2026-11-12: a mark holds for every
- * lolcannon of ours, and of any allied BARb): CAllyTeam owns one, every
- * lolcannon's CSuperTask reads and writes it, so a ring read by one cannon
- * and a mark set by one serve a cannon built later. Keyed by enemy unit id;
+ * lolcannon of ours, and of any allied BARb): CAllyTeam owns one and keeps the
+ * rings and marks itself from the start of the game (WatchBlasts, owner
+ * 2026-12-31: a ring read only while a cannon stood never marked a site scouted
+ * before it); every lolcannon's CSuperTask reads them. Keyed by enemy unit id;
  * the def id and position are kept because the engine recycles unit ids, so a
  * mark binds only to the same def at the same spot (a rebuild there is a new
  * id). All BARb instances of a process run on one thread.
@@ -252,12 +253,47 @@ inline int DebrisOver(const std::vector<DebrisSite>& sites, float x, float z, in
 	return best;
 }
 
+// What the crater watch asks of a structure and its ring. These hold from the start
+// of the game; the first lolcannon's script writes its own over them
+// (CSuperTask::SetTierBlastWatch, SetTierBlastDepth; settings/shared/lolcannon.as Blast*).
+struct BlastWatch {
+	float minRadius = 200.f;  // the smallest death blast watched; <= 0: off
+	float drop = 0.5f;        // the drop line's floor
+	float scale = 2.8f;       // ExpectedRingDepth
+	float share = 0.35f;      // the drop line: this share of the expected ring depth
+	int points = 4;           // ring points that must sink
+};
+
+// A new blast: the first lolcannon it is in reach of has it scouted, once.
+struct BlastSite {
+	float x = 0.f, z = 0.f;
+	int frame = -1;
+};
+constexpr int BLAST_SITE_FRAMES = 30 * 120;  // older news is not scouted
+
 struct BlastLedger {
+	BlastWatch watch;
+	std::vector<BlastSite> fresh;
 	std::vector<DebrisSite> debris;
 	std::unordered_set<int> features;              // every feature id at the last debris scan
 	std::unordered_map<int, GroundRing> rings;     // big-blast roster structure -> ground while last known alive
 	std::unordered_map<int, LikelyKilled> marks;   // enemy id -> its mark
 };
+
+// Takes the newest blast within `reach` of (x, z) off the list, with every older one
+// there; false when there is none.
+inline bool ClaimBlast(std::vector<BlastSite>& fresh, float x, float z, float reach, BlastSite& out)
+{
+	bool found = false;
+	for (size_t i = 0; i < fresh.size();) {
+		const float dx = fresh[i].x - x, dz = fresh[i].z - z;
+		if (dx * dx + dz * dz > reach * reach) { ++i; continue; }
+		if (!found || (fresh[i].frame >= out.frame)) out = fresh[i];
+		found = true;
+		fresh.erase(fresh.begin() + i);
+	}
+	return found;
+}
 
 inline bool MarkMatches(const LikelyKilled& m, int defId, float x, float z, float slack = 24.f)
 {
@@ -286,7 +322,8 @@ inline bool RingBlasted(const float* before, const float* now, int n, float drop
 	return SunkPoints(before, now, n, drop) >= std::max(1, minPoints);
 }
 
-// A likely-killed target falls `penalty` tiers (below every live tier of the
+// A likely-killed target, when it stays a target at all (SetTierBlastWatch's
+// penalty >= 0), falls `penalty` tiers (below every live tier of the
 // roster, 1-6) and adds no metal to its area, until it is seen again.
 inline Candidate Downranked(Candidate c, int penalty)
 {

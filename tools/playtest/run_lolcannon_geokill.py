@@ -4,6 +4,7 @@ Carrot Mountains v2.0. Team 1 (SMRTBARb) builds, with its own advanced construct
 aircraft on real vents: the three factions' advanced geothermals, two Ramparts, two
 Cerberuses. Team 0 (SMRTBARb) is given a Ragnarok; cameras show the sites for 13 s
 and go; then the gun is powered and kills them out of sight.
+Later a new plant goes up on one dead site and is scouted: a target again.
 --mode after: the gun stands while the sites are scouted; before: it is built once
 the sites are dark again. Truth (deaths, debris, ground) is the observer's
 (widgets/lolcannon_geokill_fixture.lua, a full-view spectator); the AI's is its TIER lines.
@@ -103,13 +104,15 @@ def analyse(d):
         died = re.search(rf'DIED {tag} unit={u} .*frame=(\d+) by=(\w+)', t)
         death = int(died.group(1)) if died else None
         targeted = [(int(a), int(b)) for a, b in re.findall(rf'TIER: team=0 frame=(\d+) armvulc\(\d+\): tier (\d+) {name}\({u}\)', t)]
-        marks = [(int(a), b) for a, b in re.findall(rf'TIER: team=0 frame=(\d+) \S+ {name}\({u}\) at \S+ (likely killed with it|likely killed|gone from the roster|struck off)', t)]
+        marks = [(int(a), b) for a, b in re.findall(rf'(?:TIER: team|CRATER: allyteam)=0 frame=(\d+) (?:armvulc\S+ )?{name}\({u}\) at \S+ (likely killed with it|likely killed|gone from the ro\w+|gone from the records|struck off)', t)]
         # frames the gun's order stayed on the dead image: from the death (or a later pick) to its next pick
         picks = [(int(a), b) for a, b in re.findall(r'TIER: team=0 frame=(\d+) armvulc\(\d+\): tier \d+ \w+\((\d+)\)', t)]
+        holds = [int(h) for h in re.findall(r'TIER: team=0 frame=(\d+) \S+ no roster target in range', t)]
         waste = 0
         end = int((re.findall(r'\[GeoKill\] cameras up again frame=(\d+)', t) or [0])[0]) or int(re.findall(r'\[f=(\d+)\]', t)[-1])
         for i, (a, b) in enumerate(picks):
             stop = picks[i+1][0] if i + 1 < len(picks) else end
+            stop = min([stop] + [h for h in holds if h > a])   # it held fire
             if b == uid and death is not None:
                 waste += max(0, stop - max(a, death))
         out[tag] = {'def': name, 'unit': int(uid), 'died': death, 'by': died.group(2) if died else None,
@@ -119,7 +122,8 @@ def analyse(d):
             'targeted': targeted, 'seconds_on_dead_image': round(waste/30, 1),
             'ground': re.findall(rf'SINK {tag} (.*)', t),
             'partial': re.findall(rf'{name}\({u}\) at \S+ out of sight: (\d of 8)', t)}
-    return {'watching': sorted(set(re.findall(r'watching (\w+ ground: .*)', t))), 'sites': out,
+    return {'watching': sorted(set(re.findall(r'allyteam=0 frame=(\d+) watching (\w+)\(', t))), 'sites': out,
+            'holds': [int(x) for x in re.findall(r'TIER: team=0 frame=(\d+) \S+ no roster target in range', t)],
             'errors': re.findall(r'.*(?:: ERR\s+:|SCRIPT CRASH|Lib exception).*', t)[:5]}
 
 

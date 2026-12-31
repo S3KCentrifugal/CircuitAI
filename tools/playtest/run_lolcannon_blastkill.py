@@ -95,7 +95,7 @@ def prepare(args):
         ],
     }
     if not args.blast_off:
-        checks['expect'].append({'key': 'marked', 'pattern': r'TIER: team=0 .* likely killed', 'scope': 'any', 'by_minute': args.minutes})
+        checks['expect'].append({'key': 'marked', 'pattern': r'CRATER: allyteam=0 .* likely killed', 'scope': 'any', 'by_minute': args.minutes})
     (directory/'fixture-checks.json').write_text(json.dumps(checks, indent=2))
     return cmd, directory
 
@@ -127,7 +127,7 @@ def analyse(directory):
             if role in expected_dead or role in ('A', 'F'):
                 died.setdefault(uid, killed_at)
     marks = []
-    for m in re.finditer(r'TIER: team=0 frame=(\d+) \S+: (\w+)\((\d+)\) at \(\S+\) likely killed(:| with it)', text):
+    for m in re.finditer(r'CRATER: allyteam=0 frame=(\d+) (\w+)\((\d+)\) at \(\S+\) likely killed(:| with it)', text):
         frame, name, uid = int(m.group(1)), m.group(2), int(m.group(3))
         death = died.get(uid)
         marks.append({'unit': uid, 'role': roles.get(uid, '?'), 'def': name, 'frame': frame, 'died': death,
@@ -141,7 +141,7 @@ def analyse(directory):
     result = {'roles': {str(k): v for k, v in roles.items()}, 'killed_A_frame': killed_at,
         'deaths': {str(k): v for k, v in died.items()}, 'marks': marks,
         'wasted_dwells_on_dead_images': wasted, 'false_marks': sum(1 for x in marks if x['verdict'] != 'ok'),
-        'seen_again': re.findall(r'TIER: team=0 .* seen again .*', text),
+        'seen_again': re.findall(r'CRATER: allyteam=0 .* seen again .*', text),
         'seen_empty': [{'def': d, 'unit': int(u), 'role': roles.get(int(u), '?')} for d, u in seen_empty],
         'targets': targets}
     result['guns'] = sorted({t['gun'] for t in targets})

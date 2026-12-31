@@ -185,9 +185,10 @@ this program (owner, 2026-10-26):
           of ground just outside its footprint; when its own death crater
           sinks that ring (BlastMinPoints of 8 points by BlastDropElmos) it is
           marked likely killed, with every roster structure out of sight its
-          death blast would kill, and they fall BlastTierPenalty tiers (metal
-          0) until radar or LOS shows them again. Each new blast sends a scout
-          package there (ScoutAreas). CSuperTask::SetTierBlastWatch.
+          death blast would kill, and it is no target (BlastTierPenalty -1)
+          until radar or LOS shows it again. The ground is read from the start
+          of the game, cannon or not. Each new blast sends a scout package
+          there (ScoutAreas). CSuperTask::SetTierBlastWatch.
           Reactor debris (owner 2026-12-30): the wreck or heap of any fusion,
           advanced fusion or advanced geo proves its site destroyed. Every
           roster structure within DebrisSiteRadius (or that reactor's death
