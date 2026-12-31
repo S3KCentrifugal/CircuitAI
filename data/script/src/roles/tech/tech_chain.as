@@ -1430,6 +1430,8 @@ namespace TechChain
             if (have >= s.target) continue;
             unmet = true;
             const int unfinished = aiBuilderMgr.GetUnfinishedCount(d);
+            // owner 2026-12-31: a reactor held for the gantry against enemy T3 waits, it is not stalled: on to the next step
+            if (s.key == "afus" && unfinished == 0 && TechT3Answer::HoldsAfus()) continue;
             if (s.key == "gantry" && TechGantry::RecoveryEnabled() && TechBuild::EcoOnline()) {
                 bool routed;
                 IUnitTask@ work = TechFactories::Route(s.defName, u, routed);

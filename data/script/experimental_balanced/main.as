@@ -594,6 +594,10 @@ namespace Main {
         // allied SMRTBARbs' structures before its T3s need T3 unstick (src/roles/tech/tech_gantry_front.as, off there)
         Global::GantryFrontClear::Enabled = true;
         Global::RoleSettings::Tech::EarlyGantryEnabled = true;
+        // Enemy T3 answer (owner, 2026-12-31): enemy non-heavy T3 before our first gantry: gantry at +175 metal and +4000 energy,
+        // new advanced fusions wait for it, its pair leaves at once; a waiting T3 rush group leaves with 2 of each
+        // (src/roles/tech/tech_t3_answer.as, src/settings/roles/tech.as T3Answer*, off there)
+        Global::RoleSettings::Tech::T3AnswerEnabled = true;
         // Gantry turrets (owner, 2026-10-26; tested 2026-10-27 in 69 headless 8v8 games): every builder and
         // turret builds the gantry block's turret frames first, the block opens at 80% of the gantry's income gate, and
         // the T1 air plant keeps 4 more T1 air constructors for it (src/settings/roles/tech.as GantryNano*, off there)

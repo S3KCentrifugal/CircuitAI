@@ -25,6 +25,7 @@
 #include "../../systems/diagnostics/invariants.as"
 #include "tech_rez_sweep.as"
 #include "tech_build.as"
+#include "tech_t3_answer.as"
 #include "tech_rules.as"
 #include "tech_gantry_front.as"
 #include "tech_chain.as"
@@ -319,7 +320,8 @@ namespace RoleTech
 	array<int> g_t3RushEach = {0, 0}; // ordered per unit of the pair
 	IUnitTask@ Tech_T3RushProduce(CCircuitUnit@ gantry, const string &in side)
 	{
-		if (TechPlan::plan != "t3rush" || gantry is null || gantry.circuitDef is null) return null;
+		// owner 2026-12-31: a gantry built against enemy T3 opens with the pair on any plan
+		if ((TechPlan::plan != "t3rush" && !TechT3Answer::Rushed()) || gantry is null || gantry.circuitDef is null) return null;
 		const int total = Global::RoleSettings::Tech::T3RushUnitCount;
 		if (total <= 0 || g_t3RushOrdered >= total) return null;   // released
 		array<string> pair;
@@ -685,6 +687,7 @@ namespace RoleTech
         TechChain::AntiNukeBudget();
         TechHeavyRush::Tick();
         TechCapitalRush::Tick();
+        TechT3Answer::Tick();   // owner 2026-12-31: enemy T3 sightings and the first gantry's answer gate, before the gantry's own
         TechGantry::SampleIncome();
         TechHeavyChoice::Tick();   // D-287: the late latch, O(1), stops once latched
         TechGantryScale::Tick();   // D-288: gantry target/cap/due, O(tier-3 clusters)

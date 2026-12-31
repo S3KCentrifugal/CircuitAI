@@ -505,6 +505,25 @@ namespace Tech {
             // Empty or a missing template: t3_rush for every side.
             string T3RushSquadCloseTemplate = "t3_rush_close";
             string T3RushSquadCloseTemplateLegion = "t3_rush_close_legion";   // owner 2026-12-12 later: Daedalus + Myrmidon
+            // Owner 2026-12-31: TECH's answer to enemy T3 (roles/tech/tech_t3_answer.as, [TECH][T3Answer]). An enemy unit of
+            // T3AnswerLight seen before we own a gantry: the first gantry at T3AnswerMetal and T3AnswerEnergy (10 s minimums),
+            // no new advanced fusion until it stands, and its pair leaves unit by unit down the lane of the last T3 seen.
+            // Any enemy T3 (T3AnswerHeavy too) with a gantry standing: a waiting t3rush squad leaves with T3AnswerMinEach of
+            // each unit of its pair and the rest join it.
+            bool T3AnswerEnabled = false;                   // experimental_balanced opts in
+            float T3AnswerMetal = 175.0f;
+            float T3AnswerEnergy = 4000.0f;
+            int T3AnswerMinEach = 2;
+            float T3AnswerFusionMetal = 100.0f;             // while the energy is short, fusions one after another from this metal income
+            int T3AnswerAfusReleaseSeconds = 300;           // a due gantry that finds no site this long lets the advanced fusions go on (0: never)
+            string T3AnswerTemplate = "t3_answer_close";    // the unit-by-unit squad: the rush templates with a lane instead of the hunt
+            string T3AnswerTemplateLegion = "t3_answer_close_legion";
+            // Land gantry units but the heavies: Razorback, Marauder, Vanguard, Lunkhead; Karganeth, Shiva, Catapult, Cataphract,
+            // Demon; Myrmidon, Javelin, Astraeus, Charybdis, Daedalus, Praetorian, Keres (units.json + unit defs 12-31)
+            array<string> T3AnswerLight = { "armraz", "armmar", "armvang", "armlun", "corkarg", "corshiva", "corcat", "corsok",
+                "cordemon", "legeallterrainmech", "legjav", "legelrpcmech", "legehovertank", "legerailtank", "legeshotgunmech", "legkeres" };
+            // Titan, Thor; Juggernaut, Behemoth; Sol Invictus
+            array<string> T3AnswerHeavy = { "armbanth", "armthor", "corkorg", "corjugg", "legeheatraymech" };
             int FrontReclaimAtCount = 3;                    // D-114: this many land factories on the map retire the base's land factories
             float FrontBaseRadius = 1200.0f;                // D-114: a land factory within this of the base centre is the base's
             int FrontBaseReclaimSeconds = 240;              // D-114: INV-044: a base land factory still standing this long after the count is reached

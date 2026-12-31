@@ -322,6 +322,8 @@ namespace TechRules {
     bool GantryScaleDue(Ctx@ c)        { return TechGantryScale::Due() || TechGantryScale::PrebuildDue(); }   // D-288: O(1), set at 1 Hz
     IUnitTask@ DoGantryNanos(Ctx@ c)   { return TechGantry::NanoFirstWork(c.u); }   // GantryNanoFirst (owner, 2026-10-26)
     IUnitTask@ DoGantryScale(Ctx@ c)   { return TechGantryScale::Work(c.u); }    // D-288
+    bool T3AnswerEnergyShort(Ctx@ c)   { return TechT3Answer::EnergyShort(); }   // owner 2026-12-31: O(1), off without enemy T3
+    IUnitTask@ DoT3AnswerFusion(Ctx@ c) { return TechT3Answer::FusionWork(c.u); }
     IUnitTask@ DoKeepCurrent(Ctx@ c)    { return TechBuild::KeepCurrent(c.u); }
     IUnitTask@ DoEconomySupport(Ctx@ c) { return Layout::EconomySupport(c.u); }
     IUnitTask@ DoAirReactor(Ctx@ c) {
@@ -625,6 +627,7 @@ namespace TechRules {
         table.insertLast(Rule("pinpointer",        CON_T2,       W0(), @DoPinpointer,   "D-492 (owner): the team has artillery and no Pinpointer: three on the layout"));
         table.insertLast(Rule("seat.converter",    CON_T2,       W0(), @DoSeatConverter, "D-489 (owner): energy floats: one T2 constructor at base builds only advanced energy converters, metal-full admission waived"));
         table.insertLast(Rule("eco.cluster.batch", CON_T1, W0(), @DoClusterBatch, "funded local economy cluster: up to ten distinct turret projects, nearby T1 aircraft only"));
+        table.insertLast(Rule("t3answer.fusion", CON_T2, W1(@T3AnswerEnergyShort), @DoT3AnswerFusion, "owner 2026-12-31: enemy T3 before our gantry holds the advanced fusions: plain fusions, one at a time, until the gantry's energy income is reached"));
         table.insertLast(Rule("eco.growth", CONSTRUCTORS, W0(), @DoGrowth, "T1 energy retirement: one turret, AFUS and converter worker; air takes over without aborting construction"));
         table.insertLast(Rule("defence.antinuke.extra", CON_T2, W0(), @DoAntiNukeExtra, "owner 2026-11-15: one more antinuke per scouted enemy silo beyond the first, on a base periphery pad (never off the map, still covering the core)"));
         table.insertLast(Rule("mex.upgrade", CON_T2, W0(), @DoMexUpgrade, "reachable owned mex upgrades before discretionary assistance"));

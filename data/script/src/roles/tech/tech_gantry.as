@@ -36,6 +36,7 @@ namespace TechGantry {
     // income step made due could only be funded by a bank above its whole cost.
     bool Funded(CCircuitDef@ factory, bool includeOpeningUnit, bool grossIncome = false) {
         if (factory is null) return false;
+        if (TechT3Answer::GateOpen()) return true;   // owner 2026-12-31: the enemy T3 answer's two incomes replace the budget
         float metalCost = factory.costM, energyCost = factory.costE;
         if (includeOpeningUnit) {
             CCircuitDef@ opening = OpeningUnit();
@@ -62,6 +63,9 @@ namespace TechGantry {
         CCircuitDef@ reactor = ai.GetCircuitDef(TechChain::DefFor("afus"));
         const bool economy = reactor !is null && reactor.count > aiBuilderMgr.GetUnfinishedCount(reactor);
         const float power = builder is null ? 0.0f : builder.circuitDef.GetBuildSpeed();
+        // owner 2026-12-31: the enemy T3 answer's gate, no finished advanced fusion asked
+        if (TechT3Answer::GateOpen() && !TechChain::NukeRush() && TechChain::nukeFundingSilo < 0
+            && power >= Global::RoleSettings::Tech::GantryMinimumBuilderPower) return true;
         // owner, 2026-10-26: the window's mean of raw income also has to clear the 10 s minimum.
         // Played (Glitters, Proving Grounds): an advanced lab's 2,600 metal reclaim refund
         // landed in the window at +80 and the gantry was ordered at +85 and +94.
@@ -214,7 +218,9 @@ namespace TechGantry {
     // The t3rush cluster may open for its turrets alone from GantryNanoPrebuildShare of the income gate
     bool PrebuildReady() {
         const float share = Global::RoleSettings::Tech::GantryNanoPrebuildShare;
-        if (share <= 0.0f || TechChain::NukeRush() || TechChain::nukeFundingSilo >= 0 || TechHeavyRush::Pending()) return false;
+        if (share <= 0.0f || TechChain::NukeRush() || TechChain::nukeFundingSilo >= 0) return false;
+        if (TechT3Answer::NearGate()) return true;   // owner 2026-12-31
+        if (TechHeavyRush::Pending()) return false;
         CCircuitDef@ reactor = ai.GetCircuitDef(TechChain::DefFor("afus"));
         if (reactor is null || reactor.count <= aiBuilderMgr.GetUnfinishedCount(reactor)) return false;
         if (!metalWindow.Ready(ai.frame, Global::RoleSettings::Tech::EarlyGantryMaximumSampleGapSeconds * SECOND)) return false;
@@ -436,7 +442,7 @@ namespace TechGantry {
     // owner, 2026-10-24: on the t3rush plan the first gantry is ordered once
     // funded, without its FrontT3TurretsFirst block standing first
     bool RushWithoutBlock(TechFactories::Cluster@ cluster, CCircuitDef@ definition) {
-        return Global::RoleSettings::Tech::T3RushGantryWithoutTurrets && TechPlan::plan == "t3rush"
+        return Global::RoleSettings::Tech::T3RushGantryWithoutTurrets && (TechPlan::plan == "t3rush" || TechT3Answer::Active())
             && cluster !is null && cluster.tier >= 3 && definition !is null
             && definition.count <= aiBuilderMgr.GetUnfinishedCount(definition)   // no gantry of this kind stands yet
             && Funded(definition, false);
@@ -544,7 +550,8 @@ namespace TechGantry {
         // can have consumed the initial budget since cluster activation.
         if (cluster.earlyGantry && (!Funded(definition, FundsOpeningUnit(), true)
             || !ReachableBattlefield(cluster.pos, cluster.facing)
-            || TechChain::NukeRush() || TechChain::nukeFundingSilo >= 0 || TechHeavyRush::Pending())) return Null("early admission: funding, battlefield path or a rush commitment");
+            || TechChain::NukeRush() || TechChain::nukeFundingSilo >= 0
+            || (TechHeavyRush::Pending() && !TechT3Answer::GateOpen()))) return Null("early admission: funding, battlefield path or a rush commitment");
         IUnitTask@ task = TechFactories::OrderPinned(builder, Task::BuildType::FACTORY, definition,
             cluster.labRes, stepFunded ? "gantry (funded by the income step, " + completed + " of " + block + " turrets stand; D-364)"
                 : fallback ? "gantry (funded missing-turret-builder fallback)"
@@ -581,6 +588,7 @@ namespace TechGantry {
     // before the ordinary +500 gate. Gifts and unrelated/rebuilt producers
     // cannot inherit its admission just by sharing a unit definition.
     bool IsAdmittedProduction(CCircuitUnit@ product) {
+        if (TechT3Answer::Admits(product)) return true;   // owner 2026-12-31
         if (!EarlyEnabled() || product is null || product.GetProducerId() < 0) return false;
         for (uint index = 0; index < TechFactories::clusters.length(); ++index) {
             TechFactories::Cluster@ cluster = TechFactories::clusters[index];
@@ -907,6 +915,9 @@ namespace TechGantryScale {
         const int ceiling = Ceiling();
         int raw = 0;
         while (raw < ceiling && mi >= GateFor(raw)) ++raw;
+        // Owner 2026-12-31: enemy non-heavy T3 seen before our first gantry: its own gate (metal and energy) opens it too
+        const bool answer = TechT3Answer::GateOpen();
+        if (answer && raw == 0 && ceiling > 0) raw = 1;
         if (raw > highWater) {
             highWater = raw;
             aiTerrainMgr.SetLayoutInt(TargetKey, highWater);
@@ -927,7 +938,7 @@ namespace TechGantryScale {
         const bool blocked = TechChain::NukeRush() || TechChain::nukeFundingSilo >= 0;
         // Owner 2026-11-19: the next order needs its gate right now (no drop share); the
         // high-water target only keeps the cap from falling, it never cancels work.
-        const bool open = have < ceiling && energyOk && !blocked && mi >= GateFor(have);
+        const bool open = have < ceiling && !blocked && ((energyOk && mi >= GateFor(have)) || (answer && have == 0));
         // owner 2026-12-27: the LRPC blocks and the lolcannon come before the third gantry
         const bool held = SitePriority::HoldsNext(have);
         openButHeld = open && held;
@@ -939,7 +950,7 @@ namespace TechGantryScale {
         // (the t3rush plan's first gantry at GantryScaleFirstMetalT3Rush too: played, its order comes from
         // gantry.scale at +175 before the chain's earlygantry step asks)
         const bool newPrebuild = share > 0.0f && !due && !held && !blocked && energyOk && have < ceiling;
-        const float prebuildAt = share * GateFor(have);
+        const float prebuildAt = have == 0 && TechT3Answer::NearGate() ? AiMin(mi, share * GateFor(have)) : share * GateFor(have);
         if (newPrebuild && mi >= prebuildAt && !prebuild)
             GenericHelpers::LogUtil("[TECH][GantryScale] prebuild due: mi=" + int(mi) + " >= " + int(prebuildAt) + " (have=" + have + ")", 1);
         prebuild = newPrebuild && mi >= prebuildAt;
@@ -1108,6 +1119,8 @@ namespace TechGantryCrew {
         return TechGantryScale::Due() && TechGantryScale::dueSince >= 0
             && ai.frame - TechGantryScale::dueSince >= seconds * SECOND;
     }
+    // Owner 2026-12-31: with enemy T3 out the first free one is taken at once
+    int ClaimSeconds() { return TechT3Answer::Active() ? 0 : Global::RoleSettings::Tech::GantryCrewClaimSeconds; }
     // A T2 constructor (land or air) that can build our land gantry. Air ones count too (played s2 11-17: a
     // TECH with 60 armaca and no free armack); the two D-107 dedicated air constructors never.
     bool IsT2Builder(CCircuitUnit@ u) {
@@ -1264,7 +1277,7 @@ namespace TechGantryCrew {
             // our recruit (the kind the lab builds for us, while the order is pending) joins at its first ask;
             // a T2 air constructor never passes donation.as OnConstructorBuilt, where ClaimOnBuilt sits
             const bool ours = recruitFrame >= 0 && TechGantryScale::Due() && u.circuitDef.GetName() == recruitName;
-            if (!(ours || airNow || DueFor(Global::RoleSettings::Tech::GantryCrewClaimSeconds)) || !IsT2Builder(u) || OwnedElsewhere(u)
+            if (!(ours || airNow || DueFor(ClaimSeconds())) || !IsT2Builder(u) || OwnedElsewhere(u)
                 || Steered(u.task) || OnFrame(u)) return null;
             Claim(u, ours ? "built for it" : airNow ? "a free T2 air constructor at its ask" : "a free T2 constructor at its ask");
         }

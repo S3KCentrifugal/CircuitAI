@@ -360,6 +360,29 @@ namespace BattleSquads {
             + seen + ")", 1);
     }
 
+    // Owner 2026-12-31 (TECH's answer to enemy T3): the squad walks, and keeps, the FRONT lane nearest `seen` (the last
+    // enemy T3 sighted) that its members can join by land; with none, the lane nearest it. O(lanes x lane points), once per launch.
+    void TrackLaneSeen(int squad, const AIFloat3 &in pos, const AIFloat3 &in seen) {
+        const array<int>@ teams = CoverageLanes::LaneTeams();
+        int best = -1; float bestOff = 1e30f;
+        for (uint t = 0; teams !is null && t < teams.length(); ++t) {
+            array<AIFloat3>@ path = CoverageLanes::LaneOf(teams[t]);
+            if (path is null || path.length() == 0) continue;
+            float off, at, straight;
+            CoverageLanes::Progress(path, seen, off);
+            if (off >= bestOff || LaneJoin(squad, path, pos, at, straight) == -1.0f) continue;
+            bestOff = off; best = teams[t];
+        }
+        if (best < 0) { TrackNearestLane(squad, pos); return; }
+        Track(squad, pos);
+        const int i = ids.find(squad);
+        if (i < 0) return;
+        homeTeams[uint(i)] = best; laneTeams[uint(i)] = best;
+        KeepLane(squad);
+        GenericHelpers::LogUtil("[BattleSquads] squad " + squad + " keeps team " + best + "'s lane: nearest (" + int(bestOff)
+            + " elmos) the enemy T3 last seen at (" + int(seen.x) + ", " + int(seen.z) + ")", 1);
+    }
+
     void Untrack(uint i) {
         const int sw = splitWatch.find(ids[i]);
         if (sw >= 0) { splitWatch.removeAt(uint(sw)); splitNext.removeAt(uint(sw)); }
