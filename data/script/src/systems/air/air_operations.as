@@ -64,11 +64,16 @@ namespace AirOperations {
         // Admission and transfer share this predicate. A fighter covering a
         // ground incident is absent from the wall ledger, but still available
         // to escort. One linear census per planning attempt, no order emission.
+        // Reads the fighter types only: walking every owned unit grew with the whole base.
         float result = 0;
-        array<Id>@ ids = ai.GetOwnedUnitIds();
-        for (uint i = 0; i < ids.length(); ++i) {
-            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (CanEscort(u, built)) result += value ? u.circuitDef.costM : 1.0f;
+        AirScreen::LoadFighters();
+        array<Id> ids;
+        for (uint t = 0; t < AirScreen::fighterTypes.length(); ++t) {
+            CCircuitDef@ type = AirScreen::fighterTypes[t];
+            if (type.count <= 0) continue;
+            ai.GetOwnedUnitIdsForDef(type, ids);
+            for (uint i = 0; i < ids.length(); ++i)
+                if (CanEscort(ai.GetTeamUnit(ids[i]), built)) result += value ? type.costM : 1.0f;
         }
         return result;
     }

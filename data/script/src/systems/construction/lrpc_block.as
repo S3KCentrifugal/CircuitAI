@@ -1430,10 +1430,10 @@ namespace LrpcBlock {
         CCircuitDef@ d = Def(g);
         if (d is null || site.x < 0.0f) return;
         const float r = Global::LrpcBlock::CountRadius;
-        array<Id>@ ids = ai.GetOwnedUnitIds();
+        array<Id> ids; ai.GetOwnedUnitIdsForDef(d, ids);
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (u is null || u.circuitDef !is d || MapHelpers::SqDist(u.GetPos(ai.frame), site) > r * r) continue;
+            if (u is null || MapHelpers::SqDist(u.GetPos(ai.frame), site) > r * r) continue;
             ++all;
             if (u.GetBuildProgress() >= 1.0f) ++done;
         }

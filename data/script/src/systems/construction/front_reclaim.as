@@ -214,11 +214,8 @@ namespace FrontReclaim {
         const string converter = UnitHelpers::GetEnergyConverterNameForSide(side);
         const string fusion = UnitHelpers::GetFusionNameForSide(side);
         array<Id>@ ids = ai.GetOwnedUnitIds();
-        array<AIFloat3> labs;
-        for (uint i = 0; i < ids.length(); ++i) {
-            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (u !is null && u.circuitDef !is null && IsFactoryName(u.circuitDef.GetName())) labs.insertLast(u.GetPos(ai.frame));
-        }
+        array<AIFloat3> labs;      // read when the first candidate needs it
+        bool labsRead = false;
         // T2 constructors take only the structures on a factory path; the rest is T1 constructors' work
         const bool t2Worker = Team::IsT2Constructor(worker.circuitDef);
         const AIFloat3 wp = worker.GetPos(ai.frame);
@@ -243,6 +240,14 @@ namespace FrontReclaim {
             if (fusions && n == fusion && FrontEcoPad::IsPadFusion(u.id)) rank = -1;   // owner 2026-12-02: the pad's fusions first
             else if (n != fusion && Team::AllyPaths::OnPath(p, half)) rank = 0;
             else {
+                if (!labsRead) {
+                    labsRead = true;
+                    for (uint k = 0; k < ids.length(); ++k) {
+                        CCircuitUnit@ lab = ai.GetTeamUnit(ids[k]);
+                        if (lab !is null && lab.circuitDef !is null && !lab.circuitDef.IsMobile()
+                            && IsFactoryName(lab.circuitDef.GetName())) labs.insertLast(lab.GetPos(ai.frame));
+                    }
+                }
                 float toLab = 1e30f;
                 for (uint l = 0; l < labs.length(); ++l) toLab = AiMin(toLab, MapHelpers::SqDist(labs[l], p));
                 if (toLab <= nearLab * nearLab) { rank = 1; score = toLab; }

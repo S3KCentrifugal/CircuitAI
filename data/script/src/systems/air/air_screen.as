@@ -10,17 +10,28 @@ namespace AirScreen {
     bool responding=false, changed=true;
     bool suspectConfigured=false;
     dictionary suspectLogged;
-    dictionary fighterDefs;
-    bool IsFighter(const CCircuitDef@ d)
+    array<bool> fighterDefs;             // by unit def id
+    array<CCircuitDef@> fighterTypes;    // the same types as a list
+    void LoadFighters()
     {
-        if (d is null) return false;
         if (fighterDefs.isEmpty()) {
+            fighterDefs.resize(uint(ai.GetDefCount()) + 1);
+            for (uint i = 0; i < fighterDefs.length(); ++i) fighterDefs[i] = false;
             array<string> names = UnitHelpers::GetAllT2Fighters();
             const array<string> basic = {"armfig", "corveng", "legfig", "armsfig", "corsfig", "legspfighter"};
             for (uint i = 0; i < basic.length(); ++i) names.insertLast(basic[i]);
-            for (uint i = 0; i < names.length(); ++i) fighterDefs.set(names[i], true);
+            for (uint i = 0; i < names.length(); ++i) {
+                CCircuitDef@ f = ai.GetCircuitDef(names[i]);
+                if (f is null || uint(f.id) >= fighterDefs.length() || fighterDefs[uint(f.id)]) continue;
+                fighterDefs[uint(f.id)] = true; fighterTypes.insertLast(f);
+            }
         }
-        return fighterDefs.exists(d.GetName());
+    }
+    bool IsFighter(const CCircuitDef@ d)
+    {
+        if (d is null) return false;
+        LoadFighters();
+        return uint(d.id) < fighterDefs.length() && fighterDefs[uint(d.id)];
     }
     AIFloat3 Clamp(const AIFloat3 &in p) {
         return AIFloat3(AiMax(128.0f,AiMin(float(AiTerrainWidth())-128.0f,p.x)),0,AiMax(128.0f,AiMin(float(AiTerrainHeight())-128.0f,p.z)));
