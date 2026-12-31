@@ -252,11 +252,11 @@ namespace FrontLayout {
                 aiTerrainMgr.SetLayoutInt(key+".adopted_nano",group);
                 break;
             }
-            ReplaceAntiNukePad(factory);   // after the turrets: they keep first pick of the room
         }
         aiTerrainMgr.SetLayoutInt(key+".unit",factory.id);
         OwnSupportAdmission();
         GenericHelpers::LogUtil("[FrontLayout] factory adopted tier="+tier+" unit="+factory.id+" planned="+planned,1);
+        ReplaceAntiNukePad(factory);   // after the turrets: they keep first pick of the room
     }
 
     int ReservePocket(const string& in name, const AIFloat3& in seed, int facing) {
@@ -287,10 +287,11 @@ namespace FrontLayout {
         aiTerrainMgr.SetLayoutInt(ROOT+".antinuke_slot",slot);
     }
 
-    // A factory stood off its plan and the pockets went with the plan: a new antinuke pad right away, while the
+    // No antinuke pad when a factory stands (no pocket fitted at the start, or the factory stood off its plan and
+    // the pockets went with the plan): a new one right away, while the
     // base still has room (2026-12-30: four of six FRONTs had a T2 lab off its plan, and two of those found no site at 37 min). Nearest first
-    // round the start, on the side away from the enemy, clear of the actual factory's blast. Once per moved
-    // factory: at most 5 rings x 16 spokes.
+    // round the start, on the side away from the enemy, clear of the actual factory's blast. Once per adopted
+    // factory at most, 5 rings x 16 spokes.
     void ReplaceAntiNukePad(CCircuitUnit@ factory) {
         const string name=UnitHelpers::GetAntiNukeNameForSide(Global::AISettings::Side);
         CCircuitDef@ def=ai.GetCircuitDef(name);
@@ -311,11 +312,11 @@ namespace FrontLayout {
                 Global::RoleSettings::Front::FactoryUtilityBlastMargin);
             if(slot<0) continue;
             SetAntiNukeSlot(name,slot);
-            GenericHelpers::LogUtil("[FrontLayout] utility="+name+" slot="+slot+" moved to "+int(p.x)+","+int(p.z)+" (factory off its plan)",1);
+            GenericHelpers::LogUtil("[FrontLayout] utility="+name+" slot="+slot+" moved to "+int(p.x)+","+int(p.z)+"",1);
             return;
         }
         SetAntiNukeSlot(name,-1);
-        GenericHelpers::LogUtil("[FrontLayout] no room for a new antinuke pad (factory off its plan)",1);
+        GenericHelpers::LogUtil("[FrontLayout] no room for a new antinuke pad",1);
     }
 
     void ReserveUtilities(const string& in side, const AIFloat3& in rear, int facing) {
