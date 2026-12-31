@@ -100,7 +100,7 @@ namespace Tech {
             bool ReactorRecovery = true;
             float ReactorRecoveryPlantEnergyIncome = 200.0f;   // lowest energy income of 10 s a T2 plant is ordered at when no T2 constructor is left
             float ReactorRecoverySolarEnergyIncome = 600.0f;   // solars are built up to this energy income while no fusion stands
-            float ReactorRecoveryDryEnergyIncome = 1500.0f;     // and up to this one while the energy bank is empty and metal is banked
+            float ReactorRecoveryDryEnergyIncome = 1500.0f;     // and up to this one while the energy bank is under 30 % and metal is banked
             int ReactorRecoveryPlantForceSeconds = 10;   // no free constructor for this long: one leaves its frame for the T2 plant
             int ReactorRecoverySolars = 6;               // solars ordered or going up at once
             int ReactorRecoveryFusionTurrets = 3;        // turrets in reach of the fusion before the metal is kept for it
