@@ -41,7 +41,7 @@ namespace Global { namespace MobileAntiNuke {
         int OfferSeconds = 4;
         int DeliverSeconds = 480;       // from the donor's start of it
         // Not started this long after the acceptance: the other FRONTs are asked too, and one of them takes over
-        // (owner 2026-12-30: the only limit was the 480 s above).
+        // (2026-12-30: the only limit was the 480 s above).
         int StartSeconds = 60;
         int RetrySeconds = 60;
         // A FRONT that has no lab yet waits this long before asking (its T2 lab may be on the way).

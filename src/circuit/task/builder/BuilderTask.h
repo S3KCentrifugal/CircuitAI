@@ -18,6 +18,7 @@
 
 namespace circuit {
 
+class CCircuitAI;
 class CCircuitDef;
 class CAllyUnit;
 class CTerrainManager;

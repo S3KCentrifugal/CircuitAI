@@ -63,7 +63,7 @@ namespace SiloAntiNukes {
         float SearchStep = 128.0f;
         int MaxTries = 12;
         int RetrySeconds = 20;
-        int RetryMaxSeconds = 60;       // owner 2026-12-30: was 160
+        int RetryMaxSeconds = 60;       // 2026-12-30: was 160
         // An order that ended without a frame parks its slot this long, doubling to the max (owner
         // 2026-12-30: was 120 s for the first refusal; other slots and sites are tried meanwhile).
         int SlotBackoffSeconds = 20;

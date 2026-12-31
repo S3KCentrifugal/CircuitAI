@@ -496,8 +496,8 @@ namespace SiloAntiNukes {
             && ai.DefenceSiteAllowed(b, d, aiTerrainMgr.GetReservationPos(slots[s]));
     }
 
-    // Slot 0: the pad FrontLayout reserved for our antinuke at the start of the game (owner 2026-12-30: three of
-    // six FRONTs had no room left for one at 37 min while that pad stood empty). Still free, for this antinuke.
+    // Slot 0: the pad FrontLayout reserved for our antinuke at the start of the game (2026-12-30: three of
+    // six FRONTs found no room for one at 37 min, and nothing had ever used that pad). Still free, for this antinuke.
     void AdoptHomePad(CCircuitDef@ d)
     {
         if (padTaken || slots.length() > 0) return;
@@ -570,7 +570,7 @@ namespace SiloAntiNukes {
                     if (laneD < own) score += 2.0f * Global::SiloAntiNukes::LanePenalty;
                     if (laneD < own + Global::SiloAntiNukes::LaneClear) score += Global::SiloAntiNukes::LanePenalty;
                     if (!aiTerrainMgr.CanReachAt(u, c, u.circuitDef.GetBuildDistance() + halfAcross)) { ++unreachable; continue; }
-                    // owner 2026-12-30: the builder task's own test (threat, enemy porc), or its order dies at once
+                    // 2026-12-30: the builder task's own test (threat, enemy porc), or its order dies at once
                     if (!ai.DefenceSiteAllowed(u, d, c)) { ++unsafe; continue; }
                     if (!aiTerrainMgr.CanReserveArea(c, f, halfAcross, halfAlong)) { ++refused; continue; }
                     array<AIFloat3>@ at = SlotsAt(c, f, cols, rows, w, dep);

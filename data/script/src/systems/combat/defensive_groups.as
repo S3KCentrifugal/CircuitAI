@@ -1588,7 +1588,7 @@ namespace DefensiveGroups {
         }
         return null;
     }
-    // Owner 2026-12-30: a Commander Intercept (or dive restock) fed from this lab, or a raid still short of chasers:
+    // 2026-12-30: a Commander Intercept (or dive restock) fed from this lab, or a raid still short of chasers:
     // these stay ahead of the first mobile antinuke (MobileAntiNuke::UrgentTask). O(operations).
     bool LabNeededNow(CCircuitUnit@ f) {
         if (!Enabled() || f is null || f.circuitDef is null) return false;

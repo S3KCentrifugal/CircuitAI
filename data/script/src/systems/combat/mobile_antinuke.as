@@ -51,7 +51,7 @@
 // already owes (its own first one included): the least busy donor wins, then the nearest. No delivery in
 // DeliverSeconds: cancel, skip that donor 3 x RetrySeconds, ask again. Log [MobileAntiNuke].
 //
-// Slow donor (owner 2026-12-30, Kolmogorov: one lab owed two allies and built neither in 8 min): the donor says
+// Slow donor (2026-12-30, Kolmogorov: one lab owed two allies and built neither in 8 min): the donor says
 // barbmabm|started|<token> when its lab takes the order (|stopped| when that order dies). Not started StartSeconds
 // after the acceptance: we ask again while keeping the promise, and change donor only when another one offers. One
 // already being built is never given up, and a donor told too late keeps the antinuke for itself.
@@ -466,7 +466,7 @@ namespace MobileAntiNuke {
     }
 
     // Our first one and those promised to allies: ahead of fort launchers, Brush Guard and the artillery screen,
-    // behind a Commander Intercept or a raid still short of chasers (owner 2026-12-30; Factory::AiMakeTask).
+    // behind a Commander Intercept or a raid still short of chasers (2026-12-30; Factory::AiMakeTask).
     IUnitTask@ UrgentTask(CCircuitUnit@ factory)
     {
         if (!Active() || factory is null || factory.circuitDef is null) return null;

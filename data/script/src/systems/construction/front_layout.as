@@ -276,7 +276,7 @@ namespace FrontLayout {
         return -1;
     }
 
-    // The antinuke pad, for systems/construction/silo_antinukes.as (owner 2026-12-30). -1: none, or not for def.
+    // The antinuke pad, for systems/construction/silo_antinukes.as (2026-12-30). -1: none, or not for def.
     int AntiNukeSlot(const CCircuitDef@ def) {
         if(def is null || aiTerrainMgr.GetLayoutInt(ROOT+".antinuke_def",-1)!=int(def.id)) return -1;
         return aiTerrainMgr.GetLayoutInt(ROOT+".antinuke_slot",-1);
@@ -288,7 +288,7 @@ namespace FrontLayout {
     }
 
     // A factory stood off its plan and the pockets went with the plan: a new antinuke pad right away, while the
-    // base still has room (owner 2026-12-30: no FRONT whose lab moved had a site left at 37 min). Nearest first
+    // base still has room (2026-12-30: four of six FRONTs had a T2 lab off its plan, and two of those found no site at 37 min). Nearest first
     // round the start, on the side away from the enemy, clear of the actual factory's blast. Once per moved
     // factory: at most 5 rings x 16 spokes.
     void ReplaceAntiNukePad(CCircuitUnit@ factory) {
