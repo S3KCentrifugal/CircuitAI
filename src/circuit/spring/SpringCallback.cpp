@@ -72,6 +72,15 @@ const std::vector<Unit*>& COOAICallback::GetFriendlyUnits()
 	return units;
 }
 
+const std::vector<int>& COOAICallback::GetFriendlyUnitIds()
+{
+	const auto result = queriedUnitIds.Read(MAX_UNITS, [&](int* output, int capacity) {
+		return sAICallback->getFriendlyUnits(skirmishAIId, output, capacity);
+	});
+	unitIds.assign(result.begin(), result.end());
+	return unitIds;
+}
+
 const std::vector<Unit*>& COOAICallback::GetFriendlyUnitsIn(const AIFloat3& pos, float radius, bool spherical)
 {
 	float pos_posF3[3];

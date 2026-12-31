@@ -31,8 +31,11 @@
 #include "unit/enemy/ArtyField.h"
 #include "Log.h"
 
+#include <algorithm>
+
 #include "AIFloat3.h"
 #include "Team.h"
+#include "WrappUnit.h"
 
 namespace circuit {
 
@@ -140,6 +143,8 @@ void CAllyTeam::Release()
 		delete kv.second;
 	}
 	friendlyUnits.clear();
+	friendlyIds.clear();
+	friendlyDefsOwner = nullptr;
 	friendlyStructures.clear();
 	friendlyStructuresReady=false;
 
@@ -194,29 +199,66 @@ void CAllyTeam::UpdateFriendlyUnits()
 		return;
 	}
 
-	for (auto& kv : friendlyUnits) {
-		delete kv.second;
+	// Perf 2026-12-30: this ran as delete-all + new-all for every allied unit on nearly every frame (~5% of all AI
+	// CPU time in an 8v8, growing with the unit count). A unit that is still there keeps its object: only births and
+	// deaths touch the map, and a frame with neither costs one id list and one comparison.
+	if (friendlyDefsOwner != circuit) {
+		// the definitions belong to the authority: a new one starts from an empty list
+		for (auto& kv : friendlyUnits) {
+			delete kv.second;
+		}
+		friendlyUnits.clear();
+		friendlyIds.clear();
+		friendlyStructures.clear();
+		friendlyStructuresReady = false;
+		friendlyDefsOwner = circuit;
 	}
-	friendlyUnits.clear();
-	friendlyStructures.clear();
-	friendlyStructuresReady=false;
 	COOAICallback* clb = circuit->GetCallback();
-	const std::vector<Unit*>& units = clb->GetFriendlyUnits();
-	if (!reclaimMarks.empty()) {
-		// Drop marks on units that no longer exist: ids are reused by the engine.
-		std::unordered_set<int> alive;
-		for (Unit* u : units) {
-			alive.insert(u->GetUnitId());
+	const auto add = [&](int unitId) {
+		return new CAllyUnit(unitId, WrappUnit::GetInstance(circuit->GetSkirmishAIId(), unitId),
+				circuit->GetCircuitDef(clb->Unit_GetDefId(unitId)));
+	};
+	const std::vector<int>& units = clb->GetFriendlyUnitIds();
+	if (units != friendlyIds) {
+		friendlyIds = units;
+		friendlyIdsSorted = units;
+		std::sort(friendlyIdsSorted.begin(), friendlyIdsSorted.end());
+		auto have = friendlyUnits.begin();
+		for (const int unitId : friendlyIdsSorted) {
+			while ((have != friendlyUnits.end()) && (have->first < unitId)) {
+				delete have->second;
+				have = friendlyUnits.erase(have);
+			}
+			if ((have != friendlyUnits.end()) && (have->first == unitId)) {
+				++have;
+			} else {
+				friendlyUnits.emplace_hint(have, unitId, add(unitId));
+			}
 		}
+		while (have != friendlyUnits.end()) {
+			delete have->second;
+			have = friendlyUnits.erase(have);
+		}
+		friendlyStructures.clear();
+		friendlyStructuresReady = false;
+		// Drop marks on units that no longer exist: ids are reused by the engine.
 		for (auto it = reclaimMarks.begin(); it != reclaimMarks.end();) {
-			it = (alive.find(it->first) == alive.end()) ? reclaimMarks.erase(it) : std::next(it);
+			it = (friendlyUnits.find(it->first) == friendlyUnits.end()) ? reclaimMarks.erase(it) : std::next(it);
 		}
 	}
-	for (Unit* u : units) {
-		int unitId = u->GetUnitId();
-		CCircuitDef::Id unitDefId = clb->Unit_GetDefId(unitId);
-		CAllyUnit* unit = new CAllyUnit(unitId, u, circuit->GetCircuitDef(unitDefId));
-		friendlyUnits[unitId] = unit;
+	// The engine reuses the ids of dead units, long after the death as a rule. Should one come back as another unit
+	// between two refreshes, this finds it: every unit's definition is read again once in DEF_CHECKS refreshes.
+	constexpr int DEF_CHECKS = 30;
+	friendlyDefCheck = (friendlyDefCheck + 1) % DEF_CHECKS;
+	for (size_t i = friendlyDefCheck; i < friendlyIds.size(); i += DEF_CHECKS) {
+		const auto it = friendlyUnits.find(friendlyIds[i]);
+		if (it == friendlyUnits.end()) continue;
+		CCircuitDef* cdef = circuit->GetCircuitDef(clb->Unit_GetDefId(it->first));
+		if (it->second->GetCircuitDef() == cdef) continue;
+		delete it->second;
+		it->second = add(it->first);
+		friendlyStructures.clear();
+		friendlyStructuresReady = false;
 	}
 	lastUpdate = circuit->GetLastFrame();
 	const auto alive = [this](int id) { return friendlyUnits.find(id) != friendlyUnits.end(); };

@@ -258,6 +258,10 @@ private:
 	int resignSize;
 	int lastUpdate;
 	AllyUnits friendlyUnits;  // owner
+	std::vector<int> friendlyIds;       // the engine's list at the last refresh, in the engine's order
+	std::vector<int> friendlyIdsSorted; // scratch of UpdateFriendlyUnits
+	CCircuitAI* friendlyDefsOwner = nullptr;  // the AI whose CCircuitDefs friendlyUnits point to
+	int friendlyDefCheck = 0;           // rolling start of the unit def re-check
 	std::unordered_map<int, int> finishedCounts;  // D-493: def id -> finished allied units
 	int finishedCountsFrame = -1;                 // the refresh they were counted at
 	AllyStructures friendlyStructures; // borrowed ordered subset, storage reused
