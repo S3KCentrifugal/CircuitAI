@@ -69,6 +69,8 @@ IUnitTask* CCommanderController::LadderWork(CCircuitUnit* unit,State& s,int kind
         case WORK_REPAIR_UNITS: return RepairWork(unit,s,false,work,frame);
         case WORK_REPAIR_COMBAT: return RepairWork(unit,s,false,std::max(1.f,unit->GetCircuitDef()->GetBuildDistance()-32.f),frame,true);
         case WORK_RECLAIM: return ReclaimWork(unit,s,work,frame);
+        case WORK_HELP: return HelpWork(unit,s,frame);
+        case WORK_REPAIR_NEAR: return RepairNearWork(unit,s,frame);
         case WORK_RADAR: return RadarWork(unit,s,buildDef,frame);
         case WORK_MEX: {
             // Any open metal spot in the work radius (LOS), wherever the

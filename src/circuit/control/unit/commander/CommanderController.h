@@ -34,7 +34,7 @@
 #include <vector>
 
 namespace circuit {
-class CCircuitAI; class CCircuitUnit; class CCircuitDef; class IUnitTask; class IBuilderTask;
+class CCircuitAI; class CCircuitUnit; class CAllyUnit; class CCircuitDef; class IUnitTask; class IBuilderTask;
 
 // Values are logged as integers; append new modes only.
 enum class CommanderMode { SUPPORT,ASSESS,APPROACH,ALIGN,PENDING,ESCAPE,RECOVER,FALLBACK };
@@ -189,6 +189,7 @@ struct CommanderWorkState : commander::WorkIdentity<IUnitTask> {
     int lineUntil=-1,lineRetry=0,lineYield=-10000,radarFrame=-10000,lineOutside=-1;
     int reclaimNext=0,idleLogNext=0,idleReason=-1;
     int assistBreakNext=0; // D-490: next frame the energy assist break may run
+    int helpNext=0; // owner 2026-12-30: next frame a walking or holding commander looks for nearby work
     int assistClosedUntil=0; // D-493: assist offers stay closed until this frame after a break
     // D-493: where the commander's recent tasks came from (CommanderTaskOrigin.h),
     // a small ring of task addresses (compared, never dereferenced), retired in
@@ -537,6 +538,11 @@ struct CommanderFrontConfig {
     float workers=2;
     float distance=1600,standoff=650,radius=500,threat=3;
     float repairCombat=0;
+    // Owner 2026-12-30 (CommanderHelp.cpp): with nothing of its own to build the
+    // commander helps a frame one of our mobile constructors is on (help), then
+    // repairs damaged friendlies (repairNear), out to helpRadius from itself.
+    // helpSeconds: how often a walking or holding commander looks for such work.
+    float help=0,repairNear=0,helpRadius=500,helpSeconds=2;
     float solarIncome=0,solarStorage=.2f,solarRadius=300,solarDef=-1;
     float solarMaxIncome=0; // hard ceiling for new solar offers; 0 disables the ceiling
     // D-490: solarStall>0 also offers the emergency solar while energy stalls
@@ -715,6 +721,7 @@ public:
     // commander and the site lies outside every allowed jammer disc.
     bool JamLeashBlocks(CCircuitUnit* unit,const springai::AIFloat3& site) const;
     bool CanResumeFrontTask(CCircuitUnit* unit, IUnitTask* task) const;
+    bool IsHelpWork(CCircuitUnit* unit,const IUnitTask* task) const; // owner 2026-12-30, CommanderHelp.cpp
     // D-490: true when IBuilderTask::Reevaluate must not re-ask the policy for
     // this FRONT commander, because the task is its own construction.
     bool KeepsOwnConstruction(CCircuitUnit* unit,IUnitTask* task) const;
@@ -1228,7 +1235,15 @@ private:
     enum WorkKind { WORK_ASSIST=0,WORK_LINE=5,WORK_REPAIR_DEFENCE=6,WORK_REPAIR_UNITS=7,WORK_RECLAIM=8,
         WORK_TIMED=9,WORK_RADAR=10,WORK_FACTORY=11,WORK_BASE=12,WORK_MEX=13,WORK_ADVANCE=14,WORK_HOLD=15,
         WORK_MEX_LANE=16, WORK_TERRITORY_LINE=17, WORK_MEX_DEFENCE=18, WORK_GROUP_ASSIST=20, WORK_REPAIR_COMBAT=21, WORK_SOLAR=22,
-        WORK_ADOPTED=23 }; // 23: pending-all AdoptFrontWork (ghost radar), never offered by the ladder
+        WORK_ADOPTED=23, // pending-all AdoptFrontWork (ghost radar), never offered by the ladder
+        WORK_HELP=24,WORK_REPAIR_NEAR=25 }; // owner 2026-12-30 (CommanderHelp.cpp)
+    // Owner 2026-12-30: help a constructor's frame nearby, else repair what is damaged nearby.
+    IUnitTask* HelpWork(CCircuitUnit* unit,const State& state,int frame);
+    IUnitTask* RepairNearWork(CCircuitUnit* unit,const State& state,int frame);
+    bool HelpSiteAllowed(CCircuitUnit* unit,const springai::AIFloat3& site) const;
+    IUnitTask* NearbyWork(CCircuitUnit* unit,State& state,int frame);
+    CAllyUnit* FrameOf(CCircuitUnit* worker) const;
+    void HelpTrace(CCircuitUnit* unit,const State& state,int frame);
     // D-490 (CommanderAssist.cpp): own construction against assisting, and the low-energy break.
     bool IsOwnConstruction(CCircuitUnit* unit,IUnitTask* task) const;
     bool IsAssisting(CCircuitUnit* unit,IUnitTask* task) const;

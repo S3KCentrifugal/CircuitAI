@@ -331,6 +331,7 @@ IUnitTask* CCommanderController::FrontWork(CCircuitUnit* unit,int kind,CCircuitD
         // created for other builders, which keep them.
         if(auto* build=dynamic_cast<IBuilderTask*>(task);build && !FallbackActive(s,frame)
             && kind!=WORK_MEX_DEFENCE && kind!=WORK_TERRITORY_LINE && kind!=WORK_REPAIR_COMBAT && kind!=WORK_MEX_LANE
+            && kind!=WORK_HELP && kind!=WORK_REPAIR_NEAR // own window: HelpSiteAllowed
             && ai->GetBattle()->GetFrontLaneLength()>0.f
             && ai->GetBattle()->GetFrontLaneDistance(build->GetPosition())>ai->GetBattle()->GetFrontLaneWidth()
                 +(cfg->front.laneMargin>0?cfg->front.laneMargin:unit->GetCircuitDef()->GetBuildDistance())) {
@@ -339,6 +340,7 @@ IUnitTask* CCommanderController::FrontWork(CCircuitUnit* unit,int kind,CCircuitD
         if(auto* build=dynamic_cast<IBuilderTask*>(task); build && cfg->front.persistent>0
             && !FallbackActive(s,frame) && ai->GetBattle()->GetFrontLaneLength()>0.f
             && kind!=WORK_MEX_DEFENCE && kind!=WORK_TERRITORY_LINE && kind!=WORK_REPAIR_COMBAT && kind!=WORK_MEX_LANE
+            && kind!=WORK_HELP && kind!=WORK_REPAIR_NEAR // own window: HelpSiteAllowed
             && ai->GetBattle()->GetFrontLaneProgress(build->GetPosition())
                 <ai->GetBattle()->GetFrontLaneProgress(unit->GetPos(frame))-cfg->front.workBehind)
             task=nullptr; // decline shared work; never abort another builder's task
@@ -355,7 +357,7 @@ IUnitTask* CCommanderController::FrontWork(CCircuitUnit* unit,int kind,CCircuitD
             s.front.fortifyNextProgress=ai->GetBattle()->GetFrontLaneProgress(unit->GetPos(frame))+cfg->front.fortifyAdvance;
         s.work.task=task; s.work.kind=kind; s.work.reach=0; s.work.held=FallbackActive(s,frame); s.work.boundary=s.fallback.boundary;
         // D-493: the assist rungs (assist, factory, base) hand out assists; every other rung, own work.
-        s.work.NoteOrigin(task,(kind==WORK_ASSIST || kind==WORK_FACTORY || kind==WORK_BASE)
+        s.work.NoteOrigin(task,(kind==WORK_ASSIST || kind==WORK_FACTORY || kind==WORK_BASE || kind==WORK_HELP)
             ?commander::TaskOrigin::Assist:commander::TaskOrigin::Ladder);
         if(task) ai->LOG("[CommanderWork] unit=%i work=%i task=%i",unit->GetId(),kind,
             task->GetType()==IUnitTask::Type::BUILDER?int(static_cast<IBuilderTask*>(task)->GetBuildType()):-1);

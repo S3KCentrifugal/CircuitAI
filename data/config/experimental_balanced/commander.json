@@ -320,6 +320,11 @@
 		"front_lane_margin": 150, "front_hold_seconds": 10, "front_standoff": 650, "front_radius": 500, "front_threat": 3,
 		"advance_roles": "FRONT,TACTICAL",
 		"front_repair_combat": 1,
+		// Owner 2026-12-30: with nothing of its own to build, the FRONT commander helps
+		// a frame one of our mobile constructors (T1 or T2) is building within
+		// front_help_radius of it, then repairs damaged friendlies there. Safety,
+		// retreat, cloak, D-gun and combat come first, as for all front work.
+		"front_help": 1, "front_repair_near": 1, "front_help_radius": 500, "front_help_seconds": 2,
 		"front_solar_income": 400, "front_solar_storage": 0.2, "front_solar_radius": 300,
 		// Hard ceiling, including stalls; an already started solar still finishes.
 		"front_solar_max_income": 1000,
@@ -333,7 +338,7 @@
 		// only while the enemy statics in reach outnumber them, so it moves forward with
 		// the front. Fire control is the artillery controller's (behaviour.json, D-493).
 		"artillery_local_max": 2, "artillery_local_radius": 700,
-		"front_ladder": "repair_combat,mex_defence,mex_lane,commander_group,territory_line,radar_ghost,advance,reclaim,hold",
+		"front_ladder": "repair_combat,mex_defence,mex_lane,commander_group,territory_line,radar_ghost,help,repair_near,advance,reclaim,hold",
 		// D-357 corridor mex sweep: spots within half-width + front_mex_reach (0: build
 		// distance) of the lane, front_mex_behind behind to front_mex_ahead ahead of the
 		// commander, en route every front_mex_seconds; enemy extractors there are

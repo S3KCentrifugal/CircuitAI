@@ -313,6 +313,10 @@ namespace CommanderCombat {
             Option("front_threat",Global::Commander::FrontThreat);
             Option("front_recovery",Global::Commander::FrontRecovery?1.f:0.f);
             Option("front_repair_combat",0.f);
+            Option("front_help",0.f);                 // owner 2026-12-30: help a constructor's frame nearby (rung "help")
+            Option("front_repair_near",0.f);          // owner 2026-12-30: repair damaged friendlies nearby (rung "repair_near")
+            Option("front_help_radius",500.f);
+            Option("front_help_seconds",2.f);
             Option("front_solar_income",0.f);
             Option("front_solar_max_income",0.f);
             Option("front_solar_storage",.2f);

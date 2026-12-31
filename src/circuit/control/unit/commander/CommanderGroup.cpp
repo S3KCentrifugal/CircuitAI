@@ -167,7 +167,8 @@ bool CCommanderController::CanResumeFrontTask(CCircuitUnit* unit,IUnitTask* task
     Bind bound(this,PresetOfUnit(unit?unit->GetId():-1)); // D-388: this unit's preset
     if(!GroupTaskFunded(task)) return false;
     // Owner 2026-12-29: an order under the guns it just fled is not resumed.
-    if(auto* order=dynamic_cast<IBuilderTask*>(task); order && RetreatSiteBlocked(unit,order->GetPosition())) return false;
+    if(auto* order=dynamic_cast<IBuilderTask*>(task); order && !IsHelpWork(unit,order)
+        && RetreatSiteBlocked(unit,order->GetPosition())) return false;
     if(!role.frontDuty || !role.frontReady || cfg->front.persistent<=0) return true;
     if(HealthRetreat(unit) || EnergyRetreat(unit)) return false;
     // pending-all ghost radar: an adopted task (AdoptFrontWork) is kept out to
@@ -183,6 +184,19 @@ bool CCommanderController::CanResumeFrontTask(CCircuitUnit* unit,IUnitTask* task
         auto* target=ai->GetFriendlyUnit(repair->GetTargetId());
         return target && target->GetPos(ai->GetLastFrame()).SqDistance(unit->GetPos(ai->GetLastFrame()))
             <=SQUARE(unit->GetCircuitDef()->GetBuildDistance());
+    }
+    // Owner 2026-12-30: help and nearby repairs the commander chose itself are kept
+    // while their target stays inside the radius they were chosen in and safe.
+    if(const auto* own=states.Find(unit->GetId()); own && own->work.task==task
+        && (own->work.kind==WORK_HELP || own->work.kind==WORK_REPAIR_NEAR)) {
+        auto* repair=dynamic_cast<IRepairTask*>(task);
+        auto* target=repair?ai->GetFriendlyUnit(repair->GetTargetId()):nullptr;
+        if(!target && repair) target=ai->GetTeamUnit(repair->GetTargetId()); // a fresh frame of ours
+        if(!target) return false;
+        const auto at=target->GetPos(ai->GetLastFrame());
+        const float gap=at.distance2D(unit->GetPos(ai->GetLastFrame()));
+        return gap<=cfg->front.helpRadius+64.f
+            && HelpSiteAllowed(unit,at);
     }
     auto* build=dynamic_cast<IBuilderTask*>(task);
     if(!build) return false; // never restore a roaming guard/patrol/base queue
@@ -639,6 +653,16 @@ IUnitTask* CCommanderController::GroupAssist(CCircuitUnit* unit) {
         if(groupTask->GetAssignees().empty() || ai->GetLastFrame()>=slot->until) return nullptr;
         auto* state=states.Find(unit->GetId());
         if(!state) return nullptr;
+        // Owner 2026-12-30: the job has the build power it wants. Help its frame,
+        // or another constructor's nearby, before standing by for it.
+        const int now=ai->GetLastFrame();
+        if(cfg->front.help>0 && now>=state->work.helpNext) {
+            state->work.helpNext=now+int(cfg->front.helpSeconds*FRAMES_PER_SEC);
+            if(auto* help=HelpWork(unit,*state,now)) {
+                state->work.task=help;state->work.kind=WORK_HELP;state->work.reach=0;
+                return help;
+            }
+        }
         auto* current=unit->GetTask();
         if(current && current==state->work.task && state->work.kind==20 && !current->IsDead()
             && current->GetType()==IUnitTask::Type::WAIT) return current;

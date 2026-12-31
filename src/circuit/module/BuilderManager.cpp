@@ -1758,7 +1758,8 @@ IUnitTask* CBuilderManager::CommanderFrontWork(CCircuitUnit* unit,int kind,CCirc
     auto* commander=circuit->GetCommanderController();
     IUnitTask* task=commander->FrontWork(unit,kind,def,radius);
     // Owner 2026-11-25: the script's front ladder gets no site outside jammer cover (jam_leash).
-    if(auto* build=dynamic_cast<IBuilderTask*>(task); build && commander->JamLeashBlocks(unit,build->GetPosition())) return nullptr;
+    if(auto* build=dynamic_cast<IBuilderTask*>(task); build && !commander->IsHelpWork(unit,build)
+        && commander->JamLeashBlocks(unit,build->GetPosition())) return nullptr;
     return task;
 }
 bool CBuilderManager::CommanderFrontAdopt(CCircuitUnit* unit,IUnitTask* task,float reach) {
