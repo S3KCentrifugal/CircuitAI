@@ -431,7 +431,7 @@ namespace ReactorRecovery {
         pendingFrame = ai.frame; turretGain = ai.frame; turretsMost = 0; noSlotSince = -1; holdFrame = 0; fusFreeRetry = 0;
         if (clearTask !is null && !clearTask.IsDead() && next == TURRETS) aiBuilderMgr.AbortTask(clearTask);   // the fusion's ground
         if (next != AFUS) { @clearTask = null; clearFrame = 0; clears = 0; }
-        if (next != AFUS) DropGround();
+        if (next != AFUS) { DropGround(); badGround.resize(0); }
         Log(why);
         Holds();
     }
@@ -495,13 +495,15 @@ namespace ReactorRecovery {
         if (turretsHere >= Global::RoleSettings::Tech::ReactorRecoveryTurrets) done = "the turret block stands";
         else if (ai.frame - turretGain >= Global::RoleSettings::Tech::ReactorRecoveryTurretSeconds * SECOND) done = "no turret finished for " + Global::RoleSettings::Tech::ReactorRecoveryTurretSeconds + " s";
         else if (noSlotSince >= 0 && TurretOrders() == 0 && ai.frame - noSlotSince >= Global::RoleSettings::Tech::ReactorRecoverySlotSeconds * SECOND) done = "no turret slot in reach";
-        if (done.length() == 0) { TurretCrew(); return; }
+        if (done.length() == 0) { DropStuckTurrets(); TurretCrew(); return; }
         const int have = turretsHere;
         Enter(AFUS, done + " (" + have + " in reach): advanced fusion next, " + (ai.frame - since) / SECOND + " s after the loss");
     }
 
     // ---- the turret block and the advanced fusion ----
     array<IUnitTask@> turretTasks;
+    array<int> turretSince;         // when each was ordered
+    array<AIFloat3> badGround;      // where an order never became a frame
     IUnitTask@ afusTask;
     IUnitTask@ fusTask;      // the fusion order of this system
     int pendingFrame = 0;    // the last frame no foreign fusion order without a frame was in the way
@@ -556,8 +558,28 @@ namespace ReactorRecovery {
     }
     int TurretOrders() {
         for (int i = int(turretTasks.length()) - 1; i >= 0; --i)
-            if (turretTasks[i] is null || turretTasks[i].IsDead()) turretTasks.removeAt(i);
+            if (turretTasks[i] is null || turretTasks[i].IsDead()) { turretTasks.removeAt(i); turretSince.removeAt(i); }
         return int(turretTasks.length());
+    }
+    bool Bad(const AIFloat3 &in p) {
+        for (uint i = 0; i < badGround.length(); ++i) if (badGround[i].distance2D(p) < 40.0f) return true;
+        return false;
+    }
+    // An order whose builder cannot begin keeps its place in the count of 16: it is given up after 30 s, and its ground
+    // is not used again (headless 12-30: three such orders, 13 turrets stood).
+    void DropStuckTurrets() {
+        for (int i = TurretOrders() - 1; i >= 0; --i) {
+            IBuilderTask@ b = cast<IBuilderTask>(turretTasks[i]);
+            if (b is null || b.target !is null || ai.frame - turretSince[i] < 30 * SECOND) continue;
+            const AIFloat3 p = b.GetBuildPos();
+            array<CCircuitUnit@>@ hands = b.GetUnits();
+            string who = "nobody";
+            if (hands.length() > 0 && hands[0] !is null) who = hands[0].circuitDef.GetName() + " " + hands[0].id + " at " + int(hands[0].GetPos(ai.frame).distance2D(p));
+            Log("a turret order at " + int(p.x) + "," + int(p.z) + " has no frame after 30 s (" + who + "): given up");
+            badGround.insertLast(p);
+            aiBuilderMgr.AbortTask(turretTasks[i]);
+        }
+        TurretOrders();
     }
     // Free ground for `d` nearest `at`, on rings from `from` to `to` elmos. At most 8 rings of 12 places.
     IUnitTask@ OrderFree(CCircuitUnit@ u, Task::BuildType type, CCircuitDef@ d, const AIFloat3 &in at, float from, float to) {
@@ -568,6 +590,7 @@ namespace ReactorRecovery {
                 AIFloat3 p(at.x + cos(a) * rad, 0.0f, at.z + sin(a) * rad);
                 if (p.x < 64.0f || p.z < 64.0f || p.x > float(aiTerrainMgr.GetTerrainWidth()) - 64.0f || p.z > float(aiTerrainMgr.GetTerrainHeight()) - 64.0f) continue;
                 p = aiTerrainMgr.CanonicalBuildPosition(d, p, 0);
+                if (d is Layout::nano && Bad(p)) continue;
                 if (!aiTerrainMgr.CanReserveBuilding(d, p, 0) || !aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance())) continue;
                 int rejection = 0;
                 IUnitTask@ t = aiBuilderMgr.EnqueueReserved(type == Task::BuildType::FACTORY
@@ -586,7 +609,7 @@ namespace ReactorRecovery {
         for (uint i = 0; i < Layout::overflowSupportGroups.length(); ++i) groups.insertLast(Layout::overflowSupportGroups[i]);
         for (uint i = 0; i < groups.length(); ++i) {
             const int s = SupportSites::Nearest(u, Layout::nano, groups[i], at);
-            if (s >= 0 && aiTerrainMgr.GetReservationPos(s).distance2D(at) <= reach) return s;
+            if (s >= 0 && aiTerrainMgr.GetReservationPos(s).distance2D(at) <= reach && !Bad(aiTerrainMgr.GetReservationPos(s))) return s;
         }
         return -1;
     }
@@ -627,7 +650,7 @@ namespace ReactorRecovery {
             @t = OrderFree(u, Task::BuildType::NANO, nano, at, 112.0f, nano.GetBuildDistance() - 40.0f);
             if (t is null) { freeRetry = ai.frame + 5 * SECOND; if (noSlotSince < 0) noSlotSince = ai.frame; }
         }
-        if (t !is null) { turretTasks.insertLast(t); turretSlotFrame = ai.frame; noSlotSince = -1; }
+        if (t !is null) { turretTasks.insertLast(t); turretSince.insertLast(ai.frame); turretSlotFrame = ai.frame; noSlotSince = -1; }
         return t;
     }
     // Every 3 s: the nearest T1 constructors without a started frame go to the block.
