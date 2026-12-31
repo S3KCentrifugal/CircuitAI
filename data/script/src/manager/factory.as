@@ -235,6 +235,9 @@ namespace Factory {
 		if (Global::AISettings::Role == AiRole::TECH) {
 			IUnitTask@ crew = TechGantryCrew::FactoryMakeTask(u);
 			if (crew !is null) return crew;
+			// owner, 2026-12-31: enemy nukes seen -> mobile antinukes for our LRPC blocks and lolcannons (mobile_antinuke_sites.as)
+			IUnitTask@ mabm = MobileAntiNuke::FactoryMakeTask(u);
+			if (mabm !is null) return mabm;
 			// owner, 2026-11-18: during a metal overflow the air plants build the T3 reclaim squad and the
 			// gantry guard (tech_air_squads.as)
 			IUnitTask@ squads = TechAirSquads::FactoryMakeTask(u);
