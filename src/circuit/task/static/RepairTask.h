@@ -23,6 +23,9 @@ public:
 
 	virtual void Start(CCircuitUnit* unit) override;
 	virtual void Update() override;
+
+	// The target is an unfinished income structure in a known enemy gun's reach.
+	bool IsTargetPaused(CCircuitUnit* turret) const;
 protected:
 	virtual void Finish() override final;
 
@@ -32,6 +35,7 @@ protected:
 private:
 	// D-468: releases assignees the target has left; true when the task ended.
 	bool ReleaseOutOfReach();
+	bool ReleasePaused();  // true when the task ended
 	std::vector<CCircuitUnit*> outOfReach;  // reused scratch, assignees only
 };
 

@@ -190,6 +190,14 @@ public:
 	// reclaim job whose spot lies in reach of a known enemy armed structure
 	// (seen, or a ghost not yet seen empty) - the porc list of mex safety.
 	bool IsConPorcGuarded(const CCircuitUnit* unit);
+	// Construction turrets (2026-12-31): an unfinished income structure (energy,
+	// converter, mex, geo; unarmed) inside a known enemy gun's reach, which a
+	// turret leaves alone until the gun is gone. Everything else a turret may be
+	// meant to raise there goes on: cannons, porc, shields, AA, jammers, storages
+	// (part of a lolcannon block), turrets, factories, units and all repairs.
+	// economy.con_porc_safety.turrets (default true). The caller checks IsBeingBuilt.
+	bool IsTurretFramePaused(const CCircuitDef* cdef, const springai::AIFloat3& pos);
+	void LogTurretPaused(int turretId, int frameId, const CCircuitDef* cdef, const springai::AIFloat3& pos);
 	// Distance from pos to the nearest porc reach edge (negative: inside a
 	// reach). +inf without porc. Refreshes the porc list at most once a second.
 	float EnemyPorcClearance(const springai::AIFloat3& pos);
@@ -598,6 +606,8 @@ private:
 	} rezPorcKeepout;
 	struct SConPorcSafety {
 		bool enabled = true;
+		bool turrets = true;  // IsTurretFramePaused
+		std::unordered_map<int, int> turretLog;  // frame id -> next log frame
 		std::unordered_set<std::string> units;
 		std::unordered_map<int, bool> byDef;  // circuit def id -> listed (cache)
 	} conPorcSafety;

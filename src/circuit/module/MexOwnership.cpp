@@ -211,6 +211,27 @@ bool CEconomyManager::IsConPorcGuarded(const CCircuitUnit* unit) {
     return it->second;
 }
 
+// All That Glitters 2026-12-31: a construction vehicle left an advanced solar
+// frame in a Rattlesnake's reach; 52 s later a construction turret, which had no
+// such check, took the frame and finished it. The frame is paused, not dropped.
+// Cost: a few set lookups, then O(known enemy porc) for income frames only.
+bool CEconomyManager::IsTurretFramePaused(const CCircuitDef* cdef, const AIFloat3& pos) {
+    if (!conPorcSafety.enabled || !conPorcSafety.turrets || (cdef == nullptr) || cdef->IsMobile() || cdef->IsAttacker()) return false;
+    CCircuitDef* key = const_cast<CCircuitDef*>(cdef);  // the sets hold non-const keys
+    if (!cdef->IsMex() && (energyDefs.GetAll().count(key) == 0) && (geoDefs.GetAll().count(key) == 0)
+        && (convertDefs.GetAll().count(key) == 0)) return false;
+    return EnemyPorcClearance(pos) < 0.f;
+}
+
+void CEconomyManager::LogTurretPaused(int turretId, int frameId, const CCircuitDef* cdef, const AIFloat3& pos) {
+    const int frame = circuit->GetLastFrame();
+    int& next = conPorcSafety.turretLog[frameId];
+    if (frame < next) return;
+    next = frame + FRAMES_PER_SEC * 60;
+    circuit->LOG("[TurretPorc] turret=%i leaves frame=%i (%s) at (%.0f,%.0f): enemy porc in range",
+        turretId, frameId, cdef->GetDef()->GetName(), pos.x, pos.z);
+}
+
 float CEconomyManager::EnemyPorcClearance(const AIFloat3& pos) {
     float best = std::numeric_limits<float>::infinity();
     if (!std::isfinite(pos.x) || !std::isfinite(pos.z)) return best;

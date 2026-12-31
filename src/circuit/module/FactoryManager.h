@@ -222,6 +222,9 @@ public:
 	CRecruitTask* UpdateBuildPower(CCircuitUnit* builder, bool isActive);
 	CRecruitTask* UpdateFirePower(CCircuitUnit* builder, bool isActive);
 	bool IsHighPriority(CAllyUnit* unit) const;
+	// A frame in the turret's reach that it leaves alone (EconomyManager::IsTurretFramePaused).
+	// A turret on PATROL builds any frame of its own team in reach by itself, so it gets none then.
+	bool HasPausedFrameNear(CCircuitUnit* turret);
 
 	CCircuitDef* GetFactoryToBuild(springai::AIFloat3 position = -RgtVector,
 								   bool isStart = false, bool isReset = false);
@@ -254,6 +257,7 @@ private:
 	CCircuitDef* DefaultGetFactoryToBuild(const springai::AIFloat3& position, bool isStart, bool isReset);
 	void EnableFactory(CCircuitUnit* unit);
 	void DisableFactory(CCircuitUnit* unit);
+	virtual IUnitTask* MakeTask(CCircuitUnit* unit) override;
 	virtual IUnitTask* DefaultMakeTask(CCircuitUnit* unit) override;
 	IUnitTask* MakeFactoryTask(CCircuitUnit* unit, bool keepActive, bool keepQueued = false);
     IUnitTask* GetPendingFactoryTask(CCircuitUnit* unit) const;
