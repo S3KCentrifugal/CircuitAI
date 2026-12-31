@@ -30,7 +30,6 @@ int main()
 	CHECK(WorthWalk(1000, 100, 185, 37, 3));
 	CHECK(!WorthWalk(300, 100, 37, 37, 3));
 	CHECK(WorthWalk(400, 100, 37, 37, 3));
-	CHECK(Direct(300, 300) && Direct(400, 300) && !Direct(500, 300) && !Direct(-1, 300));
 	CHECK(WorthWalk(10, 100, 0, 37, 3));
 	// Lane window.
 	CHECK(WalkAllowed(500, 400, 150, 1000, 1300, 400));

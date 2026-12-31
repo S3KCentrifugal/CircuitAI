@@ -190,6 +190,7 @@ struct CommanderWorkState : commander::WorkIdentity<IUnitTask> {
     int reclaimNext=0,idleLogNext=0,idleReason=-1;
     int assistBreakNext=0; // D-490: next frame the energy assist break may run
     int helpNext=0; // owner 2026-12-30: next frame a walking or holding commander looks for nearby work
+    int helpWalkId=-1,helpWalkFrame=0; float helpWalkGap=0; // the last walk to such work: target, start, distance then
     int assistClosedUntil=0; // D-493: assist offers stay closed until this frame after a break
     // D-493: where the commander's recent tasks came from (CommanderTaskOrigin.h),
     // a small ring of task addresses (compared, never dereferenced), retired in
@@ -1238,8 +1239,10 @@ private:
         WORK_ADOPTED=23, // pending-all AdoptFrontWork (ghost radar), never offered by the ladder
         WORK_HELP=24,WORK_REPAIR_NEAR=25 }; // owner 2026-12-30 (CommanderHelp.cpp)
     // Owner 2026-12-30: help a constructor's frame nearby, else repair what is damaged nearby.
-    IUnitTask* HelpWork(CCircuitUnit* unit,const State& state,int frame);
-    IUnitTask* RepairNearWork(CCircuitUnit* unit,const State& state,int frame);
+    IUnitTask* HelpWork(CCircuitUnit* unit,State& state,int frame);
+    bool WalkedLately(CCircuitUnit* unit,const State& state,int id,int frame) const;
+    void NoteHelpWalk(State& state,int id,float gap,int frame) const;
+    IUnitTask* RepairNearWork(CCircuitUnit* unit,State& state,int frame);
     bool HelpSiteAllowed(CCircuitUnit* unit,const springai::AIFloat3& site) const;
     IUnitTask* NearbyWork(CCircuitUnit* unit,State& state,int frame);
     CAllyUnit* FrameOf(CCircuitUnit* worker) const;

@@ -198,6 +198,9 @@ bool CCommanderController::CanResumeFrontTask(CCircuitUnit* unit,IUnitTask* task
         // A damaged unit that walks off is not followed.
         if(own->work.kind==WORK_REPAIR_NEAR && gap>unit->GetCircuitDef()->GetBuildDistance()
             && target->GetUnit()->GetVel().SqLength2D()>1.f) return false;
+        // Walking away from it instead: the path is a detour.
+        if(own->work.helpWalkId==target->GetId() && gap>unit->GetCircuitDef()->GetBuildDistance()
+            && gap>own->work.helpWalkGap+96.f) return false;
         return gap<=cfg->front.helpRadius+64.f
             && HelpSiteAllowed(unit,at);
     }
