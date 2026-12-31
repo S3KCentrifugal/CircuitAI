@@ -213,6 +213,8 @@ namespace TaskS {
 		ti.position = position;
 		ti.radius = radius;
 		ti.repeat = repeat;
+		ti.ahead = 0;
+		@ti.aheadDef = null;
 		return ti;
 	}
 

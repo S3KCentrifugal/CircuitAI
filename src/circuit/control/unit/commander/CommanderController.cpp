@@ -242,6 +242,8 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Group<&GC::droneMax>("commander_group_drone_max",0,10),
         Group<&GC::droneCooldown>("commander_group_drone_cooldown",1,600),
         Group<&GC::droneReach>("commander_group_drone_reach",100,4000),
+        Group<&GC::droneHeavyMin>("commander_group_drone_heavy_min",0,50),      // owner 2026-12-30 heavy drones
+        Group<&GC::droneHeavyCooldown>("commander_group_drone_heavy_cooldown",1,600),
         Group<&GC::junoProbe>("commander_group_juno_probe",0,1),
         Group<&GC::junoMetal>("commander_group_juno_metal",0,100000),
         Group<&GC::junoEnergy>("commander_group_juno_energy",0,1000000),
@@ -284,6 +286,8 @@ const control::CConfigTable<CommanderConfig>& ConfigTable() {
         Front<&FC::distance>("front_distance",200,10000),Front<&FC::standoff>("front_standoff",200,1500),
         Front<&FC::radius>("front_radius",100,1000),Front<&FC::threat>("front_threat",0,50),
         Front<&FC::repairCombat>("front_repair_combat",0,1),
+        Front<&FC::help>("front_help",0,1),Front<&FC::repairNear>("front_repair_near",0,1),
+        Front<&FC::helpRadius>("front_help_radius",100,1000),Front<&FC::helpSeconds>("front_help_seconds",1,30),
         Front<&FC::solarIncome>("front_solar_income",0,10000),Front<&FC::solarStorage>("front_solar_storage",0,1),
         Front<&FC::solarMaxIncome>("front_solar_max_income",0,1000000),
         Front<&FC::solarRadius>("front_solar_radius",32,600),Front<&FC::solarDef>("front_solar_def",-1,100000),
@@ -1014,7 +1018,7 @@ void CCommanderController::Update() {
         if(frame>=s.fundingUntil || !ai->GetEnemyInfo(s.fundingTarget)) s.fundingBudget=0;
         if(frame>=s.next) {
             s.next=frame+3; Tick(unit,s,frame);
-            if(ai->GetTeamUnit(id)==unit) { StationaryAssist(unit,s,frame); DropHeldAim(unit,s,frame); }
+            if(ai->GetTeamUnit(id)==unit) { StationaryAssist(unit,s,frame); DropHeldAim(unit,s,frame); HelpTrace(unit,s,frame); }
         }
         reserve+=std::max(s.budget,s.fundingBudget);
     }
@@ -1606,7 +1610,13 @@ bool CCommanderController::Deploy(CCircuitUnit* unit,State& s,int frame) {
         // CommanderTask/STOP pair every deployment yield just to remain still.
         if(cfg->front.pushAhead>0 && !task && unit->GetTask()==s.work.task
             && unit->GetTask()->GetType()==IUnitTask::Type::WAIT
-            && pos.SqDistance2D(goal)<=cfg->front.radius*cfg->front.radius*.25f) return true;
+            && pos.SqDistance2D(goal)<=cfg->front.radius*cfg->front.radius*.25f) {
+            // Owner 2026-12-30: the hold means no rung had work when it was offered.
+            // A constructor that has started a frame since, or a unit that came back
+            // damaged, is not left waiting for the hold to run out.
+            if(auto* local=NearbyWork(unit,s,frame)) ai->GetBuilderManager()->AssignTask(unit,local);
+            return true;
+        }
         // The deploy owner otherwise never asks the idle builder's work ladder.
         // Script opts into en-route mex work. Reuse the same local safe/ally-aware
         // selector and spot claims, at most once per configured interval. Cost:
@@ -1625,7 +1635,9 @@ bool CCommanderController::Deploy(CCircuitUnit* unit,State& s,int frame) {
             if(!mex && !GroupActive(unit)) mex=FrontWork(unit,WORK_MEX_DEFENCE,laser,0);
             if(!mex && !GroupActive(unit)) mex=FrontWork(unit,WORK_TERRITORY_LINE,laser,0);
             // Owner 2026-11-25: no en-route work outside jammer cover (jam_leash).
-            if(auto* site=dynamic_cast<IBuilderTask*>(mex); site && JamLeashBlocks(unit,site->GetPosition())) mex=nullptr;
+            if(auto* site=dynamic_cast<IBuilderTask*>(mex); site && !IsHelpWork(unit,site) && JamLeashBlocks(unit,site->GetPosition())) mex=nullptr;
+            // Owner 2026-12-30: then a constructor's frame or a damaged unit near the walk.
+            if(!mex) mex=NearbyWork(unit,s,frame);
             if(mex) {
                 ai->GetBuilderManager()->AssignTask(unit,mex);
                 if(unit->GetTask()==mex) {

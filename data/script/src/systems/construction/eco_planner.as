@@ -634,7 +634,11 @@ namespace EcoPlanner {
             why = "metal field: third constructor initiates T2";
             return "t2lab";
         }
-        if (s.mIncome < Global::RoleSettings::Tech::MinimumMetalIncomeForT2Lab
+        // Owner 2026-12-30 (headless Twin Lakes Park Redux, AI 0): the metal storage stood full for 15
+        // minutes at +17.9 with no open mex left, and the +18 gate kept the lab, T2 and every fusion away.
+        // A full storage opens the metal gate.
+        const bool metalFull = TechBuild::MetalFullLong();
+        if ((s.mIncome < Global::RoleSettings::Tech::MinimumMetalIncomeForT2Lab && !metalFull)
             || s.eIncome < Global::RoleSettings::Tech::MinimumEnergyIncomeForT2Lab) {
             if (ai.frame - lastT2GateLog > 60 * SECOND) {
                 lastT2GateLog = ai.frame;

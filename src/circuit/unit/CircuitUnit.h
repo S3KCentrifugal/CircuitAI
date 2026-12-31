@@ -127,6 +127,14 @@ public:
 	// last product while the AI's next order is delayed (RecruitTask::ExecuteLagRepeat)
 	bool IsLagRepeat() const { return lagRepeat; }
 	void SetLagRepeat(bool value) { lagRepeat = value; }
+	// Owner, 2026-12-30: the factory's engine queue may hold further copies behind the
+	// current recruit, for spectators to see (RecruitTask::ExecuteAhead)
+	bool IsQueueAhead() const { return queueAhead; }
+	void SetQueueAhead(bool value) { queueAhead = value; if (!value) queuePlan.clear(); }
+	// What has been ordered into that queue, front first (UnitDef ids). The engine's own
+	// queue lags behind it: orders are in flight, and a unit is reported finished before
+	// its order leaves the queue.
+	std::vector<int>& QueuePlan() { return queuePlan; }
 	// Owner 2026-11-30 (mass mode, MAX_MOVE_WAYPOINTS): the rest of a script
 	// one-shot route (CmdOrderOnce) beyond the 2 points sent; the player task
 	// sends the next 2 when the unit idles. Cleared once sent out.
@@ -313,6 +321,8 @@ private:
 	int productionFrame = -1; // unknown on adopted units; never infer it from completion
 	bool productionEnabled = true; // script-owned lifecycle admission; O(1) at command boundary
 	bool lagRepeat = false; // gantry lag fallback: engine repeat between AI orders
+	bool queueAhead = false; // look-ahead copies may stand in the factory's engine queue
+	std::vector<int> queuePlan;
 	// NOTE: taskFrame assigned on task change and OnUnitIdle to workaround idle spam.
 	//       Proper fix: do not issue any commands OnUnitIdle, delay them until next frame?
 	int taskFrame;

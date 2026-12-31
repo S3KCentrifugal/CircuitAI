@@ -25,8 +25,10 @@ public:
 	virtual bool CanAssignTo(CCircuitUnit* unit) const override;
 	// D-299: commanders never take generic repairs; the FRONT work ladder
 	// invites exactly one. Transient (not saved): a reload re-offers it.
-	void InviteCommander(int unitId) { invitedCommander = unitId; stationaryCommander=-1; }
-    void InviteStationaryCommander(int unitId) { invitedCommander=unitId; stationaryCommander=unitId; }
+	void InviteCommander(int unitId) { invitedCommander = unitId; stationaryCommander=-1; helpCommander=-1; }
+	// Owner 2026-12-30: a walk to a damaged unit of an allied team, known here by targetId only.
+	void InviteHelpCommander(int unitId) { invitedCommander = unitId; stationaryCommander = -1; helpCommander = unitId; }
+    void InviteStationaryCommander(int unitId) { invitedCommander=unitId; stationaryCommander=unitId; helpCommander=-1; }
     bool IsStationaryCommander(CCircuitUnit* unit) const { return unit->GetId()==stationaryCommander; }
     void UpdateStationary(CCircuitUnit* unit);
 	void SetRepairArea(const springai::AIFloat3& centre, float radius);
@@ -44,6 +46,7 @@ private:
 
 	int invitedCommander = -1;
     int stationaryCommander = -1;
+	int helpCommander = -1;
 	springai::AIFloat3 repairAreaCentre = springai::AIFloat3(-1.f, 0.f, -1.f);
 	float repairAreaRadius = 0.f;
 	// Owner 2026-12-12 (lag): the frame each assignee last got the repair-with-area order (Execute resends at most 1/s).

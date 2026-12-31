@@ -7,7 +7,7 @@
 
 #include "task/static/WaitTask.h"
 #include "unit/CircuitUnit.h"
-#include "module/TaskModule.h"
+#include "module/FactoryManager.h"
 #include "CircuitAI.h"
 #include "util/Utils.h"
 
@@ -31,6 +31,10 @@ void CSWaitTask::Start(CCircuitUnit* unit)
 	// product already started finishes once and is not built again
 	if (unit->IsLagRepeat()) {
 		TRY_UNIT(manager->GetCircuit(), unit, unit->GetUnit()->SetRepeat(false);)
+	}
+	// Owner, 2026-12-30: and its look-ahead copies, or it would keep building them
+	if (unit->IsQueueAhead()) {
+		static_cast<CFactoryManager*>(manager)->ClearQueueAhead(unit);
 	}
 }
 

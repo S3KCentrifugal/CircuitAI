@@ -637,6 +637,9 @@ int FusionsBeforeAfus = 2;
             // owner 2026-12-16: a T2 air plant builds fighters, wave bombers and radar scouts
             // this many of the same type in a row (AirProduction::ContinueBatch); 1 = off
             int T2PlantBatch = 5;
+            // owner 2026-12-30: the rest of that batch stands in the plant's own build queue, so a spectator
+            // who selects the plant sees what is coming (AirProduction::PlanAhead); false = one order at a time
+            bool ShowPlantQueue = true;
             // owner 2026-12-16: fighters this young stay on the home screen; offensive waves and raids take
             // built fighters only, their escort share (AirOperations::Fresh)
             int FreshFighterSeconds = 120;

@@ -9,6 +9,7 @@
 #include "task/RetreatTask.h"
 #include "module/BuilderManager.h"
 #include "module/EconomyManager.h"
+#include "map/InfluenceMap.h"
 #include "unit/action/TravelAction.h"
 #include "CircuitAI.h"
 #include "control/unit/commander/CommanderController.h"
@@ -59,6 +60,13 @@ bool CBRepairTask::CanAssignTo(CCircuitUnit* unit) const
             && ally->GetPos(ai->GetLastFrame()).SqDistance(unit->GetPos(ai->GetLastFrame()))
                 <=SQUARE(unit->GetCircuitDef()->GetBuildDistance());
     }
+	if ((target == nullptr) && (unit->GetId() == helpCommander)) {
+		CCircuitAI* circuit = manager->GetCircuit();
+		CAllyUnit* ally = circuit->GetFriendlyUnit(targetId);
+		return (ally != nullptr) && !unit->IsAttrSolo() && unit->GetCircuitDef()->IsAbleToRepair()
+			&& !ally->GetUnit()->IsBeingBuilt()
+			&& (circuit->GetInflMap()->GetInfluenceAt(unit->GetPos(circuit->GetLastFrame())) > INFL_EPS);
+	}
 	return IRepairTask::CanAssignTo(unit);
 }
 

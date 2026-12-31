@@ -34,7 +34,7 @@
 #include <vector>
 
 namespace circuit {
-class CCircuitAI; class CCircuitUnit; class CCircuitDef; class IUnitTask; class IBuilderTask;
+class CCircuitAI; class CCircuitUnit; class CAllyUnit; class CCircuitDef; class IUnitTask; class IBuilderTask;
 
 // Values are logged as integers; append new modes only.
 enum class CommanderMode { SUPPORT,ASSESS,APPROACH,ALIGN,PENDING,ESCAPE,RECOVER,FALLBACK };
@@ -189,6 +189,8 @@ struct CommanderWorkState : commander::WorkIdentity<IUnitTask> {
     int lineUntil=-1,lineRetry=0,lineYield=-10000,radarFrame=-10000,lineOutside=-1;
     int reclaimNext=0,idleLogNext=0,idleReason=-1;
     int assistBreakNext=0; // D-490: next frame the energy assist break may run
+    int helpNext=0; // owner 2026-12-30: next frame a walking or holding commander looks for nearby work
+    int helpWalkId=-1,helpWalkFrame=0; float helpWalkGap=0; // the last walk to such work: target, start, distance then
     int assistClosedUntil=0; // D-493: assist offers stay closed until this frame after a break
     // D-493: where the commander's recent tasks came from (CommanderTaskOrigin.h),
     // a small ring of task addresses (compared, never dereferenced), retired in
@@ -426,6 +428,10 @@ struct CommanderGroupConfig {
     // droneReach) builds one light T1 AA (drone_aa units: Nettle/Thistle/Bramble) by the drone AA
     // site rules, until droneMax static AA cover the anchor; one order per droneCooldown. 0: off.
     float droneAA=0,droneMin=3,droneRadius=900,droneSeconds=8,droneMax=2,droneCooldown=20,droneReach=1200;
+    // Owner 2026-12-30: droneHeavyMin+ heavy drones (Legion Heavy Drones of Myrmidons and Ramparts)
+    // seen or hitting us within droneRadius of the group anchor: the group's constructors build T1.5 AA
+    // or flak against them (drone_aa heavy_* settings), one order per droneHeavyCooldown. 0: off.
+    float droneHeavyMin=0,droneHeavyCooldown=10;
     float combatDistance=1000,combatMemory=30,radius=600;
     float maintenance=1,lineReviewSeconds=5,projectHoldSeconds=30;
     // Owner 2026-11-03: probe Juno. 3+ jammed ghost images (in our radar, no
@@ -537,6 +543,11 @@ struct CommanderFrontConfig {
     float workers=2;
     float distance=1600,standoff=650,radius=500,threat=3;
     float repairCombat=0;
+    // Owner 2026-12-30 (CommanderHelp.cpp): with nothing of its own to build the
+    // commander helps a frame one of our mobile constructors is on (help), then
+    // repairs damaged friendlies (repairNear), out to helpRadius from itself.
+    // helpSeconds: how often a walking or holding commander looks for such work.
+    float help=0,repairNear=0,helpRadius=500,helpSeconds=2;
     float solarIncome=0,solarStorage=.2f,solarRadius=300,solarDef=-1;
     float solarMaxIncome=0; // hard ceiling for new solar offers; 0 disables the ceiling
     // D-490: solarStall>0 also offers the emergency solar while energy stalls
@@ -715,6 +726,7 @@ public:
     // commander and the site lies outside every allowed jammer disc.
     bool JamLeashBlocks(CCircuitUnit* unit,const springai::AIFloat3& site) const;
     bool CanResumeFrontTask(CCircuitUnit* unit, IUnitTask* task) const;
+    bool IsHelpWork(CCircuitUnit* unit,const IUnitTask* task) const; // owner 2026-12-30, CommanderHelp.cpp
     // D-490: true when IBuilderTask::Reevaluate must not re-ask the policy for
     // this FRONT commander, because the task is its own construction.
     bool KeepsOwnConstruction(CCircuitUnit* unit,IUnitTask* task) const;
@@ -952,6 +964,7 @@ private:
     IUnitTask* GroupRadar(CCircuitUnit* unit,CCircuitDef* radar,const springai::AIFloat3& center,
         const springai::AIFloat3& probe,int frame);
     float RadarSightMargin(const springai::AIFloat3& from,const springai::AIFloat3& to) const;
+    int groupHeavyDroneNext=0; // owner 2026-12-30: next T1.5 AA / flak order against heavy drones
     int groupDroneNext=0; // owner 2026-12-02: next group drone AA check (cooldown after an order)
     void GroupDroneAA(CCircuitUnit* anchor,int frame);
     IUnitTask* GroupLightFloor(CCircuitUnit* unit,CCircuitUnit* anchor,int frame);
@@ -1228,7 +1241,17 @@ private:
     enum WorkKind { WORK_ASSIST=0,WORK_LINE=5,WORK_REPAIR_DEFENCE=6,WORK_REPAIR_UNITS=7,WORK_RECLAIM=8,
         WORK_TIMED=9,WORK_RADAR=10,WORK_FACTORY=11,WORK_BASE=12,WORK_MEX=13,WORK_ADVANCE=14,WORK_HOLD=15,
         WORK_MEX_LANE=16, WORK_TERRITORY_LINE=17, WORK_MEX_DEFENCE=18, WORK_GROUP_ASSIST=20, WORK_REPAIR_COMBAT=21, WORK_SOLAR=22,
-        WORK_ADOPTED=23 }; // 23: pending-all AdoptFrontWork (ghost radar), never offered by the ladder
+        WORK_ADOPTED=23, // pending-all AdoptFrontWork (ghost radar), never offered by the ladder
+        WORK_HELP=24,WORK_REPAIR_NEAR=25 }; // owner 2026-12-30 (CommanderHelp.cpp)
+    // Owner 2026-12-30: help a constructor's frame nearby, else repair what is damaged nearby.
+    IUnitTask* HelpWork(CCircuitUnit* unit,State& state,int frame);
+    bool WalkedLately(CCircuitUnit* unit,const State& state,int id,int frame) const;
+    void NoteHelpWalk(State& state,int id,float gap,int frame) const;
+    IUnitTask* RepairNearWork(CCircuitUnit* unit,State& state,int frame);
+    bool HelpSiteAllowed(CCircuitUnit* unit,const springai::AIFloat3& site) const;
+    IUnitTask* NearbyWork(CCircuitUnit* unit,State& state,int frame);
+    CAllyUnit* FrameOf(CCircuitUnit* worker) const;
+    void HelpTrace(CCircuitUnit* unit,const State& state,int frame);
     // D-490 (CommanderAssist.cpp): own construction against assisting, and the low-energy break.
     bool IsOwnConstruction(CCircuitUnit* unit,IUnitTask* task) const;
     bool IsAssisting(CCircuitUnit* unit,IUnitTask* task) const;

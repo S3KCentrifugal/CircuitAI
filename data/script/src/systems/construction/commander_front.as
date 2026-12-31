@@ -73,6 +73,8 @@ namespace CommanderFront {
     IUnitTask@ Rung(CCircuitUnit@ unit,const string &in name,CCircuitDef@ laser,CCircuitDef@ aa,CCircuitDef@ radar) {
         const bool work=Global::Commander::Work;
         if(name=="repair_combat") return aiBuilderMgr.CommanderFrontWork(unit,21,null,0.f);
+        if(name=="help") return aiBuilderMgr.CommanderFrontWork(unit,24,null,0.f); // owner 2026-12-30: a constructor's frame nearby
+        if(name=="repair_near") return aiBuilderMgr.CommanderFrontWork(unit,25,null,0.f); // owner 2026-12-30: damaged friendlies nearby
         if(name=="mex_defence") return aiBuilderMgr.CommanderFrontWork(unit,WORK_MEX_DEFENCE,laser,0.f);
         if(name=="territory_line") return aiBuilderMgr.CommanderFrontWork(unit,WORK_TERRITORY_LINE,laser,0.f);
         if(name=="mex_lane") return aiBuilderMgr.CommanderFrontWork(unit,WORK_MEX_LANE,laser,0.f);

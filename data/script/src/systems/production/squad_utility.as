@@ -155,7 +155,10 @@ namespace SquadUtility {
             CCircuitDef@ d = ai.GetCircuitDef(n);
             if (d !is null && lab.circuitDef.CanBuild(d) && d.IsAvailable(ai.frame)) {
                 IUnitTask@ r = aiFactoryMgr.Enqueue(TaskS::Recruit(Task::RecruitType::FIREPOWER, Task::Priority::HIGH, d, lab.GetPos(ai.frame), 64.f));
-                if (r !is null) return r;
+                if (r !is null) {
+                    Log("lab " + lab.id + " starts owed " + n + " (" + toPlace.length() + " more to order)");
+                    return r;
+                }
             }
             const int k = owed.find(n);
             if (k >= 0) owed.removeAt(uint(k));
@@ -275,6 +278,12 @@ namespace SquadUtility {
     bool FromAlly(int squad) {
         const int i = FindSquad(squad);
         return i >= 0 && (orders[i].state == 1 || orders[i].state == 2);
+    }
+    // Owner 2026-12-26 (heavy waves), 2026-12-30 (Carrot Mountains AI 8: the T3 rush group too): utility an ally builds gets
+    // AllyEscortWaitSeconds after the squad's last own unit is out (`allOut`, -1 = not yet), then the squad leaves without
+    // it; late units still join. O(orders).
+    bool AllyWaitOver(int squad, int allOut) {
+        return allOut >= 0 && FromAlly(squad) && ai.frame >= allOut + Global::HeavyWave::AllyEscortWaitSeconds * SECOND;
     }
     // Utility units still expected (for the hold log).
     int Waiting(int squad) {

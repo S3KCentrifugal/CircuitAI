@@ -788,6 +788,11 @@ AIFloat3 CTerrainManager::FindPlannedSite(CCircuitDef* cdef, const AIFloat3& pos
 	return rpos;
 }
 
+// Why the last packed search refused its candidates (PackNearPoint's "no site" line).
+namespace {
+struct SPackRefusals { int engine = 0, resource = 0, ally = 0, zone = 0, corridor = 0, requested = 0; } packRefusals;
+}
+
 AIFloat3 CTerrainManager::FindBuildSite(CCircuitDef* cdef, const AIFloat3& pos,
 		float searchRadius, int facing, bool isIgnore, bool isHighRes)
 {
@@ -829,7 +834,11 @@ AIFloat3 CTerrainManager::FindBuildSite(CCircuitDef* cdef, const AIFloat3& pos,
 	if ((layoutEnabled || required) && serve && !reservations.empty()) {
 		AIFloat3 rpos;
 		int rfacing, rid;
-		if (FindReservedSite(cdef, pos, predicate, rpos, rfacing, rid, facingFilter)) {
+		// Owner 2026-12-30 (Coastlines Dry, TECH's first fusion never built): a planned slot is
+		// judged with its own facing (FindReservedSite), never with this order's default one. The
+		// map-edge facing turned a 6x5 legfus/armfus slot by 90 degrees, its long side then lay
+		// over the mex beside it and the slot was refused for the whole game.
+		if (FindReservedSite(cdef, pos, requested, rpos, rfacing, rid, facingFilter)) {
 			lastReservedId = rid;
 			lastReservedFacing = rfacing;
 			return rpos;
@@ -842,17 +851,20 @@ AIFloat3 CTerrainManager::FindBuildSite(CCircuitDef* cdef, const AIFloat3& pos,
 		return -RgtVector;
 	}
     predicate = [this, cdef, facing, &requested](const AIFloat3& p) {
-        if (IsResourceFootprintBlocked(cdef, p, facing)) return false;
+        if (IsResourceFootprintBlocked(cdef, p, facing)) { ++packRefusals.resource; return false; }
         if (!cdef->IsMobile() && !IsResourceBuildingSite(cdef, p, facing)) {
-            if (IsAllyLayoutBlocked(cdef, p, facing)) return false;
+            if (IsAllyLayoutBlocked(cdef, p, facing)) { ++packRefusals.ally; return false; }
             int2 a, b;
             if (ReservationCells(cdef, Pos2BuildPos(cdef, p, facing), facing, a, b)) {
                 // Exact zone envelopes already maintained by ShareZone/release/load.
                 // O(footprint cells), independent of the number of planned zones.
-                if (localReservations.OverlapsZone({a.x,a.y,b.x,b.y}) || FactoryCorridorBlocked(a,b)) return false;
+                if (localReservations.OverlapsZone({a.x,a.y,b.x,b.y})) { ++packRefusals.zone; return false; }
+                if (FactoryCorridorBlocked(a,b)) { ++packRefusals.corridor; return false; }
             }
         }
-        return requested(p) && EnsureFactoryCorridor(cdef,p,facing);
+        if (!requested(p)) { ++packRefusals.requested; return false; }
+        if (!EnsureFactoryCorridor(cdef,p,facing)) { ++packRefusals.corridor; return false; }
+        return true;
     };
 	if (circuit->GetBuilderManager()->IsExperimentalBuild() && !cdef->IsMobile()) {
 		// D-066: never the stock spiral for this instance. The site is the
@@ -862,7 +874,15 @@ AIFloat3 CTerrainManager::FindBuildSite(CCircuitDef* cdef, const AIFloat3& pos,
 		// forgotten (no structure ever stands on it) - 21 of them blocked the
 		// turret box on 2026-09-21. Those asks take the stock search below.
 		const float radius = std::min(searchRadius, circuit->GetBuilderManager()->GetExperimentalSearchRadius());
-		return PackNearPoint(cdef, pos, radius, facing, predicate);
+		const AIFloat3 site = PackNearPoint(cdef, pos, radius, facing, predicate);
+		// Owner 2026-12-30 (headless Twin Lakes Park Redux, AI 12): in a crowded base not one free
+		// footprint was left within 512 and TECH's first fusion order died at once, again and again. A
+		// dear structure (reactor, silo) is worth a longer walk: twice as far before it is given up.
+		constexpr float DEAR_COST_M = 2000.f;
+		if (!geom::is_valid(site) && (cdef->GetCostM() >= DEAR_COST_M)) {
+			return PackNearPoint(cdef, pos, radius * 2.f, facing, predicate);
+		}
+		return site;
 	}
 
 	auto search = blockInfos.find(cdef->GetId());
@@ -2805,6 +2825,7 @@ bool CTerrainManager::FindReservedSite(CCircuitDef* cdef, const AIFloat3& pos, T
 			: (it->second.serveFails >= kDeadSlotFails) ? "dead"
 			: !map->IsPossibleToBuildAt(cdef->GetDef(), it->second.pos, it->second.facing) ? "the engine refuses the ground"
 			: (!StrictReservationAllowed(pinned) || !CanActivateZone(it->second.zone) || IsAllyLayoutBlocked(cdef, it->second.pos, it->second.facing)) ? "allied reservation"
+			: IsResourceFootprintBlocked(cdef, it->second.pos, it->second.facing) ? "a metal or geo spot under it"
 			: !predicate(it->second.pos) ? "out of the builder's reach"
 			: !EnsureFactoryCorridor(cdef, it->second.pos, it->second.facing) ? "no connected factory corridor"
 			: nullptr;
@@ -2849,6 +2870,7 @@ bool CTerrainManager::FindReservedSite(CCircuitDef* cdef, const AIFloat3& pos, T
 			// unserved for now (a mobile unit on it does not - that is OCCUPIED, not
 			// BLOCKED, and it will move). The builder must be able to reach it.
 			if (!StrictReservationAllowed(r.id) || !CanActivateZone(r.zone) || IsAllyLayoutBlocked(cdef, r.pos, r.facing)) { ++allied; continue; }
+			if (IsResourceFootprintBlocked(cdef, r.pos, r.facing)) { ++engine; continue; }
 			if (!map->IsPossibleToBuildAt(cdef->GetDef(), r.pos, r.facing)) { ++engine; continue; }
 			if (!predicate(r.pos)) { ++reach; continue; }
 			const float sq = pos.SqDistance2D(r.pos);
@@ -4866,13 +4888,18 @@ AIFloat3 CTerrainManager::PackNearPoint(CCircuitDef* cdef, const AIFloat3& pos, 
 	std::sort(cands.begin(), cands.end(), [](const SCand& a, const SCand& b) { return a.sq < b.sq; });
 	CMap* map = circuit->GetMap();
 	int tried = 0;
+	packRefusals = SPackRefusals();
 	for (const SCand& c : cands) {
 		if (++tried > PACK_NEAR_POINT_TRIES) {  // D-121: was 400 (Tundra: the 400 nearest free cells were all slopes)
 			break;
 		}
 		AIFloat3 p = c.pos;
 		p.y = map->GetElevationAt(p.x, p.z);
-		if (!CanBeBuiltAt(cdef, p) || !map->IsPossibleToBuildAt(unitDef, p, facing) || !predicate(p)) {
+		if (!CanBeBuiltAt(cdef, p) || !map->IsPossibleToBuildAt(unitDef, p, facing)) {
+			++packRefusals.engine;
+			continue;
+		}
+		if (!predicate(p)) {
 			continue;
 		}
 		if (!cdef->IsMobile() && cdef->IsBuilder() && !IsExitClear(cdef, p, facing, EXIT_CLEAR_LENGTH, EXIT_CLEAR_MARGIN)) {
@@ -4898,8 +4925,9 @@ AIFloat3 CTerrainManager::PackNearPoint(CCircuitDef* cdef, const AIFloat3& pos, 
 			return it->second.pos;
 		}
 	}
-	circuit->LOG("RESERVE: no site for %s within %.0f of (%.0f, %.0f) (%i candidates, %i tried)",
-			unitDef->GetName(), radius, pos.x, pos.z, int(cands.size()), tried);
+	circuit->LOG("RESERVE: no site for %s within %.0f of (%.0f, %.0f) (%i candidates, %i tried; refused: ground %i, metal or geo %i, ally layout %i, own zone %i, factory lane %i, task %i)",
+			unitDef->GetName(), radius, pos.x, pos.z, int(cands.size()), tried, packRefusals.engine, packRefusals.resource,
+			packRefusals.ally, packRefusals.zone, packRefusals.corridor, packRefusals.requested);
 	return -RgtVector;
 }
 

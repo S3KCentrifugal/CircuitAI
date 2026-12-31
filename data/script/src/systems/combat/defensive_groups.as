@@ -1432,10 +1432,23 @@ namespace DefensiveGroups {
         }
         return aiFactoryMgr.MakeConstructorTask(f);
     }
+    // Owner 2026-12-30 (Carrot Mountains: AI 13's bot lab promised AI 8's T3 rush group its radar, jammer and flak at 21:24,
+    // then built Brush Guard and artillery screen units for 10 min; the first flak came when that Brush Guard closed): the
+    // few utility units a T3 squad, ours or an ally's, is owed come before Brush Guard and the artillery screen. A Commander
+    // Intercept (or dive restock) feeding from this lab and a raid still short of chasers stay first. O(operations + orders).
+    IUnitTask@ OwedUtilityTask(CCircuitUnit@ f) {
+        for (uint i=0; i<operations.length(); ++i) {
+            Operation@ op=operations[i];
+            if (op.kind==1 && (op.dive ? DiveRestockName(op,f)!="" : op.front)) return null;
+            if (op.raid && RaidWants(op)) return null;
+        }
+        return SquadUtility::FactoryMakeTask(f);
+    }
     IUnitTask@ FactoryTask(CCircuitUnit@ f) {
         if (!Enabled() || f is null || f.circuitDef is null || Lifecycle::IsRetiring(f)) return null;
         IUnitTask@ donation=BotFactoryTask(f); if (donation !is null) return donation;
         IUnitTask@ salvage=DefendSalvage::FactoryTask(f); if (salvage !is null) return salvage;   // owner 2026-12-16
+        IUnitTask@ owed=OwedUtilityTask(f); if (owed !is null) return owed;   // owner 2026-12-30
         IUnitTask@ screen=ScreenFactoryTask(f); if (screen !is null) return screen;
         if (operations.length()==0) return null;
         const string n=f.circuitDef.GetName();

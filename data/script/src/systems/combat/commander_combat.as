@@ -126,6 +126,9 @@ namespace CommanderCombat {
             Option("commander_group_drone_max",2.f);
             Option("commander_group_drone_cooldown",20.f);
             Option("commander_group_drone_reach",1200.f);
+            // owner 2026-12-30: T1.5 AA or flak against heavy drones over the group (Myrmidons, Ramparts).
+            Option("commander_group_drone_heavy_min",2.f);
+            Option("commander_group_drone_heavy_cooldown",10.f);
             Option("commander_group_defence_metal",50.f);
             Option("commander_group_defence_energy",1000.f);
             Option("commander_group_budget_seconds",30.f);
@@ -313,6 +316,10 @@ namespace CommanderCombat {
             Option("front_threat",Global::Commander::FrontThreat);
             Option("front_recovery",Global::Commander::FrontRecovery?1.f:0.f);
             Option("front_repair_combat",0.f);
+            Option("front_help",0.f);                 // owner 2026-12-30: help a constructor's frame nearby (rung "help")
+            Option("front_repair_near",0.f);          // owner 2026-12-30: repair damaged friendlies nearby (rung "repair_near")
+            Option("front_help_radius",500.f);
+            Option("front_help_seconds",2.f);
             Option("front_solar_income",0.f);
             Option("front_solar_max_income",0.f);
             Option("front_solar_storage",.2f);

@@ -259,6 +259,12 @@
 		"commander_group_drone_max": 2,
 		"commander_group_drone_cooldown": 20,
 		"commander_group_drone_reach": 1200,
+		// owner 2026-12-30: drone_heavy_min+ heavy drones (1000+ health: the Legion Heavy Drones a Myrmidon or
+		// Rampart launches) hitting us or seen within drone_radius of the group, carrier seen or not: the group's
+		// constructors build T1.5 AA (Ferret / SAM / Rhapsis, Chainsaw / Eradicator / Lupara) or T2 flak (Arbalest /
+		// Birdshot / Pluto), one tower per 2 heavy drones up to 3, one order per drone_heavy_cooldown. 0 = off.
+		"commander_group_drone_heavy_min": 2,
+		"commander_group_drone_heavy_cooldown": 10,
 		// owner 2026-11-03: probe Juno. 3+ jammed ghost images (pulse probe_*) within juno_porc_range of our
 		// forward-most porc and the juno_seconds minimum income above juno_metal / juno_energy: the group's
 		// T1 constructor builds a Juno juno_behind behind the porc nearest them; its first pulse goes to their centre.
@@ -320,6 +326,11 @@
 		"front_lane_margin": 150, "front_hold_seconds": 10, "front_standoff": 650, "front_radius": 500, "front_threat": 3,
 		"advance_roles": "FRONT,TACTICAL",
 		"front_repair_combat": 1,
+		// Owner 2026-12-30: with nothing of its own to build, the FRONT commander helps
+		// a frame one of our mobile constructors (T1 or T2) is building within
+		// front_help_radius of it, then repairs damaged friendlies there. Safety,
+		// retreat, cloak, D-gun and combat come first, as for all front work.
+		"front_help": 1, "front_repair_near": 1, "front_help_radius": 500, "front_help_seconds": 2,
 		"front_solar_income": 400, "front_solar_storage": 0.2, "front_solar_radius": 300,
 		// Hard ceiling, including stalls; an already started solar still finishes.
 		"front_solar_max_income": 1000,
@@ -333,7 +344,7 @@
 		// only while the enemy statics in reach outnumber them, so it moves forward with
 		// the front. Fire control is the artillery controller's (behaviour.json, D-493).
 		"artillery_local_max": 2, "artillery_local_radius": 700,
-		"front_ladder": "repair_combat,mex_defence,mex_lane,commander_group,territory_line,radar_ghost,advance,reclaim,hold",
+		"front_ladder": "repair_combat,mex_defence,mex_lane,commander_group,territory_line,radar_ghost,help,repair_near,advance,reclaim,hold",
 		// D-357 corridor mex sweep: spots within half-width + front_mex_reach (0: build
 		// distance) of the lane, front_mex_behind behind to front_mex_ahead ahead of the
 		// commander, en route every front_mex_seconds; enemy extractors there are

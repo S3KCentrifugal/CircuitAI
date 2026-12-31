@@ -167,7 +167,8 @@ bool CCommanderController::CanResumeFrontTask(CCircuitUnit* unit,IUnitTask* task
     Bind bound(this,PresetOfUnit(unit?unit->GetId():-1)); // D-388: this unit's preset
     if(!GroupTaskFunded(task)) return false;
     // Owner 2026-12-29: an order under the guns it just fled is not resumed.
-    if(auto* order=dynamic_cast<IBuilderTask*>(task); order && RetreatSiteBlocked(unit,order->GetPosition())) return false;
+    if(auto* order=dynamic_cast<IBuilderTask*>(task); order && !IsHelpWork(unit,order)
+        && RetreatSiteBlocked(unit,order->GetPosition())) return false;
     if(!role.frontDuty || !role.frontReady || cfg->front.persistent<=0) return true;
     if(HealthRetreat(unit) || EnergyRetreat(unit)) return false;
     // pending-all ghost radar: an adopted task (AdoptFrontWork) is kept out to
@@ -183,6 +184,25 @@ bool CCommanderController::CanResumeFrontTask(CCircuitUnit* unit,IUnitTask* task
         auto* target=ai->GetFriendlyUnit(repair->GetTargetId());
         return target && target->GetPos(ai->GetLastFrame()).SqDistance(unit->GetPos(ai->GetLastFrame()))
             <=SQUARE(unit->GetCircuitDef()->GetBuildDistance());
+    }
+    // Owner 2026-12-30: help and nearby repairs the commander chose itself are kept
+    // while their target stays inside the radius they were chosen in and safe.
+    if(const auto* own=states.Find(unit->GetId()); own && own->work.task==task
+        && (own->work.kind==WORK_HELP || own->work.kind==WORK_REPAIR_NEAR)) {
+        auto* repair=dynamic_cast<IRepairTask*>(task);
+        auto* target=repair?ai->GetFriendlyUnit(repair->GetTargetId()):nullptr;
+        if(!target && repair) target=ai->GetTeamUnit(repair->GetTargetId()); // a fresh frame of ours
+        if(!target) return false;
+        const auto at=target->GetPos(ai->GetLastFrame());
+        const float gap=at.distance2D(unit->GetPos(ai->GetLastFrame()));
+        // A damaged unit that walks off is not followed.
+        if(own->work.kind==WORK_REPAIR_NEAR && gap>unit->GetCircuitDef()->GetBuildDistance()
+            && target->GetUnit()->GetVel().SqLength2D()>1.f) return false;
+        // Walking away from it instead: the path is a detour.
+        if(own->work.helpWalkId==target->GetId() && gap>unit->GetCircuitDef()->GetBuildDistance()
+            && gap>own->work.helpWalkGap+96.f) return false;
+        return gap<=cfg->front.helpRadius+64.f
+            && HelpSiteAllowed(unit,at);
     }
     auto* build=dynamic_cast<IBuilderTask*>(task);
     if(!build) return false; // never restore a roaming guard/patrol/base queue
@@ -639,7 +659,21 @@ IUnitTask* CCommanderController::GroupAssist(CCircuitUnit* unit) {
         if(groupTask->GetAssignees().empty() || ai->GetLastFrame()>=slot->until) return nullptr;
         auto* state=states.Find(unit->GetId());
         if(!state) return nullptr;
+        // Owner 2026-12-30: the job has the build power it wants. Help its frame,
+        // or another constructor's nearby, or repair what is damaged nearby,
+        // before standing by for it.
+        const int now=ai->GetLastFrame();
         auto* current=unit->GetTask();
+        if(IsHelpWork(unit,current) && !current->IsDead() && CanResumeFrontTask(unit,current)) return current;
+        if((cfg->front.help>0 || cfg->front.repairNear>0) && now>=state->work.helpNext) {
+            state->work.helpNext=now+int(cfg->front.helpSeconds*FRAMES_PER_SEC);
+            for(int kind:{int(WORK_HELP),int(WORK_REPAIR_NEAR)}) {
+                auto* help=kind==WORK_HELP?HelpWork(unit,*state,now):RepairNearWork(unit,*state,now);
+                if(!help) continue;
+                state->work.task=help;state->work.kind=kind;state->work.reach=0;
+                return help;
+            }
+        }
         if(current && current==state->work.task && state->work.kind==20 && !current->IsDead()
             && current->GetType()==IUnitTask::Type::WAIT) return current;
         auto* wait=static_cast<IWaitTask*>(ai->GetBuilderManager()->Enqueue(TaskB::Wait(3*FRAMES_PER_SEC)));
@@ -1323,6 +1357,16 @@ IUnitTask* CCommanderController::GroupWork(CCircuitUnit* unit) {
     // the task's own timeout and ground-threat retreat end it.
     if(current && !current->IsDead() && ai->GetMilitaryManager()->IsDroneAATask(current)) return current;
     if(auto* started=StartedCommanderConstruction(unit)) return started;
+    // Owner 2026-12-19/12-30: a constructor of the group finishes the frame it has started, also when
+    // its commander walks on (headless: most deserted front frames, some 97 % built, were left
+    // to follow the commander). It leaves for health or where a known enemy weapon reaches the site,
+    // and catches up afterwards. O(1).
+    if(!Handles(unit) && ai->GetBuilderManager()->IsFrameKeep() && !HealthRetreat(unit)) {
+        auto* build=dynamic_cast<IBuilderTask*>(current);
+        if(build && !build->IsDead() && build->GetBuildType()<=IBuilderTask::BuildType::REPAIR && build->IsFramed()
+            && !build->GetTarget()->GetCircuitDef()->IsMobile()
+            && ai->GetThreatMap()->GetThreatAt(unit,build->GetTarget()->GetPos(ai->GetLastFrame()))<=THREAT_MIN) return current;
+    }
     // D-490: the commander's own construction is never swapped for another
     // build task, started or still walking to its site.
     if(Handles(unit) && cfg->front.keepOwnBuild>0 && IsOwnConstruction(unit,current)) return current;
@@ -1436,18 +1480,26 @@ IUnitTask* CCommanderController::GroupWork(CCircuitUnit* unit) {
 // Cost: once a second per group, O(remembered drone hits) for the trigger; on a
 // trigger 7 seats + the commander, one friendly query and <= 64 candidate sites.
 void CCommanderController::GroupDroneAA(CCircuitUnit* anchor,int frame) {
-    if(cfg->group.droneAA<=0 || !anchor || frame<groupDroneNext) return;
+    if(cfg->group.droneAA<=0 || !anchor) return;
     auto* military=ai->GetMilitaryManager();
     const auto center=anchor->GetPos(frame);
+    // Owner 2026-12-30: heavy drones first. Two of them are below droneMin, and a T1
+    // tower alone does not stop them. The count is one bounded enemy query a second.
+    springai::AIFloat3 heavyAt=center;
+    const int heavies=cfg->group.droneHeavyMin>0?military->HeavyDronesNear(center,cfg->group.droneRadius,
+        int(cfg->group.droneSeconds*FRAMES_PER_SEC),&heavyAt):0;
+    const bool heavy=heavies>0 && heavies>=int(cfg->group.droneHeavyMin);
+    if(!heavy && frame<groupDroneNext) return;
     const int drones=military->DroneAAHitsNear(center,cfg->group.droneRadius,int(cfg->group.droneSeconds*FRAMES_PER_SEC));
-    if(drones<int(cfg->group.droneMin)) return;
+    const bool light=frame>=groupDroneNext && drones>=int(cfg->group.droneMin);
+    if(!heavy && !light) return;
     // Free builders, nearest first: the front commander and the group seats.
     // Played 12-02 (Cortex fixture): the nearest, the commander, was refused by the
     // task (shelling keep-out under the drones) while a constructor could build,
     // so each candidate is tried in turn (at most 8, only on a trigger).
     std::vector<std::pair<float,CCircuitUnit*>> workers;
     const float reachSq=SQUARE(cfg->group.droneReach);
-    const auto consider=[&](int id) {
+    const auto consider=[&](int id,int kind) { // kind 0: light AA, 1: T1.5 AA or flak, 2: any builder (crew)
         auto* unit=id>=0?ai->GetTeamUnit(id):nullptr;
         if(!unit || unit->IsDead() || !unit->IsFinished() || !unit->GetCircuitDef()->IsBuilder()) return;
         for(const auto& w:workers) if(w.second==unit) return;
@@ -1462,11 +1514,36 @@ void CCommanderController::GroupDroneAA(CCircuitUnit* anchor,int frame) {
             if(!state || !state->keep.active || std::strcmp(state->keep.reason,"drones")!=0) return;
         }
         const float d=unit->GetPos(frame).SqDistance2D(center);
-        if(d>reachSq || !military->DroneAAGroupCanBuild(unit)) return;
+        if(d>reachSq || (kind==0 && !military->DroneAAGroupCanBuild(unit)) || (kind==1 && !military->DroneAAStrongCanBuild(unit))) return;
         workers.emplace_back(d,unit);
     };
-    consider(FrontCommanderId());
-    for(int id:{groupUnit,groupMembers[0],groupMembers[1],groupMembers[2],groupMembers[3],groupMembers[4],groupMembers[5]}) consider(id);
+    const auto gather=[&](int kind) {
+        workers.clear();
+        consider(FrontCommanderId(),kind);
+        for(int id:{groupUnit,groupMembers[0],groupMembers[1],groupMembers[2],groupMembers[3],groupMembers[4],groupMembers[5]}) consider(id,kind);
+    };
+    if(heavy) {
+        std::vector<CCircuitUnit*> units;
+        const auto list=[&](int kind) {gather(kind);units.clear();for(const auto& w:workers) units.push_back(w.second);};
+        if(frame>=groupHeavyDroneNext) {
+            // The tower stands for the group: the drones' mean position, at most 500 from the anchor.
+            const float off=std::sqrt(heavyAt.SqDistance2D(center));
+            if(off>500.f) {heavyAt=center+(heavyAt-center)*(500.f/off);CTerrainManager::CorrectPosition(heavyAt);}
+            list(1);
+            int covered=0;
+            const char* why="";
+            auto* strong=military->DroneAAStrong(units,heavyAt,heavies,"group",&covered,&why);
+            groupHeavyDroneNext=frame+(strong?int(cfg->group.droneHeavyCooldown*FRAMES_PER_SEC):5*FRAMES_PER_SEC);
+            if(strong) groupDroneNext=std::max(groupDroneNext,groupHeavyDroneNext); // the others help it before a light tower
+            // At most one line per 5 s ("covered" is the steady state).
+            else ai->LOG("[CommanderGroup] drone_aa_heavy team=%i heavies=%i at=%.0f,%.0f covered=%i free=%i skip=%s",
+                ai->GetTeamId(),heavies,heavyAt.x,heavyAt.z,covered,int(units.size()),why);
+        }
+        list(2);
+        military->DroneAACrew(units);
+        if(!light || frame<groupDroneNext) return;
+    }
+    gather(0);
     // Owner 2026-12-03: constructors first, the commander only when no seat can (its own
     // retreats took it off most towers in the round 7 fixture).
     std::sort(workers.begin(),workers.end(),[this](const auto& a,const auto& b){
