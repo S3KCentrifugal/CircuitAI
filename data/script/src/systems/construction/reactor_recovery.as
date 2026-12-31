@@ -166,13 +166,18 @@ namespace ReactorRecovery {
         return Starved() && d !is null && u.circuitDef.CanBuild(d) && aiEconomyMgr.metal.current >= d.costM
             && solarHands < Global::RoleSettings::Tech::ReactorRecoverySolars;
     }
+    // Energy waits for metal: the constructors go to the lost extractors instead (headless 12-30: ten solars were built
+    // on a full energy bank at +19 metal, and the T2 plant took five minutes).
+    bool MetalShort(CCircuitDef@ d) {
+        return !Starved() && aiEconomyMgr.energy.current >= 0.6f * aiEconomyMgr.energy.storage && aiEconomyMgr.metal.current < 4.0f * d.costM;
+    }
     IUnitTask@ SolarWork(CCircuitUnit@ u) {
         CCircuitDef@ d = SolarDef();
         if (d is null || !u.circuitDef.CanBuild(d)) return null;
         IBuilderTask@ cur = cast<IBuilderTask>(u.task);
         if (cur !is null && !cur.IsDead() && cur.buildDef is d) return u.task;
         if ((!EnergyUnder(Global::RoleSettings::Tech::ReactorRecoverySolarEnergyIncome) && !Dry()) || ai.frame < solarRetry
-            || solarHands >= Global::RoleSettings::Tech::ReactorRecoverySolars) return null;
+            || solarHands >= Global::RoleSettings::Tech::ReactorRecoverySolars || MetalShort(d)) return null;
         for (int i = int(solarTasks.length()) - 1; i >= 0; --i) {
             if (solarTasks[i] is null || solarTasks[i].IsDead()) { solarTasks.removeAt(i); continue; }
             if (solarTasks[i].GetUnits().length() == 0) { ++solarHands; return solarTasks[i]; }   // its slot stays claimed until the order ends
@@ -462,6 +467,8 @@ namespace ReactorRecovery {
             IBuilderTask@ order = cast<IBuilderTask>(Builder::EnergyBuildTask);
             if (order !is null && !order.IsDead() && order.target is null && order.buildDef is afus) aiBuilderMgr.AbortTask(order);
             Enter(FUSION, "every reactor is lost: fusion, then the turret block, then the advanced fusion");
+            // its explosion can take the extractors without reaching that system's own count of losses
+            if (EcoRecovery::On()) EcoRecovery::Start("every reactor lost");   // also with a gantry standing
             return;
         }
         if (phase == FUSION) Enter(TURRETS, "the fusion stands after " + (ai.frame - since) / SECOND + " s: turret block next");
