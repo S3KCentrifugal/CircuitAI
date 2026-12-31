@@ -1795,6 +1795,27 @@ bool CFactoryManager::IsSpendingPaused(CCircuitUnit::Id id) const
 	return (producer != nullptr) && producer->IsSpendingPaused();
 }
 
+CAllyUnit* CFactoryManager::FindFreeFrame(CCircuitUnit* turret) const
+{
+	const AIFloat3& pos = turret->GetPos(circuit->GetLastFrame());
+	const float radius = turret->GetCircuitDef()->GetBuildDistance() * 0.9f;
+	CAllyUnit* best = nullptr;
+	float bestTime = std::numeric_limits<float>::max();
+	for (int id : circuit->GetCallback()->GetFriendlyUnitIdsIn(pos, radius)) {
+		CCircuitUnit* cand = circuit->GetTeamUnit(id);
+		if ((cand == nullptr) || (cand == turret) || cand->IsFinished() || (cand->GetCircuitDef()->GetCostE() > 0.f)
+			|| cand->IsAttrNoRepair() || circuit->GetBuilderManager()->IsReclaimUnit(cand) || IsSpendingPaused(id))
+		{
+			continue;
+		}
+		if (cand->GetCircuitDef()->GetBuildTime() < bestTime) {
+			bestTime = cand->GetCircuitDef()->GetBuildTime();
+			best = cand;
+		}
+	}
+	return best;
+}
+
 CCircuitDef* CFactoryManager::GetFactoryToBuild(AIFloat3 position, bool isStart, bool isReset)
 {
 	return static_cast<CFactoryScript*>(script)->GetFactoryToBuild(position, isStart, isReset);
@@ -2312,6 +2333,10 @@ IUnitTask* CFactoryManager::CreateAssistTask(CCircuitUnit* unit)
 	CCircuitDef* terraDef = builderMgr->GetTerraDef();
 	const float maxCost = MAX_BUILD_SEC * economyMgr->GetAvgMetalIncome() * economyMgr->GetEcoFactor();
 	float curCost = std::numeric_limits<float>::max();
+	if (freeFrames && economyMgr->IsEnergyEmpty()) {
+		CAllyUnit* frame = FindFreeFrame(unit);
+		if (frame != nullptr) return Enqueue(TaskS::Repair(IBuilderTask::Priority::HIGH, frame));
+	}
 	circuit->UpdateFriendlyUnits();
 	// NOTE: OOAICallback::GetFriendlyUnitsIn depends on unit's radius
     // Keep the engine quad-field order/radius (first repair wins), but borrow

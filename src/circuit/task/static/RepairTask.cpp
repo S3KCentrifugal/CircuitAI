@@ -77,7 +77,26 @@ void CSRepairTask::Update()
 		return;
 	}
 
-	const bool isEnergyEmpty = economyMgr->IsEnergyEmpty();
+	bool isEnergyEmpty = economyMgr->IsEnergyEmpty();
+	if (isEnergyEmpty && circuit->GetFactoryManager()->IsFreeFrames() && !units.empty()) {
+		// a solar costs no energy: no reason to wait on it, and a reason to leave a frame that must wait
+		CFactoryManager* factoryMgr = circuit->GetFactoryManager();
+		CCircuitUnit* own = circuit->GetTeamUnit(targetId);
+		if ((own != nullptr) && !own->IsFinished() && (own->GetCircuitDef()->GetCostE() <= 0.f)) {
+			isEnergyEmpty = false;
+		} else {
+			CAllyUnit* frame = factoryMgr->FindFreeFrame(*units.begin());
+			if (frame != nullptr) {
+				IUnitTask* task = factoryMgr->Enqueue(TaskS::Repair(IBuilderTask::Priority::HIGH, frame));
+				decltype(units) tmpUnits = units;
+				for (CCircuitUnit* unit : tmpUnits) {
+					manager->AssignTask(unit, task);
+				}
+				manager->AbortTask(this);
+				return;
+			}
+		}
+	}
 	for (CCircuitUnit* unit : units) {
 		TRY_UNIT(circuit, unit,
 			unit->CmdWait(isEnergyEmpty);

@@ -361,6 +361,9 @@ namespace ReactorRecovery {
         const bool first = !holding;
         holding = phase != NONE;
         HoldTurretOrders(phase != NONE);
+        // With the energy bank empty the construction turrets still build solars, which cost none (headless 12-30, Cortex: one
+        // builder was left and put them up alone beside 35 waiting turrets; no fusion in 13 minutes).
+        aiFactoryMgr.SetFreeFrames(phase != NONE);
         // What stands goes on with the fusion; a new gantry or T2 plant waits for the advanced fusion (headless 12-30: a
         // gantry begun beside the turret block took its energy, and the 16 turrets needed 340 s instead of 140 s).
         const bool plantsWait = phase == FUSION || (phase != NONE && HasT2Builder());
