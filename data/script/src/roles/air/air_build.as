@@ -53,6 +53,7 @@ namespace AirBuild {
             IBuilderTask@ t = cast<IBuilderTask>(projects[i]);
             if (t is null || t.IsDead() || t.target !is null || t.buildDef is null || !IsReactor(t.buildDef)
                 || t.GetBuildType() != int(Task::BuildType::ENERGY) || !u.circuitDef.CanBuild(t.buildDef)) continue;
+            if (u.task is projects[i]) return projects[i];   // owner 2026-12-30: its own order, not somebody else's
             array<CCircuitUnit@>@ workers = t.GetUnits();
             if (workers !is null && workers.length() > 0) continue;
             if (!aiTerrainMgr.CanReachAt(u, t.GetBuildPos(), u.circuitDef.GetBuildDistance())) continue;

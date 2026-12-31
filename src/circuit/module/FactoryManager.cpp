@@ -2512,9 +2512,27 @@ void CFactoryManager::ClearYards()
 							cdef->GetDef()->GetName(), id, (frame - cur.frame) / FRAMES_PER_SEC,
 							fdef->GetDef()->GetName(), factory->GetId());
 				}
+				// Owner 2026-12-30 (headless Twin Lakes Park Redux, TECH AI 0): the only builder of the
+				// first T2 lab was walked 280 elmos off the old lab's yard, the frame at 2 % decayed away
+				// in 15 s, its ground was lost and the AI had no T2 and no fusion for 25 minutes. A builder
+				// on a started frame moves only to a spot from where it still reaches the frame, and goes
+				// on with it at once; with no such spot it stays until the frame is done.
+				CCircuitUnit* job = nullptr;
+				if ((task != nullptr) && (task->GetType() == IUnitTask::Type::BUILDER) && circuit->GetBuilderManager()->IsFrameKeep()
+					&& static_cast<IBuilderTask*>(task)->IsFramed())
+				{
+					job = static_cast<IBuilderTask*>(task)->GetTarget();
+					const float reach = cdef->GetBuildDistance() + job->GetCircuitDef()->GetRadius();
+					const AIFloat3& jp = job->GetPos(frame);
+					if ((p.SqDistance2D(jp) <= SQUARE(reach)) && (!geom::is_valid(out) || (out.SqDistance2D(jp) > SQUARE(reach * 0.95f)))) {
+						seen[id] = cur;
+						continue;
+					}
+				}
 				if (geom::is_valid(out)) {
 					TRY_UNIT(circuit, u,
 						u->CmdMoveTo(out, 0, frame + FRAMES_PER_SEC * 10);
+						if (job != nullptr) u->CmdRepair(job, UNIT_COMMAND_OPTION_SHIFT_KEY);
 					)
 					cur.kickFrame = frame;
 					++cur.kicks;

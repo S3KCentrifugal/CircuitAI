@@ -747,6 +747,11 @@ bool IBuilderTask::BuildAtSite(CCircuitUnit* unit, int options, int timeout)
         return false;
     }
     unit->CmdBuild(buildDef, buildPos, facing, options, timeout);
+    // Owner 2026-12-30 (Coastlines Dry headless, AI 6's first fusion framed 115 s late after 12
+    // steps): the obstruct step-away (Reevaluate) waits 5 s from the task frame, which was stamped
+    // at the last step. A step takes 4-5 s, so the next one came within a second of the new build
+    // command, before the standing vehicle had turned and laid the frame. The 5 s run from here.
+    unit->SetTaskFrame(manager->GetCircuit()->GetLastFrame());
     return true;
 }
 
@@ -1249,9 +1254,13 @@ bool IBuilderTask::Reevaluate(CCircuitUnit* unit)
 	// influence, the branch above) or a retreat (OnUnitDamaged) pauses it, and it returns after
 	// (TakePausedFrame). Guard and reclaim jobs keep their old re-evaluation. Cost: one flag read.
 	const bool framed = IsFramed();
+	// Owner 2026-12-30: the influence test alone let constructors go with the nearest enemy 700-1500
+	// away and out of range (6 headless games: about 100 frames never returned to). A constructor
+	// leaves only where a known enemy weapon reaches it (threat map); commanders keep the old test.
 	if (circuit->GetBuilderManager()->IsFrameKeep() && framed
 		&& (buildType != BuildType::GUARD) && (buildType != BuildType::RECLAIM)
-		&& (circuit->GetInflMap()->GetInfluenceAt(pos) > -INFL_EPS))
+		&& ((circuit->GetInflMap()->GetInfluenceAt(pos) > -INFL_EPS)
+			|| (!cdef->IsRoleComm() && (circuit->GetThreatMap()->GetThreatAt(unit, pos) <= THREAT_MIN))))
 	{
 		return true;
 	}

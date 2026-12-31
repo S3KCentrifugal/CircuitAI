@@ -4062,7 +4062,11 @@ circuit::CCircuitUnit* circuit::CBuilderManager::TakePausedFrame(CCircuitUnit* b
 		return nullptr;
 	}
 	// still unsafe: keep the record and let policy give other work for now
-	if (circuit->GetInflMap()->GetInfluenceAt(frame->GetPos(frameNow)) < -INFL_EPS) return nullptr;
+	// (owner 2026-12-30: for a constructor unsafe means a known enemy weapon reaches the frame, as in
+	// IBuilderTask::Reevaluate)
+	const springai::AIFloat3& framePos = frame->GetPos(frameNow);
+	if ((circuit->GetInflMap()->GetInfluenceAt(framePos) < -INFL_EPS)
+		&& (builder->GetCircuitDef()->IsRoleComm() || (circuit->GetThreatMap()->GetThreatAt(builder, framePos) > THREAT_MIN))) return nullptr;
 	pausedFrames.erase(it);
 	circuit->LOG("[FrameKeep] resume builder=%i frame=%i %s", builder->GetId(), frame->GetId(), frame->GetCircuitDef()->GetDef()->GetName());
 	return frame;

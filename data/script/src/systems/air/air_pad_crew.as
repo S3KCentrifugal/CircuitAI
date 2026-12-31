@@ -119,6 +119,19 @@ namespace AirPadCrew {
         }
         return null;
     }
+    // Owner 2026-12-30 (Twin Lakes Park Redux and Coastlines Dry headless): native re-asks a builder
+    // that is still flying to its site (IBuilderTask::Reevaluate). The crew's own reactor order then
+    // looked taken (ResumeReactor skips an order with a builder), PadWork returned nothing and Hold
+    // swapped the crew onto a 3 s wait. It took the order up again and lost it again every 4 s, no
+    // build command ever went out, the order was cancelled after 30 s and the bay skipped for 5 min.
+    // The crew keeps a frame it works on and its unstarted pad orders (reactor, converter).
+    // O(1) per ask.
+    bool KeepsJob(CCircuitUnit@ u)
+    {
+        IBuilderTask@ job = cast<IBuilderTask>(u.task);
+        if (job is null || job.IsDead() || job.buildDef is null || job.GetBuildType() >= int(Task::BuildType::REPAIR)) return false;
+        return job.target !is null || AirBuild::IsReactor(job.buildDef) || job.GetBuildType() == int(Task::BuildType::CONVERT);
+    }
     // Builder hook, before the early mex upgraders. keep = true: u is the pad's and must not
     // fall through to other programs (it waits for the pad's next job instead).
     IUnitTask@ Work(CCircuitUnit@ u, bool &out keep)
@@ -134,6 +147,7 @@ namespace AirPadCrew {
         }
         if (crew.id != u.id) return null;
         keep = true;
+        if (KeepsJob(u)) return u.task;
         IUnitTask@ t = PadWork(u);
         if (t !is null) return t;
         if (!PadOpen()) {

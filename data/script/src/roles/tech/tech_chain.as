@@ -983,7 +983,7 @@ namespace TechChain
         CCircuitDef@ buffer = ai.GetCircuitDef(nukeEnergyDef);
         return buffer !is null && (EnergyStanding(buffer) >= nukeSiloEnergyCount || SiloPowerMet(fusion, buffer));
     }
-    IUnitTask@ SupportedProject(CCircuitDef@ d, Task::BuildType type)
+    IUnitTask@ SupportedProject(CCircuitDef@ d, Task::BuildType type, CCircuitUnit@ u)
     {
         if (d.GetName() == DefFor("silo")) {
             CCircuitDef@ fusion = ai.GetCircuitDef(DefFor("fusion"));
@@ -1022,6 +1022,16 @@ namespace TechChain
         // Keep the completed-power query, resource gates and five-second retry.
         const bool compact = CompactEco::Active();
         const int zoneCount = compact ? int(CompactEco::groups.length()) : Layout::ZoneCount();
+        // Owner 2026-12-30 (headless Twin Lakes Park Redux, AI 12): a cramped base has no turret box, so
+        // there was no zone to search and the nuke rush asked for its fusion for the whole game. Pack it
+        // on the free ground near the lab, as every other structure of such a base.
+        if (zoneCount == 0 && d.GetName() != DefFor("silo")) {   // the silo has SiloSiteFallback
+            IUnitTask@ packed = Layout::Place(type, Task::Priority::HIGH, d, 300 * SECOND, u);
+            if (packed is null) { ProjectBlocked("no-packed-site",d,nd.count-aiBuilderMgr.GetUnfinishedCount(nd),required); return null; }
+            projectBlocker="";
+            powerSiteRetry = 0;
+            return packed;
+        }
         for (int z = 0; z < zoneCount; ++z) {
             const int slot = aiTerrainMgr.PackNearBuiltPower(compact ? CompactEco::zones[z] : Layout::ZoneAt(z), d,
                 compact ? CompactEco::groups[z] : Layout::nanoGroup,
@@ -1175,7 +1185,7 @@ namespace TechChain
             return Layout::NanoTask(u, Task::Priority::HIGH);
         }
         if (NukeRush() && (key == "fusion" || key == "silo"))
-            return SupportedProject(d, key == "silo" ? Task::BuildType::BIG_GUN : Task::BuildType::ENERGY);
+            return SupportedProject(d, key == "silo" ? Task::BuildType::BIG_GUN : Task::BuildType::ENERGY, u);
         if (key == "silo") {
             return Builder::EnqueueNukeSilo(Global::AISettings::Side, Layout::BaseCentre(), SQUARE_SIZE * 32, 300 * SECOND);
         }
