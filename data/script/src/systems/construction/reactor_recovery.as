@@ -90,16 +90,16 @@ namespace ReactorRecovery {
     }
     // The lab against the standing turrets with its way out tested: on a free cell between them its constructors could
     // not walk off its yard (headless 12-31, Legion and Cortex: the fusion was ordered, and nobody came).
-    IUnitTask@ OrderLabAt(CCircuitDef@ d, const AIFloat3 &in hub) {
+    IUnitTask@ OrderLabAt(CCircuitDef@ d, const AIFloat3 &in hub, float most = 400.0f) {
         Layout::RegisterFactoryZones();
         const int id = aiTerrainMgr.PackFactoryFlush(d, hub);
         if (id < 0) return null;
         const AIFloat3 p = aiTerrainMgr.GetReservationPos(id);
-        if (p.distance2D(hub) > 400.0f) { aiTerrainMgr.ReleaseReservation(id); return null; }
+        if (p.distance2D(hub) > most) { aiTerrainMgr.ReleaseReservation(id); return null; }
         IUnitTask@ t = aiBuilderMgr.Enqueue(TaskB::Factory(Task::Priority::NOW, d, p, null, 0.0f, false, true, 300 * SECOND));
         if (t is null) { aiTerrainMgr.ReleaseReservation(id); return null; }
         if (!AiPinReservation(t, id)) { aiBuilderMgr.AbortTask(t); return null; }
-        Log(d.GetName() + " against the standing turrets at " + int(p.x) + "," + int(p.z) + ", " + int(p.distance2D(hub)) + " from their middle");
+        Log(d.GetName() + " with a free way out at " + int(p.x) + "," + int(p.z) + ", " + int(p.distance2D(hub)) + " from " + int(hub.x) + "," + int(hub.z));
         return t;
     }
     int plantWaitLog = 0;
@@ -154,6 +154,7 @@ namespace ReactorRecovery {
             if (plantTask is null) @plantTask = Layout::OrderFactory(d, 300 * SECOND, true);
             // the layout has no factory site without a standing turret (headless 12-30: all turrets lost, the last
             // constructor built solars for 14 minutes)
+            if (plantTask is null) @plantTask = OrderLabAt(d, Layout::BaseCentre(), 2200.0f);
             if (plantTask is null) @plantTask = OrderFree(u, Task::BuildType::FACTORY, d, Layout::BaseCentre(), 128.0f, 1100.0f);
             // a full base had no room for 5 to 7 minutes (headless 12-31, two losses at 26 and 27 minutes)
             if (plantTask is null) @plantTask = OrderFree(u, Task::BuildType::FACTORY, d, Layout::BaseCentre(), 1150.0f, 2200.0f);
@@ -777,12 +778,26 @@ namespace ReactorRecovery {
                 if (p.x < 64.0f || p.z < 64.0f || p.x > float(aiTerrainMgr.GetTerrainWidth()) - 64.0f || p.z > float(aiTerrainMgr.GetTerrainHeight()) - 64.0f) continue;
                 p = aiTerrainMgr.CanonicalBuildPosition(d, p, 0);
                 if (d is Layout::nano && Bad(p)) continue;
+                // a solar never takes the reactors' ground
+                if (type == Task::BuildType::ENERGY && d.costM < 1000.0f && ((fusionAt.x >= 0.0f && p.distance2D(fusionAt) < 160.0f) || (afusAt.x >= 0.0f && p.distance2D(afusAt) < 160.0f)
+                    || (ground.x >= 0.0f && p.distance2D(ground) < 160.0f))) continue;
                 if (!aiTerrainMgr.CanReserveBuilding(d, p, 0)) { ++taken; continue; }
                 if (!aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance())) { ++far; continue; }
                 int rejection = 0;
-                IUnitTask@ t = aiBuilderMgr.EnqueueReserved(type == Task::BuildType::FACTORY
-                    ? TaskB::Factory(Task::Priority::NOW, d, p, null, 0.0f, false, true, 300 * SECOND)
-                    : TaskB::Common(type, Task::Priority::HIGH, d, p, 0.0f, true, 200 * SECOND), 0, rejection);
+                IUnitTask@ t = null;
+                // EnqueueReserved takes no factory and no energy building (refusal 1): the ground is reserved here and
+                // pinned to the order (headless 12-31, Armada: 18 lab orders refused at a time, no recovery in 12 minutes).
+                if (type == Task::BuildType::FACTORY || type == Task::BuildType::ENERGY) {
+                    const int slot = aiTerrainMgr.ReserveBuilding(d, p, 0);
+                    if (slot < 0) { ++refused; rejected = 3; continue; }
+                    const AIFloat3 q = aiTerrainMgr.GetReservationPos(slot);
+                    if (type == Task::BuildType::FACTORY) @t = aiBuilderMgr.Enqueue(TaskB::Factory(Task::Priority::NOW, d, q, null, 0.0f, false, true, 300 * SECOND));
+                    else @t = aiBuilderMgr.Enqueue(TaskB::Common(type, Task::Priority::HIGH, d, q, 0.0f, true, 200 * SECOND));
+                    if (t is null) { aiTerrainMgr.ReleaseReservation(slot); rejection = 5; }
+                    else if (!AiPinReservation(t, slot)) { aiBuilderMgr.AbortTask(t); @t = null; rejection = 4; }
+                } else {
+                    @t = aiBuilderMgr.EnqueueReserved(TaskB::Common(type, Task::Priority::HIGH, d, p, 0.0f, true, 200 * SECOND), 0, rejection);
+                }
                 if (t !is null) { Log(d.GetName() + " on free ground at " + int(p.x) + "," + int(p.z) + " by " + u.circuitDef.GetName() + " " + u.id); return t; }
                 ++refused; rejected = rejection;
             }
@@ -981,6 +996,12 @@ namespace ReactorRecovery {
         }
     }
 
+    // The native order turns into help for an ally's same frame within 1000 elmos: the T2 constructors left for 3 minutes
+    // with the 16 turrets standing (8v8 headless 12-31).
+    void OwnFrame(IUnitTask@ t) {
+        IBuilderTask@ b = cast<IBuilderTask>(t);
+        if (b !is null) b.ownFrameOnly = true;
+    }
     IUnitTask@ AfusWork(CCircuitUnit@ u) {
         CCircuitDef@ d = ai.GetCircuitDef(AfusName());
         if (d is null || !u.circuitDef.CanBuild(d)) return null;
@@ -1011,6 +1032,7 @@ namespace ReactorRecovery {
         placing = false;
         if (t is null) { afusSearch = ai.frame + 5 * SECOND; return null; }
         @afusTask = t;
+        OwnFrame(t);
         Builder::_SetEnergyBuildTask(t);
         IBuilderTask@ b = cast<IBuilderTask>(t);
         Log("advanced fusion ordered (" + how + ") by " + u.circuitDef.GetName() + " " + u.id + (b is null ? "" : " at " + int(b.GetBuildPos().x) + "," + int(b.GetBuildPos().z)));
@@ -1098,6 +1120,7 @@ namespace ReactorRecovery {
         if (t !is null) {
             Builder::_SetEnergyBuildTask(t);
             @fusTask = t;
+            OwnFrame(t);
             stuckSince = -1;
             IBuilderTask@ b = cast<IBuilderTask>(t);
             if (b !is null) fusionAt = b.GetBuildPos();

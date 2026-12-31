@@ -230,6 +230,9 @@ protected:
 	// Owner 2026-12-08: air-built high-ground guns: the site search does not refuse spots under threat (the AA that
 	// covers the high ground slid a Rattlesnake order 260 elmos down to low ground); the script's crew rules handle fire
 	bool siteIgnoreThreat = false;
+	// Set by scripts: this order builds its own frame and never turns into help for an ally's
+	// same building within 1000 elmos (TECH reactor recovery, headless 12-31).
+	bool ownFrameOnly = false;
 	void TakeReservation(CTerrainManager* terrainMgr);  // after a FindBuildSite that may have served one
 public:
 	bool PinReservation(int id);
