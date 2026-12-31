@@ -112,6 +112,10 @@ namespace RoleFront {
         startLimits.set("corap", Global::RoleSettings::Front::StartCapT1AircraftPlants);
         startLimits.set("legap", Global::RoleSettings::Front::StartCapT1AircraftPlants);
 
+        startLimits.set("armaap", Global::RoleSettings::Front::StartCapT2AircraftPlants);
+        startLimits.set("coraap", Global::RoleSettings::Front::StartCapT2AircraftPlants);
+        startLimits.set("legaap", Global::RoleSettings::Front::StartCapT2AircraftPlants);
+
         startLimits.set("armsilo", Global::RoleSettings::Front::StartCapNukeSilos);
         startLimits.set("corsilo", Global::RoleSettings::Front::StartCapNukeSilos);
         startLimits.set("legsilo", Global::RoleSettings::Front::StartCapNukeSilos);
@@ -704,7 +708,32 @@ namespace RoleFront {
         return (lastSwitchFrame + interval) <= ai.frame;
     }
 
+    // Native's extra factory (All That Glitters 2026-12-31, AI 12): why this one waits, "" = it does not.
+    // The first T1 and T2 ground factories are never held here: T2 constructors come from the T2 one.
+    string Front_ExtraFactoryHeld(const CCircuitDef@ facDef) {
+        if (!Global::RoleSettings::Front::HoldExtraFactories || facDef is null) return "";
+        const string n = facDef.GetName();
+        if (UnitHelpers::GetAllT1AircraftPlants().find(n) >= 0 || UnitHelpers::GetAllT2AircraftPlants().find(n) >= 0) return "a FRONT builds no air plant";
+        if (FrontEcoPad::FinishedFusions() > 0) return "";
+        array<string> t2Bots = UnitHelpers::GetAllT2BotLabs();
+        array<string> t2Vehicles = UnitHelpers::GetAllT2VehicleLabs();
+        if ((t2Bots.find(n) >= 0 || t2Vehicles.find(n) >= 0)
+            && UnitDefHelpers::SumUnitDefCounts(t2Bots) + UnitDefHelpers::SumUnitDefCounts(t2Vehicles) == 0) return "";
+        if (UnitHelpers::GetAllT1BotLabs().find(n) >= 0 || UnitHelpers::GetAllT1VehicleLabs().find(n) >= 0) return "";   // one T1 ground factory: below
+        return "no fusion stands yet";
+    }
+    int g_frontExtraFactoryLog = -100000;
+
     bool Front_AiIsSwitchAllowed(const CCircuitDef@ facDef, float armyCost, int factoryCount, float metalCurrent, bool &out assistRequired) {
+        const string held = Front_ExtraFactoryHeld(facDef);
+        if (held != "") {
+            if (ai.frame - g_frontExtraFactoryLog >= 60 * SECOND) {
+                g_frontExtraFactoryLog = ai.frame;
+                GenericHelpers::LogUtil("[FRONT][Factory] native switch to " + facDef.GetName() + " held: " + held, 1);
+            }
+            assistRequired = false;
+            return false;
+        }
         if (facDef !is null && (Factory::userData[facDef.id].attr & Factory::Attr::T2) != 0
             && !Team::Donation::FrontFactoryAllowed()) {
             assistRequired = false;

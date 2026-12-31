@@ -163,6 +163,12 @@ namespace Front {
             // Start Caps
             int StartCapRezBots = 10;
             int StartCapT1AircraftPlants = 0;
+            // All That Glitters 2026-12-31, AI 12: two Legion T2 air constructors traded by the AIR AI for a turret gave native's
+            // factory switch a T2 air plant to order; it built two (2900 metal each) with no fusion and left them idle
+            int StartCapT2AircraftPlants = 0;
+            // Native's factory switch: no air plant ever, and until the first fusion stands nothing but a missing T1 or T2
+            // ground factory (front.as Front_ExtraFactoryHeld). false = the caps only
+            bool HoldExtraFactories = true;
             int StartCapNukeSilos = 0;
 
             // T3 gantries (owner, 2026-11-01; systems/production/front_gantry.as): build TECH's late heavies
