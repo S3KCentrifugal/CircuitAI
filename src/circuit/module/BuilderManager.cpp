@@ -1211,19 +1211,19 @@ CCircuitUnit* CBuilderManager::FindOwnNear(const AIFloat3& pos, float radius, co
 	const float radiusSq = radius * radius;
 	CCircuitUnit* best = nullptr;
 	float bestSq = std::numeric_limits<float>::max();
-	for (const auto& kv : circuit->GetTeamUnits()) {
-		CCircuitUnit* unit = kv.second;
-		if ((unit == nullptr) || unit->IsDead() || ((def != nullptr) && (unit->GetCircuitDef() != def))) {
-			continue;
-		}
-		if (unit->GetUnit()->IsBeingBuilt()) {
-			continue;
-		}
+	const auto consider = [&](CCircuitUnit* unit) {
+		if ((unit == nullptr) || unit->IsDead() || ((def != nullptr) && (unit->GetCircuitDef() != def))) return;
+		if (unit->GetUnit()->IsBeingBuilt()) return;
 		const float sq = pos.SqDistance2D(unit->GetPos(frame));
 		if ((sq <= radiusSq) && (sq < bestSq)) {
 			bestSq = sq;
 			best = unit;
 		}
+	};
+	if (def != nullptr) {  // only the units of that kind, in the same (id) order
+		for (const int id : circuit->GetOwnedUnitIdsForDef(def)) consider(circuit->GetTeamUnit(id));
+	} else {
+		for (const auto& kv : circuit->GetTeamUnits()) consider(kv.second);
 	}
 	return best;
 }
@@ -1235,18 +1235,20 @@ CCircuitUnit* CBuilderManager::FindUnfinishedNear(const AIFloat3& pos, float rad
 	const float radiusSq = SQUARE(radius);
 	CCircuitUnit* best = nullptr;
 	float bestSq = std::numeric_limits<float>::max();
-	for (const auto& kv : circuit->GetTeamUnits()) {  // D-108 crash: never the map's keys
-		CCircuitUnit* unit = kv.second;
+	if (unfinishedUnits.empty()) return nullptr;
+	const auto consider = [&](CCircuitUnit* unit) {  // D-108 crash: never the map's keys
 		if ((unit == nullptr) || unit->IsDead() || ((def != nullptr) && (unit->GetCircuitDef() != def))
-			|| (unfinishedUnits.find(unit) == unfinishedUnits.end()) || !unit->GetUnit()->IsBeingBuilt())
-		{
-			continue;
-		}
+			|| (unfinishedUnits.find(unit) == unfinishedUnits.end()) || !unit->GetUnit()->IsBeingBuilt()) return;
 		const float sq = unit->GetPos(frame).SqDistance2D(pos);
 		if ((sq <= radiusSq) && (sq < bestSq)) {
 			bestSq = sq;
 			best = unit;
 		}
+	};
+	if (def != nullptr) {
+		for (const int id : circuit->GetOwnedUnitIdsForDef(def)) consider(circuit->GetTeamUnit(id));
+	} else {
+		for (const auto& kv : circuit->GetTeamUnits()) consider(kv.second);
 	}
 	return best;
 }
@@ -2646,10 +2648,13 @@ void CBuilderManager::CollectAlliedResurrections(CCircuitUnit* unit, std::unorde
 {
     auto* clb = circuit->GetCallback();
     const int frame = circuit->GetLastFrame();
-    for (Unit* friendly : clb->GetFriendlyUnits()) {
-        const int id = friendly->GetUnitId();
+    // The shared allied list: asking the engine for wrapper objects here read every allied unit's definition again
+    // for each rez bot that looked for work, and never freed the wrappers (perf 2026-12-30).
+    circuit->UpdateFriendlyUnits();
+    for (const auto& kv : circuit->GetFriendlyUnits()) {
+        const int id = kv.first;
         if (id == unit->GetId()) continue;
-        const CCircuitDef* definition = circuit->GetCircuitDef(clb->Unit_GetDefId(id));
+        const CCircuitDef* definition = kv.second->GetCircuitDef();
         if (definition == nullptr || !definition->IsAbleToResurrect()) continue;
         ResurrectionClaim claim;
         COOAICallback* ownerCallback = nullptr;
@@ -2698,11 +2703,13 @@ IBuilderTask* CBuilderManager::FindRecoveryTask(CCircuitUnit* unit, int mode, fl
     float best = radius * radius;
     if (mode == 1) {
         CAllyUnit* selected = nullptr;
-        // Callback wrapper storage is borrowed for this loop only. Reuse the
+        // The shared allied list (see CollectAlliedResurrections). Reuse the
         // existing repair task for a target; never abort another worker's job.
-        for (Unit* candidate : clb->GetFriendlyUnits()) {
-            const int id = candidate->GetUnitId();
-            CCircuitDef* def = circuit->GetCircuitDef(clb->Unit_GetDefId(id));
+        circuit->UpdateFriendlyUnits();
+        for (const auto& kv : circuit->GetFriendlyUnits()) {
+            Unit* candidate = kv.second->GetUnit();
+            const int id = kv.first;
+            CCircuitDef* def = circuit->GetCircuitDef(kv.second->GetCircuitDef()->GetId());
             if (id == unit->GetId() || def == nullptr || !def->IsMobile() || def->IsAbleToFly()
                 || def->GetDef()->GetMinWaterDepth() <= 0 || (preferred != nullptr && def != preferred)
                 || candidate->IsBeingBuilt() || candidate->GetHealth() >= candidate->GetMaxHealth() * .995f) continue;
