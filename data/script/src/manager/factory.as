@@ -131,6 +131,11 @@ namespace Factory {
 
 	IUnitTask@ AiMakeTask(CCircuitUnit@ u)
 	{
+		// owner, 2026-12-30: every reactor lost and no T1 constructor left for the turret block (reactor_recovery.as)
+		if (ReactorRecovery::NeedsTurretBuilder() && !Lifecycle::IsRetiring(u) && !u.IsSpendingPaused()) {
+			IUnitTask@ rt = ReactorRecovery::T1PlantTask(u);
+			if (rt !is null) return rt;
+		}
 		IUnitTask@ t = _AiMakeTaskChain(u);
 		// owner, 2026-12-18: the T1 constructor cap covers every provider and every T1 ground lab (spam, edge lane
 		// and rez labs too) while the T1 factory lock holds; a capped T1 constructor order waits 3 s instead

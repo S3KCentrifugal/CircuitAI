@@ -189,13 +189,68 @@ namespace ReactorRecovery {
                 && u.circuitDef.CanBuild(Layout::nano) && MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos) <= r2) ++turretHands;
         }
     }
-    // A T1 plant makes a constructor before anything else until two are there (tech.as).
-    bool NeedsTurretBuilder() { return phase == TURRETS && turretHands < 2; }
+    // T2 constructors cannot build a solar either: with energy starved the T1 plant comes before the fusion, 5 minutes at
+    // most (headless 12-31, Cortex: a lone T2 constructor had the fusion at 5 % after 3 minutes on +81 energy).
+    int t1First = -1;               // the T1 plant went before the fusion since this frame
+    bool T1First() {
+        if (phase != FUSION || turretHands > 0 || ai.frame < since + 10 * SECOND || !Starved()) return false;
+        if (t1First >= 0) return ai.frame - t1First < 300 * SECOND;
+        CCircuitUnit@ f = aiBuilderMgr.FindUnfinishedNear(Layout::BaseCentre(), Global::RoleSettings::Tech::ReactorRecoveryRadius, ai.GetCircuitDef(FusionName()));
+        if (f !is null && f.GetBuildProgress() >= 0.5f) return false;
+        t1First = ai.frame;
+        Log("no T1 constructor and no energy: a T1 plant goes before the fusion");
+        return true;
+    }
+    // A T1 plant makes a constructor before anything else: one for the solars, two for the turrets. Asked ahead of every
+    // other provider and of the limits on T1 constructors (factory.as; headless 12-31, Cortex: the new lab made two
+    // resurrection bots with the last energy).
+    bool NeedsTurretBuilder() { return (phase == TURRETS && turretHands < 2) || T1First(); }
+    IUnitTask@ T1PlantTask(CCircuitUnit@ f) {
+        if (!NeedsTurretBuilder() || f is null || f.circuitDef is null) return null;
+        array<string> plants = T1PlantNames();
+        const string side = Global::AISettings::Side, name = f.circuitDef.GetName();
+        if (name != plants[0] && name != plants[1]) return null;
+        array<string> bots = UnitHelpers::GetT1BotConstructors(side);
+        if (name == plants[0] && bots.length() == 0) return null;
+        CCircuitDef@ d = ai.GetCircuitDef(name == plants[0] ? bots[0] : UnitHelpers::GetT1AirConstructorNameForSide(side));
+        if (d is null) return null;
+        if (d.maxThisUnit <= d.count) d.maxThisUnit = d.count + 1;
+        IUnitTask@ t = aiFactoryMgr.Enqueue(TaskS::Recruit(Task::RecruitType::BUILDPOWER, Task::Priority::NOW, d, f.GetPos(ai.frame), 64.f));
+        if (t !is null) Log(name + " " + f.id + " makes a T1 constructor first");
+        return t;
+    }
+    // Every 3 s: the T2 constructors leave the fusion for the T1 plant.
+    void T1Crew() {
+        if (ai.frame < t1Look || !T1First()) return;
+        t1Look = ai.frame + 3 * SECOND;
+        CCircuitDef@ fus = ai.GetCircuitDef(FusionName());
+        const float r2 = Global::RoleSettings::Tech::ReactorRecoveryRadius * Global::RoleSettings::Tech::ReactorRecoveryRadius;
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        for (uint i = 0; fus !is null && i < ids.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || u.GetBuildProgress() < 1.0f || UnitHelpers::IsCommander(u.circuitDef) || !u.circuitDef.CanBuild(fus)
+                || Untouchable(u) || MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos) > r2) continue;
+            IUnitTask@ t = T1PlantWork(u);
+            if (t !is null && t !is u.task) aiBuilderMgr.AssignTask(u, t);
+        }
+    }
+    int t1Look = 0;
     IUnitTask@ T1PlantWork(CCircuitUnit@ u) {
         if (t1Task !is null && t1Task.IsDead()) { @t1Task = null; t1Retry = AiMax(t1Retry, ai.frame + 2 * SECOND); }
-        if (phase != TURRETS || turretHands > 0) return null;
+        if (turretHands > 0 || (phase != TURRETS && !T1First())) return null;
         array<string> names = T1PlantNames();
-        for (uint i = 0; i < names.length(); ++i) if (TechBuild::FinishedOf(names[i]) > 0) return null;
+        bool stands = false;
+        for (uint i = 0; i < names.length(); ++i) if (TechBuild::FinishedOf(names[i]) > 0) stands = true;
+        if (stands) {   // its first constructor is helped
+            array<Id>@ ids = ai.GetOwnedUnitIds();
+            for (uint i = 0; i < ids.length(); ++i) {
+                CCircuitUnit@ l = ai.GetTeamUnit(ids[i]);
+                if (l is null || l.circuitDef is null || l.GetBuildProgress() < 1.0f || (l.circuitDef.GetName() != names[0] && l.circuitDef.GetName() != names[1])) continue;
+                CCircuitUnit@ made = aiBuilderMgr.FindProducedNear(l.GetPos(ai.frame), TechFactories::LabYardRadius);
+                if (made !is null && made.GetBuildProgress() < 1.0f) return HelpFrame(u, made);
+            }
+            return phase == FUSION ? aiBuilderMgr.Enqueue(TaskB::Wait(2 * SECOND)) : null;   // not back to the fusion for a moment
+        }
         if (t1Task !is null) {
             if (u.task is t1Task) return t1Task;
             IBuilderTask@ b = cast<IBuilderTask>(t1Task);
@@ -634,7 +689,7 @@ namespace ReactorRecovery {
 
     void Enter(int next, const string &in why) {
         if (phase == NONE) since = ai.frame;
-        turretHands = 1; t1Retry = 0;
+        turretHands = 1; t1Retry = 0; t1First = -1;
         phase = next; phaseSince = ai.frame; turretSlotFrame = ai.frame; stuckSince = -1; turretsHere = 0; plantFreeFrame = ai.frame;
         pendingFrame = ai.frame; turretGain = ai.frame; turretsMost = 0; noSlotSince = -1; holdFrame = 0; fusFreeRetry = 0;
         if (clearTask !is null && !clearTask.IsDead() && next == TURRETS) aiBuilderMgr.AbortTask(clearTask);   // the fusion's ground
@@ -666,6 +721,8 @@ namespace ReactorRecovery {
         if (fusions == 0) {
             if (phase == FUSION) {
                 CountTurrets();
+                CountTurretHands();
+                T1Crew();
                 Recruit();
                 ClearCrew();
                 if (stuckSince >= 0 && ai.frame - stuckSince >= Global::RoleSettings::Tech::ReactorRecoveryStuckSeconds * SECOND) {
@@ -1148,6 +1205,10 @@ namespace ReactorRecovery {
             IUnitTask@ p = PlantWork(u);
             if (p is null) @p = SolarWork(u);
             return p !is null ? p : HelpPlant(u);
+        }
+        if (T1First()) {
+            IUnitTask@ t1 = T1PlantWork(u);
+            if (t1 !is null) return t1;
         }
         IBuilderTask@ cur = cast<IBuilderTask>(u.task);
         if (cur !is null && !cur.IsDead()) {
