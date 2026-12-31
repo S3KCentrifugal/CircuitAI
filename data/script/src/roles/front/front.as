@@ -710,6 +710,13 @@ namespace RoleFront {
             assistRequired = false;
             return false;
         }
+        // Owner 2026-12-31: one T2 bot lab or vehicle plant per FRONT. Native holds its pick until it may switch and
+        // does not ask the cap again, so a plant picked before our first one was framed came as a second one.
+        if (!FrontT2LabCrew::Allowed(facDef)) {
+            GenericHelpers::LogUtil("[FRONT][T2Lab] one T2 factory: native switch to " + facDef.GetName() + " refused", 2);
+            assistRequired = false;
+            return false;
+        }
         // Owner 2026-11-24 (Baryon: teams 10/11 built a second T1 vehicle plant
         // at ~6 min): native's factory switch skips the income check, so it
         // re-picked the same T1 plant once the army passed 1.2 x its cost. A
@@ -1510,6 +1517,8 @@ namespace RoleFront {
                     storedMetalTriggerMet = (aiEconomyMgr.metal.current >= (t2LabDef.costM * Global::RoleSettings::Front::T2LabStoredMetalThresholdRatio));
                 }
                 if (incomeTriggerMet || timeTriggerMet || storedMetalTriggerMet) {
+                    IUnitTask@ given = FrontT2LabCrew::Pending(u);   // owner 2026-12-31: join the order already out
+                    if (given !is null) return given;
                     AIFloat3 anchor2 = Global::Map::StartPos;
                     IUnitTask@ t2b = Builder::EnqueueT2BotLabIfNeeded(unitSide, anchor2, SQUARE_SIZE * 30, SECOND * 300);
                     if (t2b !is null) return t2b;
@@ -1541,6 +1550,8 @@ namespace RoleFront {
 
             if (shouldT2Lab) {
                 // Place near our T1 Bot Lab (or commander fallback via Factory)
+                IUnitTask@ given = FrontT2LabCrew::Pending(u);
+                if (given !is null) { T1FactoryLock::WatchOrder(given); return given; }
                 AIFloat3 anchor = Global::Map::StartPos;
                 IUnitTask@ tLab = Builder::EnqueueT2BotLabIfNeeded(unitSide, anchor, SQUARE_SIZE * 30, SECOND * 300);
                 if (tLab !is null) {
@@ -1585,6 +1596,8 @@ namespace RoleFront {
                 }
 
                 if (incomeTriggerMet || timeTriggerMet || storedMetalTriggerMet) {
+                    IUnitTask@ given = FrontT2LabCrew::Pending(u);   // owner 2026-12-31: join the order already out
+                    if (given !is null) return given;
                     IUnitTask@ tVeh2 = Builder::EnqueueT2VehiclePlant(unitSide, Global::Map::StartPos, SQUARE_SIZE * 24, 600 * SECOND);
                     if (tVeh2 !is null) return tVeh2;
                 }

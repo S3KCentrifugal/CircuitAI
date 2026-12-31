@@ -65,6 +65,74 @@ namespace FrontT2LabCrew {
         return (b !is null && b.buildDef !is null ? b.buildDef.GetName() : "?") + (b !is null && b.target !is null ? " framed" : " not framed")
             + " builders=" + (us is null ? 0 : us.length());
     }
+    // One T2 bot lab or vehicle plant per FRONT (owner 2026-12-31, All That Glitters: AI 14 framed a second legavp 21 s
+    // after its first one stood). The caps count frames only, so an unframed order hid from every other order giver,
+    // and native's factory switch holds a picked factory unordered until it may switch, without asking the cap again.
+    //  - Built(): a frame or a standing one of ours; no T2 lab/plant order is given or allowed then (Allowed)
+    //  - Pending(): an order already given and not framed yet; the base seat joins it instead of ordering another
+    //  - CancelSpares(): once one is framed and has its order (or is finished), every other unframed order goes
+    // A lost T2 factory (or its lost frame) counts no more, so its rebuild runs as before.
+    array<IUnitTask@> labOrders;   // live T2 bot lab / vehicle plant orders on our team, whoever gave them
+    array<int> labOrderSince;      // same index: first second it was seen given to the builders (-1 = not yet)
+    IUnitTask@ joined = null;      // native's held pick the crew took before native ordered it (native still points at it)
+    bool Built() {
+        return UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2BotLabs())
+            + UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2VehicleLabs()) > 0;
+    }
+    bool Allowed(const CCircuitDef@ d) { return !Global::RoleSettings::Front::OneT2Factory || !IsT2Factory(d) || !Built(); }
+    // Given to a builder pool: native publishes its held pick at once, but sets its position only when it orders it.
+    // The pick is native's own until then: only the crew takes it early (Work), and it is never aborted here.
+    bool Given(IBuilderTask@ b) { return b !is null && (b.target !is null || b.GetBuildPos().x >= 0.0f); }
+    IUnitTask@ Pending(CCircuitUnit@ u) {
+        if (!Global::RoleSettings::Front::OneT2Factory || u is null || u.circuitDef is null) return null;
+        for (uint i = 0; i < labOrders.length(); ++i) {
+            if (!Live(labOrders[i])) continue;
+            IBuilderTask@ b = cast<IBuilderTask>(labOrders[i]);
+            // one that never framed within the T2 cooldown is not waited on: another may be ordered, as before
+            if (labOrderSince[i] >= 0 && ai.frame - labOrderSince[i] >= Builder::T2_FACTORY_COOLDOWN_FRAMES) continue;
+            if ((Given(b) || labOrders[i] is joined) && b.target is null && b.buildDef !is null && u.circuitDef.CanBuild(b.buildDef)) return labOrders[i];
+        }
+        return null;
+    }
+    // Our own unfinished frame of that def stands on the order's site. Native ties a frame to its order only when the
+    // builder still holds that order as the frame appears; after a swap the order says "not framed" for good, but it is
+    // the one that finishes the frame (headless Glitters 12-31: it was cancelled as a spare, the factory came 3 min late).
+    bool AtFrame(IBuilderTask@ b) {
+        if (b is null || b.buildDef is null) return false;
+        array<Id> ids;
+        ai.GetOwnedUnitIdsForDef(b.buildDef, ids);
+        const AIFloat3 at = b.GetBuildPos();
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ f = ai.GetTeamUnit(ids[i]);
+            if (f is null || f.GetBuildProgress() >= 1.0f) continue;
+            const AIFloat3 p = f.GetPos(ai.frame);
+            if ((p.x - at.x) * (p.x - at.x) + (p.z - at.z) * (p.z - at.z) <= 64.0f * 64.0f) return true;
+        }
+        return false;
+    }
+    void CancelSpares() {
+        if (!Global::RoleSettings::Front::OneT2Factory || labOrders.length() == 0) return;
+        for (uint i = 0; i < labOrders.length(); ++i)
+            if (labOrderSince[i] < 0 && Live(labOrders[i]) && Given(cast<IBuilderTask>(labOrders[i]))) labOrderSince[i] = ai.frame;
+        if (!Built()) return;
+        bool owned = T2Standing();   // the T2 factory we have is finished, or an order still builds its frame
+        array<IUnitTask@> spare;   // AbortTask calls TaskRemoved, which edits labOrders
+        for (uint i = 0; i < labOrders.length(); ++i) {
+            if (!Live(labOrders[i])) continue;
+            IBuilderTask@ b = cast<IBuilderTask>(labOrders[i]);
+            if (b.target !is null || (Given(b) && AtFrame(b))) owned = true;
+            else if (Given(b) && !(labOrders[i] is joined)) spare.insertLast(labOrders[i]);
+        }
+        if (!owned) return;   // a frame nobody has an order for: leave the other orders alone, one of them is all we have
+        for (uint i = 0; i < spare.length(); ++i) {
+            if (!Live(spare[i])) continue;
+            IBuilderTask@ b = cast<IBuilderTask>(spare[i]);
+            const AIFloat3 at = b.GetBuildPos();
+            GenericHelpers::LogUtil("[FRONT][T2Lab] one T2 factory: spare order " + OrderState(spare[i]) + " at ("
+                + int(at.x) + ", " + int(at.z) + ") cancelled", 1);
+            aiBuilderMgr.AbortTask(spare[i]);
+        }
+    }
     CCircuitUnit@ Crew() { return crewId < 0 ? null : ai.GetTeamUnit(crewId); }
     bool Owns(CCircuitUnit@ u) { return u !is null && crewId >= 0 && u.id == crewId; }
     // T1 constructor cap +1 while the crew is wanted, ordered or alive (front.as Front_IncomeBuilderLimits)
@@ -239,6 +307,8 @@ namespace FrontT2LabCrew {
         IBuilderTask@ b = cast<IBuilderTask>(task);
         if (b is null || b.IsDead() || !IsT2Factory(b.buildDef)) return;
         @anyOrder = task;
+        labOrders.insertLast(task);
+        labOrderSince.insertLast(-1);
     }
     void TaskRemoved(IUnitTask@ task, bool done) {
         if (task is null) return;
@@ -247,6 +317,17 @@ namespace FrontT2LabCrew {
             @order = null;
         }
         if (task is anyOrder) @anyOrder = null;
+        if (task is joined) @joined = null;
+        for (int i = int(labOrders.length()) - 1; i >= 0; --i) if (labOrders[i] is task) { labOrders.removeAt(i); labOrderSince.removeAt(i); }
+        // the crew and the frame helper follow anyOrder: fall back to an order still alive, framed, then given, then held
+        for (uint i = 0; anyOrder is null && i < labOrders.length(); ++i) {
+            IBuilderTask@ b = Live(labOrders[i]) ? cast<IBuilderTask>(labOrders[i]) : null;
+            if (b !is null && b.target !is null) @anyOrder = labOrders[i];
+        }
+        for (uint i = 0; anyOrder is null && i < labOrders.length(); ++i)
+            if (Live(labOrders[i]) && Given(cast<IBuilderTask>(labOrders[i]))) @anyOrder = labOrders[i];
+        for (uint i = 0; anyOrder is null && i < labOrders.length(); ++i)
+            if (Live(labOrders[i])) @anyOrder = labOrders[i];
         if (task is helpTask) @helpTask = null;
     }
 
@@ -259,7 +340,8 @@ namespace FrontT2LabCrew {
         if (FrontRecovery::Active()) { Release("recovering", false); return null; }
         if (T2Standing()) { Release("a T2 factory stands", true); return null; }
         if (Live(order)) return order;
-        if (Live(anyOrder)) {
+        // native's held pick (not Given yet) is taken early too, but never beside a T2 factory we have a frame of
+        if (Live(anyOrder) && (Given(cast<IBuilderTask>(anyOrder)) || !Global::RoleSettings::Front::OneT2Factory || !Built())) {
             IBuilderTask@ b = cast<IBuilderTask>(anyOrder);
             if (b !is null && b.target !is null) {
                 // a frame stands: help it up, whoever's order it is
@@ -267,7 +349,10 @@ namespace FrontT2LabCrew {
                 if (b.buildDef !is null && u.circuitDef.CanBuild(b.buildDef)) return anyOrder;
                 return RepairFrame(b);
             }
-            if (b !is null && b.buildDef !is null && u.circuitDef.CanBuild(b.buildDef)) return anyOrder;
+            if (b !is null && b.buildDef !is null && u.circuitDef.CanBuild(b.buildDef)) {
+                if (!Given(b)) @joined = anyOrder;
+                return anyOrder;
+            }
             // an unframed order of a kind we cannot build: our own kind below (MaxT2BotLabs/MaxT2VehicleLabs still cap)
             if (Staffed(anyOrder)) {
                 if (blockedSince < 0) blockedSince = ai.frame;
@@ -336,6 +421,7 @@ namespace FrontT2LabCrew {
     // Once a second (front.as Front_MainUpdate): release once a T2 factory stands; the gate log line
     void Tick() {
         if (!Enabled()) return;
+        CancelSpares();
         if (released) {
             // the T2 factory we had is gone (an unfinished frame of it may stand: the crew helps it up)
             if (lastLab.length() == 0 || T2Standing()) return;
