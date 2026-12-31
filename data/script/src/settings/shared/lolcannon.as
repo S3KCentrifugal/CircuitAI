@@ -255,6 +255,9 @@ namespace LolCannon {
     // other side of the cannon (armuwadves / coruwadves; legadvestore for the Starfall)
     int Storages = 7;               // owner 2026-10-27: + 1 for a margin of error
     int LegionStorages = 9;
+    // owner 2026-12-31: this AI's 2nd, 3rd, ... lolcannon builds no advanced energy storages of its own while
+    // those of its earlier cannons stand (energy storage is one pool per AI); only the missing number goes up
+    bool ShareStorages = true;
     int StorageCols = 2;
     // spare rows round the strip; the storages never gate the site: the ones
     // that do not reserve are ordered at their spots unpinned
