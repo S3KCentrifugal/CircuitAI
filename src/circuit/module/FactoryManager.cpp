@@ -1785,6 +1785,16 @@ bool CFactoryManager::IsHighPriority(CAllyUnit* unit) const
 	return IBuilderTask::Priority::HIGH == it->second->GetPriority();
 }
 
+bool CFactoryManager::IsSpendingPaused(CCircuitUnit::Id id) const
+{
+	const CCircuitUnit* unit = circuit->GetTeamUnit(id);
+	if ((unit == nullptr) || unit->IsFinished()) return false;  // a finished one may be repaired
+	if (unit->IsSpendingPaused()) return true;
+	if (unit->GetProducerId() < 0) return false;
+	const CCircuitUnit* producer = circuit->GetTeamUnit(unit->GetProducerId());
+	return (producer != nullptr) && producer->IsSpendingPaused();
+}
+
 CCircuitDef* CFactoryManager::GetFactoryToBuild(AIFloat3 position, bool isStart, bool isReset)
 {
 	return static_cast<CFactoryScript*>(script)->GetFactoryToBuild(position, isStart, isReset);
@@ -2319,6 +2329,7 @@ IUnitTask* CFactoryManager::CreateAssistTask(CCircuitUnit* unit)
 		}
 		Unit* u = cand->GetUnit();
 		if (u->IsBeingBuilt()) {
+			if (isTeam && IsSpendingPaused(candidateId)) continue;
 			CCircuitDef* cdef = cand->GetCircuitDef();
 			const float maxHealth = u->GetMaxHealth();
 			const float buildTime = cdef->GetBuildTime() * (maxHealth - u->GetHealth()) / maxHealth;

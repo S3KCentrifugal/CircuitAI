@@ -244,8 +244,12 @@ public:
 	void SetSinceFrame(int frame) { sinceFrame = frame; }
 	void SetCooldown(int interval) { cooldown = interval; }
 	void AdjustSinceFrame(int frame) { sinceFrame = frame + cooldown; }
-	bool IsAvailable() const { return buildAllowed && maxThisUnit > count; }
-	bool IsBuildAllowed() const { return buildAllowed; }
+	bool IsAvailable() const { return buildAllowed && !buildHeld && maxThisUnit > count; }
+	bool IsBuildAllowed() const { return buildAllowed && !buildHeld; }
+	// Owner, 2026-12-30: script holds this type for a while (TECH reactor recovery): no order from any
+	// path passes, scripts that lift maxThisUnit included.
+	void SetBuildHeld(bool value) { buildHeld = value; }
+	bool IsBuildHeld() const { return buildHeld; }
 	float GetTargetMinCost() const { return targetMinCost; }
 	void SetTargetMinCost(float value) { targetMinCost = value; }
 	// Owner 2026-11-07: behaviour "priority_min_tech" (0 = off). Enemy structures,
@@ -497,6 +501,7 @@ private:
 	terrain::SMobileType::Id   mobileTypeId;
 
 	// ---- Bit fields ---- BEGIN
+	bool buildHeld = false;  // a temporary script hold, see SetBuildHeld
 	bool buildAllowed = true;  // JSON construction veto, independent of temporary role caps
 	float targetMinCost = 0.f; // Opt-in valuable-contact preference; zero is legacy.
 	float priorityMinTech = 0.f; // see IsPriorityTarget; zero is legacy.

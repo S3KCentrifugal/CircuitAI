@@ -84,7 +84,7 @@ void CRecruitTask::Update()
 	const bool isEnergyEmpty = economyMgr->IsEnergyEmpty();
 	for (CCircuitUnit* unit : units) {
 		TRY_UNIT(circuit, unit,
-			unit->CmdWait(isEnergyEmpty);
+			unit->CmdWait(isEnergyEmpty || unit->IsSpendingPaused());
 		)
 	}
 	if (isEnergyEmpty) {

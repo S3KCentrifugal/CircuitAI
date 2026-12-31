@@ -149,6 +149,8 @@ namespace Factory {
 		// constructor donations/recovery and spam. Checking only in the TECH
 		// delegate allowed these earlier providers to restart a retired lab.
 		if (Lifecycle::IsRetiring(u)) return null;
+		// owner, 2026-12-30: TECH's gantry and second T2 plant wait for the fusion (reactor_recovery.as)
+		if (u.IsSpendingPaused()) return aiFactoryMgr.Enqueue(TaskS::Wait(false, 3 * SECOND));
 		// owner, 2026-12-29: a construction turret in reach of the emergency flak works on nothing else (heavy_air_flak.as)
 		{ IUnitTask@ hf = HeavyAirFlak::TurretWork(u); if (hf !is null) return hf; }
         // owner, 2026-12-18: the T1 factory lock's T1 constructor cap; a capped answer falls through

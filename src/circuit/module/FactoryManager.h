@@ -222,6 +222,8 @@ public:
 	CRecruitTask* UpdateBuildPower(CCircuitUnit* builder, bool isActive);
 	CRecruitTask* UpdateFirePower(CCircuitUnit* builder, bool isActive);
 	bool IsHighPriority(CAllyUnit* unit) const;
+	// a paused frame of ours, or one that a paused factory of ours is building
+	bool IsSpendingPaused(CCircuitUnit::Id id) const;
 
 	CCircuitDef* GetFactoryToBuild(springai::AIFloat3 position = -RgtVector,
 								   bool isStart = false, bool isReset = false);

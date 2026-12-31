@@ -66,6 +66,17 @@ void CSRepairTask::Update()
 		return;
 	}
 
+	// its frame, or the factory building it, was paused: the turret looks for other work
+	if (circuit->GetFactoryManager()->IsSpendingPaused(targetId)) {
+		for (CCircuitUnit* unit : units) {
+			TRY_UNIT(circuit, unit,
+				unit->CmdStop();
+			)
+		}
+		manager->AbortTask(this);
+		return;
+	}
+
 	const bool isEnergyEmpty = economyMgr->IsEnergyEmpty();
 	for (CCircuitUnit* unit : units) {
 		TRY_UNIT(circuit, unit,
@@ -142,7 +153,7 @@ void CSRepairTask::Update()
 					continue;
 				}
 				bool isHighPrio = factoryMgr->IsHighPriority(cand);
-				if (u->IsBeingBuilt() && ((cand->GetCircuitDef()->GetBuildTime() < maxCost) || isHighPrio)) {
+				if (u->IsBeingBuilt() && !factoryMgr->IsSpendingPaused(cand->GetId()) && ((cand->GetCircuitDef()->GetBuildTime() < maxCost) || isHighPrio)) {
 					IBuilderTask::Priority priority = isHighPrio ? IBuilderTask::Priority::HIGH : IBuilderTask::Priority::NORMAL;
 					task = factoryMgr->Enqueue(TaskS::Repair(priority, cand));
 					break;

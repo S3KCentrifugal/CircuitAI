@@ -1489,6 +1489,8 @@ IBuilderTask* CBuilderManager::EnqueueBuild(const TaskB::SBuildTask& ti, int res
 		field.i.spotId = metal_field::SiteTagV1;
 		return Enqueue(field);
 	}
+	if ((ti.type == IBuilderTask::BuildType::REPAIR) && (ti.ref.target != nullptr)
+		&& circuit->GetFactoryManager()->IsSpendingPaused(ti.ref.target->GetId())) return nullptr;
 	// Only construction types (the contiguous range before REPAIR) initialize
 	// buildDef. Service tasks such as Repair/Reclaim leave that field unset.
 	// A profile's construction veto survives scripts lifting temporary caps;
