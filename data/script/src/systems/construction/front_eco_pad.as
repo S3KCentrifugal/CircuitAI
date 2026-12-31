@@ -73,6 +73,7 @@ namespace FrontEcoPad {
     int overflowRetry = 0;
     array<IUnitTask@> natives;  // native fusion / AFUS orders noted on TaskAdded
     array<int> nativeSeen;
+    array<IUnitTask@> fusionOrders;   // live fusion orders of ours, whoever gave them (TaskRemoved takes them off)
 
     string Side() { return Global::AISettings::Side; }
     CCircuitDef@ NanoDef() { return ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Side())); }
@@ -548,6 +549,36 @@ namespace FrontEcoPad {
     }
     // Front_BuilderAiTaskAdded: native fusion / AFUS orders reach builders without our AiMakeTask too (build
     // chain, native economy); noted here and moved on the next tick while nobody has framed them
+    // From Builder::AiTaskAdded itself: the roles' BuilderAiTaskAddedHandler is not called (builder.as), NoteNative neither
+    void NoteFusion(IUnitTask@ task)
+    {
+        IBuilderTask@ b = cast<IBuilderTask>(task);
+        if (b is null || b.IsDead() || b.buildDef is null) return;
+        // any faction's, as Builder::FusionQueuedCount counts them: TECH gives its allies T2 constructors of its own faction
+        if (UnitHelpers::GetAllFusionReactors().find(b.buildDef.GetName()) < 0) return;
+        fusionOrders.insertLast(task);
+    }
+    // Unframed fusion orders nobody works on, cancelled; returns how many. staffed = unframed orders with a builder.
+    int ReleaseFusionOrders(const string &in why, int &out staffed)
+    {
+        staffed = 0;
+        array<IUnitTask@> idle;   // AbortTask calls TaskRemoved, which edits fusionOrders
+        for (uint i = 0; i < fusionOrders.length(); ++i) {
+            IBuilderTask@ b = cast<IBuilderTask>(fusionOrders[i]);
+            if (b is null || b.IsDead() || b.target !is null) continue;
+            if (fusionOrders[i].GetUnits().length() > 0) { ++staffed; continue; }
+            idle.insertLast(fusionOrders[i]);
+        }
+        int n = 0;
+        for (uint i = 0; i < idle.length(); ++i) {
+            if (idle[i].IsDead()) continue;
+            const AIFloat3 at = cast<IBuilderTask>(idle[i]).GetBuildPos();
+            GenericHelpers::LogUtil("[FRONT][Pad] idle fusion order at (" + int(at.x) + "," + int(at.z) + ") cancelled: " + why, 1);
+            aiBuilderMgr.AbortTask(idle[i]);
+            ++n;
+        }
+        return n;
+    }
     void NoteNative(IUnitTask@ task)
     {
         if (ordering || task is null || !InUse()) return;
@@ -719,14 +750,18 @@ namespace FrontEcoPad {
             if (t !is null && t.GetUnits().length() > 0) return null;
             how = "queued order with nobody on it";
         }
+        int staffed = 0;
         if (t is null) {
+            if (Global::RoleSettings::Front::ReleaseIdleFusionOrders)
+                ReleaseFusionOrders("nobody on it and " + u.circuitDef.GetName() + " " + u.id + " cannot take it", staffed);
             @t = Builder::EnqueueFUS(UnitHelpers::GetSideForUnitName(u.circuitDef.GetName()), Global::Map::StartPos, SQUARE_SIZE * 32, 300 * SECOND, Task::Priority::HIGH);
             how = "no pad bay in reach, near our start";
         }
         if (t !is null || ai.frame - claimLog >= 60 * SECOND) {
             claimLog = ai.frame;
             GenericHelpers::LogUtil("[FRONT][Pad] first fusion " + (t is null ? "refused" : "taken") + " by " + u.circuitDef.GetName() + " " + u.id
-                + (t is null ? "" : " (" + how + ")") + " | M +" + int(Economy::GetMinMetalIncomeLast10s()) + " bank " + int(aiEconomyMgr.metal.current), 1);
+                + (t is null ? " (fusion orders " + fusionOrders.length() + ", with a builder " + staffed + ", counted "
+                    + Builder::FusionQueuedCount + ")" : " (" + how + ")") + " | M +" + int(Economy::GetMinMetalIncomeLast10s()) + " bank " + int(aiEconomyMgr.metal.current), 1);
         }
         return t;
     }
@@ -1077,7 +1112,9 @@ namespace FrontEcoPad {
     // Front_BuilderAiTaskRemoved: how a pad order ended; an overflow site whose order died unframed is freed
     void TaskRemoved(IUnitTask@ task, bool done)
     {
-        if (task is null || !InUse()) return;
+        if (task is null) return;
+        for (int i = int(fusionOrders.length()) - 1; i >= 0; --i) if (fusionOrders[i] is task) fusionOrders.removeAt(uint(i));
+        if (!InUse()) return;
         string what = "";
         int slot = -1;
         for (uint i = 0; i < afusTasks.length() && slot < 0; ++i) if (afusTasks[i] is task) { what = "reactor"; slot = afusSlots[i]; }

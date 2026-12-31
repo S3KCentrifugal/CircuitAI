@@ -2312,6 +2312,7 @@ namespace Builder {
 		FrontT2LabCrew::TaskAdded(task);   // owner, 2026-11-23: any live T2 factory order (front_t2_lab_crew.as)
 		CommanderGroup::TaskAdded(task);   // owner, 2026-12-28: reactor frames open seat 0 at Front::FusionSeatProgress
 		if (Global::AISettings::Role == AiRole::FRONT) FrontLayout::Prepare(task);
+		if (Global::AISettings::Role == AiRole::FRONT) FrontEcoPad::NoteFusion(task);   // All That Glitters 2026-12-31: idle fusion orders are released
 		if (Global::AISettings::Role == AiRole::TECH && Global::RoleSettings::Tech::ExperimentalBuild)
 			Invariants::ConstructionAdmitted(task);
 		if (Global::AISettings::Role == AiRole::TECH) TechReclaim::Audit(task);   // D-290: every reclaim of ours, named by path

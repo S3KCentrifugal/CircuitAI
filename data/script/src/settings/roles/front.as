@@ -387,6 +387,11 @@ namespace Front {
             // Owner 2026-12-28: the first fusion (none stands yet) starts a little earlier than the later reactors
             float FirstFusionBankShare = 0.25f;
             float FirstFusionMetalIncome = 35.0f;
+            // All That Glitters 2026-12-31, AI 12: one native fusion order from before the pad was planned lay unstaffed for
+            // most of the game; EnqueueFUS allows one queued fusion, so every claim was refused (22:21-50:15, 2-8k metal
+            // banked). Unframed fusion orders with nobody on them are cancelled when a T2 constructor asks for the first
+            // fusion and cannot take one, and it gets a new order (front_eco_pad.as ReleaseFusionOrders)
+            bool ReleaseIdleFusionOrders = true;
             // All That Glitters 2026-12-31, AI 12: two pad fusion orders died unframed at 21:10 and 21:17 and kept both fusion
             // bays reserved until a fusion stood elsewhere (55:38). A bay whose order ended unframed is free again at once,
             // also while no fusion stands (front_eco_pad.as Tick). false = only after the first fusion
