@@ -343,6 +343,13 @@ namespace ReactorRecovery {
         }
         return null;
     }
+    // Ending an order leaves its builders with the engine's build command, which they carry out all the same (headless
+    // 12-30: a turret begun 20 s after the loss).
+    void EndOrder(IUnitTask@ t) {
+        array<CCircuitUnit@>@ hands = t.GetUnits();
+        aiBuilderMgr.AbortTask(t);
+        for (uint i = 0; hands !is null && i < hands.length(); ++i) if (hands[i] !is null) hands[i].CmdStop();
+    }
     void Holds() {
         if (phase == NONE && !holding) return;
         if (phase != NONE && holding && ai.frame < holdFrame) return;
@@ -397,7 +404,7 @@ namespace ReactorRecovery {
             const bool frame = b.target !is null && b.target.GetBuildProgress() < 1.0f && b.target.IsSpendingPaused();
             const bool order = b.target is null && b.buildDef !is null && !b.buildDef.IsBuildAllowed();
             if (!frame && !order) continue;
-            aiBuilderMgr.AbortTask(u.task);
+            EndOrder(u.task);
             ++orders;
         }
         if (first || ai.frame >= holdLog) {
@@ -577,7 +584,7 @@ namespace ReactorRecovery {
             if (hands.length() > 0 && hands[0] !is null) who = hands[0].circuitDef.GetName() + " " + hands[0].id + " at " + int(hands[0].GetPos(ai.frame).distance2D(p));
             Log("a turret order at " + int(p.x) + "," + int(p.z) + " has no frame after 30 s (" + who + "): given up");
             badGround.insertLast(p);
-            aiBuilderMgr.AbortTask(turretTasks[i]);
+            EndOrder(turretTasks[i]);
         }
         TurretOrders();
     }
