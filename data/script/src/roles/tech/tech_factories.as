@@ -1198,7 +1198,7 @@ namespace TechFactories {
     dictionary baseRetired;          // factory id -> frame: retired by the rezoning, not for metal (INV-026)
     IUnitTask@ ReclaimBaseFactory(CCircuitUnit@ u)
     {
-        CCircuitUnit@ f = BaseLandFactory();
+        CCircuitUnit@ f = ReactorRecovery::Active() ? null : BaseLandFactory();   // the lab that makes the fusion's constructor stays
         if (f is null || f is u) return null;
         if (!Lifecycle::IsRetiring(f)) {
             baseRetired.set("" + f.id, ai.frame);

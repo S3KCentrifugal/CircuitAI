@@ -1986,10 +1986,11 @@ namespace Layout {
 
     // D-103: a factory ordered on a layout site (ReserveFactorySite), pinned;
     // null when the layout has no site for it
-    IUnitTask@ OrderFactory(CCircuitDef@ def, int timeout)
+    // atHome: never sent to a front cluster (reactor_recovery.as)
+    IUnitTask@ OrderFactory(CCircuitDef@ def, int timeout, bool atHome = false)
     {
         // D-114: a land factory from +200 metal goes to a front factory cluster
-        if (def !is null) {
+        if (def !is null && !atHome) {
             bool routed;
             IUnitTask@ ft = TechFactories::Route(def.GetName(), null, routed);
             if (routed) return ft;
