@@ -32,6 +32,8 @@ Cost: a few layout ints and float compares per plant order; one count over the
 fighter types per launch.
 ******************************************************************************/
 namespace AirSteady {
+    bool paced = false;        // the open bomber batch was due, not funded: the rest of it does not wait either
+    int batchFrame = -100000;  // last bomber batch opened by any plant of this AI
     int share = 0; // bomber orders per ten, as last computed for a plant order
 
     bool Enabled() { return Global::RoleSettings::Air::SteadyWaves && Global::RoleSettings::Air::ExperimentalBuild; }
@@ -52,6 +54,16 @@ namespace AirSteady {
     {
         aiTerrainMgr.SetLayoutInt(Key(plantId), AirMath::StrikeLedger(aiTerrainMgr.GetLayoutInt(Key(plantId), 1), share, bomber));
     }
+
+    // A seat whose economy takes the whole income still opens one bomber batch per BatchFloor.
+    // Slower while AirEconomy::SavingForFirstFusion: that saving rule stays ahead.
+    bool BatchDue()
+    {
+        const int seconds = AirEconomy::SavingForFirstFusion() ? Global::RoleSettings::Air::SteadyBatchSavingSeconds
+            : Global::RoleSettings::Air::SteadyBatchSeconds;
+        return seconds > 0 && ai.frame - batchFrame >= seconds * SECOND;
+    }
+    void Opening(bool due) { paced = due; batchFrame = ai.frame; }
 
     int WaveInterval()
     {

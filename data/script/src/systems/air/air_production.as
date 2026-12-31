@@ -417,19 +417,23 @@ namespace AirProduction {
         return t is null ? Hold(advanced, "fallbackFailed") : t;
     }
     // The bomber (or Liche) a T2 plant owes its share, or the rest of a bomber batch it has open. A fighter
-    // batch finishes first. The bank or the production share must cover the unit; the growth reserve does not wait.
+    // batch finishes first. The bank or the production share covers it, or the
+    // seat's batch is due (AirSteady::BatchDue); the growth reserve does not wait.
     IUnitTask@ SteadyBomber(CCircuitUnit@ plant, const string &in side)
     {
         if (!AirSteady::Income()) return null;
         // A radar plane batch waits behind the standing fighters, for minutes on a young plant; bombers cut in on it.
         const int open = aiTerrainMgr.GetLayoutInt("air.batch.left." + plant.id, 0) > 0
             ? aiTerrainMgr.GetLayoutInt("air.batch.kind." + plant.id, 0) : 0;
-        if (open == 2) return ContinueBatch(plant, side, false, false);
+        if (open == 2) return ContinueBatch(plant, side, false, false, AirSteady::paced);
         if (open == 1) return null;
         if (!AirSteady::Owed(plant.id)) return null;
         const string bomber = UnitHelpers::GetT2WaveBomberForSide(side);
         CCircuitDef@ d = ai.GetCircuitDef(bomber);
-        if (d is null || (!AirEconomy::ProductionFunded() && aiEconomyMgr.metal.current < d.costM)) return null;
+        if (d is null) return null;
+        // eco keeps the bank near zero early on: one batch per BatchFloor() goes ahead without waiting for it
+        const bool funded = AirEconomy::ProductionFunded() || aiEconomyMgr.metal.current >= d.costM;
+        if (!funded && !AirSteady::BatchDue()) return null;
         const bool wanted = Projected(d) - AirOperations::BomberCount(bomber) < Global::RoleSettings::Air::StrikeWaveCap;
         IUnitTask@ t = null;
         if (AirLiches::Turn(side, wanted)) {
@@ -437,6 +441,8 @@ namespace AirProduction {
             if (t !is null) { AirLiches::Ordered(true); return t; }
         }
         if (!wanted) return null;
+        if (open != 0) EndBatch(plant, "bombers first");
+        AirSteady::Opening(!funded);
         @t = Recruit(plant, bomber, Projected(d) + 1, "wave.steady", Task::Priority::NORMAL);
         if (t !is null) AirLiches::Ordered(false);
         return t;
@@ -552,7 +558,7 @@ namespace AirProduction {
         GenericHelpers::LogUtil("[AIR][Batch] end plant=" + plant.id + " kind=" + aiTerrainMgr.GetLayoutInt("air.batch.kind." + plant.id, 0)
             + " left=" + left + " why=" + why, 1);
     }
-    IUnitTask@ ContinueBatch(CCircuitUnit@ plant, const string &in side, bool airEmergency, bool baseEmergency)
+    IUnitTask@ ContinueBatch(CCircuitUnit@ plant, const string &in side, bool airEmergency, bool baseEmergency, bool paced = false)
     {
         if (aiTerrainMgr.GetLayoutInt("air.batch.left." + plant.id, 0) <= 0) return null;
         const int kind = aiTerrainMgr.GetLayoutInt("air.batch.kind." + plant.id, 0);
@@ -565,7 +571,7 @@ namespace AirProduction {
         }
         // a batch is a commitment: it continues while the production share is funded or the
         // bank already holds the unit's metal (the growth-reserve hold waits for neither)
-        if (!AirEconomy::ProductionFunded() && aiEconomyMgr.metal.current < d.costM) return null;
+        if (!paced && !AirEconomy::ProductionFunded() && aiEconomyMgr.metal.current < d.costM) return null;
         IUnitTask@ t = Recruit(plant, d.GetName(), Projected(d) + 1, "batch." + d.GetName(), Task::Priority::NORMAL);
         if (t is null) EndBatch(plant, "refused");
         return t;
