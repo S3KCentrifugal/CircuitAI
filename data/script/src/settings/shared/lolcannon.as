@@ -508,6 +508,9 @@ namespace LolCannon {
     bool ClearPreferOpen = true;    // owner 2026-12-16: an open site that passes is always preferred (ClearPreferElmos off)
     int ClearMaxBlockers = 40;      // structures of ours a site may be cleared of (owner 2026-12-16: 16 -> 40, walls and mexes)
     float ClearMaxMetal = 6000.0f;  // ... and their metal at most (4000 -> 6000)
+    // 2026-12-31: an ally's clearing request never gets the T1 construction turrets within 900 of a lolcannon or LRPC
+    // block of ours, standing or going up (three live-size games gave away 42 of them)
+    bool KeepBlockTurrets = true;
     int ClearRoundSeconds = 120;    // a round's reclaims are given up after this
     int ClearMaxRounds = 4;         // rounds per cannon
     int ClearCrewPerBlocker = 3;    // crew members on one blocker's reclaim

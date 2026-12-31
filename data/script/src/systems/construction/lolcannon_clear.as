@@ -401,6 +401,20 @@ namespace LolCannonClear {
     {
         keepAround = LolCannon::doneSites;
         for (uint i = 0; i < LrpcBlock::doneSites.length(); ++i) keepAround.insertLast(LrpcBlock::doneSites[i]);
+        // 2026-12-31: the ones going up, and the started cannon sites left for later, too (Proving Grounds: 6 turrets
+        // of an LRPC block under construction were given to an ally's clearing round)
+        if (LolCannon::phase != LolCannon::IDLE && LolCannon::phase != LolCannon::CLEAR && LolCannon::site.x >= 0.0f) keepAround.insertLast(LolCannon::site);
+        if ((LrpcBlock::phase == LrpcBlock::BUILD || LrpcBlock::phase == LrpcBlock::COVER) && LrpcBlock::site.x >= 0.0f) keepAround.insertLast(LrpcBlock::site);
+        for (uint i = 0; i < LolCannon::leftSites.length(); ++i) if (LolCannon::leftSites[i] !is null) keepAround.insertLast(LolCannon::leftSites[i].site);
+    }
+    // Owner side of an ally's clearing request (ally_clear.as, 2026-12-31): u is a T1 construction turret in the block
+    // of a lolcannon or LRPC block of ours, so it is not given away. Needs SetKeepAround. O(sites).
+    bool KeepsTurret(CCircuitUnit@ u)
+    {
+        if (!Global::LolCannon::KeepBlockTurrets || !ai.IsOwnedUnit(u) || !UnitHelpers::IsT1Nano(u.circuitDef.GetName())) return false;
+        const AIFloat3 p = u.GetPos(ai.frame);
+        for (uint g = 0; g < keepAround.length(); ++g) if (p.SqDistance2D(keepAround[g]) < 900.0f * 900.0f) return true;
+        return false;
     }
     // Our structures overlapping the rectangle (each once). O(structures in its cells).
     void Blockers(const AIFloat3 &in c, float hx, float hz, array<int>@ res)
