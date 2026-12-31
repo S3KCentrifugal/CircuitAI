@@ -1176,6 +1176,20 @@ namespace RoleTech
 			return AmphibiousOps::DefaultFactoryTask(u);
 		}
 
+		// The turret block of the reactor recovery needs a T1 constructor, and none is left (reactor_recovery.as)
+		if (ReactorRecovery::NeedsTurretBuilder() && (UnitHelpers::IsT1BotLab(facDef.GetName()) || facDef.GetName() == UnitHelpers::GetT1AirPlantForSide(side)))
+		{
+			array<string> t1Bots = UnitHelpers::GetT1BotConstructors(side);
+			CCircuitDef @hand = ai.GetCircuitDef(!UnitHelpers::IsT1BotLab(facDef.GetName()) ? UnitHelpers::GetT1AirConstructorNameForSide(side)
+				: t1Bots.length() > 0 ? t1Bots[0] : "");
+			if (hand !is null)
+			{
+				if (hand.maxThisUnit <= hand.count) hand.maxThisUnit = hand.count + 1;
+				GenericHelpers::LogUtil("[TECH][Factory] " + facDef.GetName() + ": a T1 constructor for the recovery's turrets", 1);
+				return aiFactoryMgr.Enqueue(TaskS::Recruit(Task::RecruitType::BUILDPOWER, Task::Priority::HIGH, hand, pos, 64.f));
+			}
+		}
+
 		// Check T1 constructor threshold
 		if (UnitHelpers::IsT1BotLab(facDef.GetName()))
 		{
