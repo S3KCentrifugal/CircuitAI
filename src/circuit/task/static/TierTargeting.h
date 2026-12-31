@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace circuit::tier {
@@ -102,7 +104,7 @@ inline std::vector<Area> BuildAreas(const std::vector<Candidate>& cs, float radi
  * watched: its height at BLAST_RING_POINTS points on a ring just outside the
  * footprint, kept while the structure is known alive (in radar or LOS). Out of
  * sight, a ring where at least `minPoints` points sank by `drop` elmos or more
- * is a blast. The engine leaves the ground under a standing building alone, so
+ * in one go and on opposite sides (BurstOf) is a blast. The engine leaves the ground under a standing building alone, so
  * only the ring counts. The cannon shells themselves dig little (crater
  * strength ~ (radius x 0.1)^0.6, about a tenth of an advanced fusion's) and
  * only inside their own small bowl, so one shell cannot sink a whole ring.
@@ -157,9 +159,10 @@ inline float ExpectedRingDepth(float blastRadius, float damage, float ringRadius
 
 /*
  * The ally team's blast ledger (owner 2026-11-12: a mark holds for every
- * lolcannon of ours, and of any allied BARb): CAllyTeam owns one, every
- * lolcannon's CSuperTask reads and writes it, so a ring read by one cannon
- * and a mark set by one serve a cannon built later. Keyed by enemy unit id;
+ * lolcannon of ours, and of any allied BARb): CAllyTeam owns one and keeps the
+ * rings and marks itself from the start of the game (WatchBlasts, owner
+ * 2026-12-31: a ring read only while a cannon stood never marked a site scouted
+ * before it); every lolcannon's CSuperTask reads them. Keyed by enemy unit id;
  * the def id and position are kept because the engine recycles unit ids, so a
  * mark binds only to the same def at the same spot (a rebuild there is a new
  * id). All BARb instances of a process run on one thread.
@@ -171,16 +174,129 @@ struct GroundRing {
 	int frame = -1;    // when h was read
 	int sunk = 0;      // points sunk at the last check out of sight (logged on change)
 	float h[BLAST_RING_POINTS] = {};
+	// the last two readings, newest first: h itself while the structure is in sight
+	float last[2][BLAST_RING_POINTS] = {};
+	bool strays = false;  // enough points sank, but not by its own blast (logged once)
 };
 struct LikelyKilled {
 	int frame = -1;    // marked
 	int defId = -1;
 	float x = 0.f, z = 0.f;
 };
+/*
+ * Reactor debris (owner 2026-12-30): the wreck or heap of ANY fusion, advanced
+ * fusion or advanced geothermal proves its site was destroyed. Features are not
+ * limited to our LOS in BAR (featureVisibility 3), so CAllyTeam::ScanReactorDebris
+ * lists them from the start of the game and keeps when each was first there.
+ * Every roster structure within the site's radius that was last seen before that
+ * frame is off the lolcannons' roster until radar or LOS shows it again: its
+ * last-seen frame is then newer than the debris. A site stays on the list after
+ * its debris is reclaimed or shot away: only scouting reopens it.
+ */
+struct DebrisSite {
+	float x = 0.f, z = 0.f, radius = 0.f;
+	int frame = -1;        // the debris was first there
+	int defId = -1;        // the reactor that died
+	int featureId = -1;    // the debris, while it lies there
+	bool heap = false;
+	bool present = false;  // at the last scan
+	bool struckOff = false;  // a lolcannon struck targets off for it: scouts were asked for
+};
+
+// The unit a debris feature is of ("armfus_dead", "armfus_heap" -> "armfus"), "" for any other feature.
+inline std::string DebrisOf(const std::string& feature, bool& heap)
+{
+	if (feature.size() <= 5) return "";
+	const std::string tail = feature.substr(feature.size() - 5);
+	heap = (tail == "_heap");
+	return (heap || (tail == "_dead")) ? feature.substr(0, feature.size() - 5) : "";
+}
+
+// Fusions, advanced fusions and advanced geothermals, land and sea, of the three factions.
+inline bool IsReactorName(const std::string& unit)
+{
+	static const std::unordered_set<std::string> names = {
+		"armfus", "armckfus", "armuwfus", "corfus", "coruwfus", "legfus", "leganavalfusion",
+		"armafus", "corafus", "legafus",
+		"armageo", "armuwageo", "corageo", "coruwageo", "legageo",
+	};
+	return names.find(unit) != names.end();
+}
+
+// New debris: a new site, unless it is an older wreck shot down to its heap (same
+// reactor, its wreck gone since the last scan, within `slack`): that is no new
+// death, the site keeps its frame. True when a site was added.
+inline bool AddDebris(std::vector<DebrisSite>& sites, const DebrisSite& d, float slack = 96.f)
+{
+	if (d.heap) {
+		for (DebrisSite& s : sites) {
+			if (s.present || s.heap || (s.featureId < 0) || (s.defId != d.defId)) continue;
+			if ((s.x - d.x) * (s.x - d.x) + (s.z - d.z) * (s.z - d.z) > slack * slack) continue;
+			s.featureId = d.featureId;
+			s.heap = s.present = true;
+			return false;
+		}
+	}
+	sites.push_back(d);
+	sites.back().present = true;
+	return true;
+}
+
+// The debris that proves a structure at (x, z) dead: the newest site over it whose debris
+// appeared after the structure was last seen; -1 none. minRadius: the least a site covers.
+inline int DebrisOver(const std::vector<DebrisSite>& sites, float x, float z, int lastSeen, float minRadius)
+{
+	int best = -1;
+	for (int i = 0; i < int(sites.size()); ++i) {
+		const DebrisSite& s = sites[i];
+		if ((s.frame <= lastSeen) || ((best >= 0) && (s.frame <= sites[best].frame))) continue;
+		const float r = std::max(minRadius, s.radius);
+		if ((s.x - x) * (s.x - x) + (s.z - z) * (s.z - z) <= r * r) best = i;
+	}
+	return best;
+}
+
+// What the crater watch asks of a structure and its ring. These hold from the start
+// of the game; the first lolcannon's script writes its own over them
+// (CSuperTask::SetTierBlastWatch, SetTierBlastDepth; settings/shared/lolcannon.as Blast*).
+struct BlastWatch {
+	float minRadius = 200.f;  // the smallest death blast watched; <= 0: off
+	float drop = 0.5f;        // the drop line's floor
+	float scale = 2.8f;       // ExpectedRingDepth
+	float share = 0.35f;      // the drop line: this share of the expected ring depth
+	int points = 4;           // ring points that must sink, in one go (BurstOf)
+};
+
+// A new blast: the first lolcannon it is in reach of has it scouted, once.
+struct BlastSite {
+	float x = 0.f, z = 0.f;
+	int frame = -1;
+};
+constexpr int BLAST_SITE_FRAMES = 30 * 120;  // older news is not scouted
+
 struct BlastLedger {
+	BlastWatch watch;
+	std::vector<BlastSite> fresh;
+	std::vector<DebrisSite> debris;
+	std::unordered_set<int> features;              // every feature id at the last debris scan
 	std::unordered_map<int, GroundRing> rings;     // big-blast roster structure -> ground while last known alive
 	std::unordered_map<int, LikelyKilled> marks;   // enemy id -> its mark
 };
+
+// Takes the newest blast within `reach` of (x, z) off the list, with every older one
+// there; false when there is none.
+inline bool ClaimBlast(std::vector<BlastSite>& fresh, float x, float z, float reach, BlastSite& out)
+{
+	bool found = false;
+	for (size_t i = 0; i < fresh.size();) {
+		const float dx = fresh[i].x - x, dz = fresh[i].z - z;
+		if (dx * dx + dz * dz > reach * reach) { ++i; continue; }
+		if (!found || (fresh[i].frame >= out.frame)) out = fresh[i];
+		found = true;
+		fresh.erase(fresh.begin() + i);
+	}
+	return found;
+}
 
 inline bool MarkMatches(const LikelyKilled& m, int defId, float x, float z, float slack = 24.f)
 {
@@ -209,7 +325,47 @@ inline bool RingBlasted(const float* before, const float* now, int n, float drop
 	return SunkPoints(before, now, n, drop) >= std::max(1, minPoints);
 }
 
-// A likely-killed target falls `penalty` tiers (below every live tier of the
+/*
+ * Its own blast, not dents that add up (owner's test games 2026-12-31: a living
+ * energy storage was marked dead because a turret, a converter and a Juno went up
+ * beside it in five minutes: the engine levels the ground under every new
+ * building, and that sank 1, 3, then 4 of its 8 ring points). A structure's own
+ * death blast sinks the ring in one go and on every side (replays of both games:
+ * 32 of the 38 deaths that sank any point sank 6 to 8 within two checks; the six
+ * missed, five of them in one tight block of Olympuses, sank 3). One new neighbour lowers one side only: levelling ends
+ * 24 elmos past its footprint (CBuilder::UpdateTerraform), and a watched
+ * structure's own reaches 24 or more from its centre. A nuke beside a storage that
+ * lived sank 5 points, side by side. So `minPoints` points must sink in one go, with both ends of at least
+ * BLAST_RING_PAIRS of the ring's diameters among them (a standing neighbour
+ * shields the points under it, so not all 8 are asked for). `last`: the two
+ * readings before `now`; two, as a blast is dug over some 10 frames and can
+ * straddle a reading.
+ */
+constexpr int BLAST_RING_PAIRS = 2;
+
+struct RingBurst {
+	int points = 0;  // sunk in one go
+	int pairs = 0;   // diameters with both ends sunk in one go
+	bool IsBlast(int minPoints) const { return (points >= std::max(1, minPoints)) && (pairs >= BLAST_RING_PAIRS); }
+};
+
+inline RingBurst BurstOf(const float last[2][BLAST_RING_POINTS], const float* now, float drop)
+{
+	RingBurst best;
+	for (int k = 0; k < 2; ++k) {
+		RingBurst b;
+		b.points = SunkPoints(last[k], now, BLAST_RING_POINTS, drop);
+		for (int i = 0; i < BLAST_RING_POINTS / 2; ++i) {
+			const int j = i + BLAST_RING_POINTS / 2;
+			if ((last[k][i] - now[i] >= drop) && (last[k][j] - now[j] >= drop)) ++b.pairs;
+		}
+		if ((b.pairs > best.pairs) || ((b.pairs == best.pairs) && (b.points > best.points))) best = b;
+	}
+	return best;
+}
+
+// A likely-killed target, when it stays a target at all (SetTierBlastWatch's
+// penalty >= 0), falls `penalty` tiers (below every live tier of the
 // roster, 1-6) and adds no metal to its area, until it is seen again.
 inline Candidate Downranked(Candidate c, int penalty)
 {

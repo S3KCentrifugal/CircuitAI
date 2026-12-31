@@ -1432,11 +1432,38 @@ int CCircuitAI::UnitDamaged(CCircuitUnit* unit, ICoreUnit::Id attackerId, int we
 		}
 	}
 
+	// Owner 2026-11-24 (Moonshine Run): nukes from silos nobody scouted, the host spectating (no launch
+	// warning) and no antinuke in their path left every BARb wanting 0 antinukes. A hit by a silo's
+	// weapon is a launch: AllyTeam::NuclearHit (scripts: aiMilitaryMgr.GetEnemyNuclearHits()).
+	if (IsValidWeaponDefId(weaponId) && (GetFriendlyUnit(attackerId) == nullptr) && IsNuclearSiloWeapon(weaponId)) {
+		allyTeam->NuclearHit(lastFrame);
+	}
+
 	for (auto& module : modules) {
 		module->UnitDamaged(unit, attacker);
 	}
 
 	return 0;  // signaling: OK
+}
+
+bool CCircuitAI::IsNuclearSiloWeapon(int weaponId)
+{
+	if ((weaponId < 0) || ((size_t)weaponId >= weaponToUnitDefs.size())) return false;
+	if (nuclearSiloWeapon.size() != weaponToUnitDefs.size()) nuclearSiloWeapon.assign(weaponToUnitDefs.size(), -1);
+	signed char& known = nuclearSiloWeapon[weaponId];
+	if (known < 0) {
+		known = 0;
+		for (CCircuitDef::Id id : weaponToUnitDefs[weaponId].ids) {
+			CCircuitDef* cdef = GetCircuitDefSafe(id);
+			if (cdef == nullptr) continue;
+			const std::string name = cdef->GetDef()->GetName();
+			if ((name.rfind("armsilo", 0) == 0) || (name.rfind("corsilo", 0) == 0) || (name.rfind("legsilo", 0) == 0)) {
+				known = 1;
+				break;
+			}
+		}
+	}
+	return known > 0;
 }
 
 int CCircuitAI::UnitDestroyed(CCircuitUnit* unit, CEnemyInfo* attacker)

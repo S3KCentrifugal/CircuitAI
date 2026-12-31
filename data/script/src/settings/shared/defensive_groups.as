@@ -241,6 +241,15 @@ namespace Global { namespace DefensiveGroups {
     float BrushRetreatProgress = 0.5f;
     float BrushRetreatRadius = 3000.0f;
     int BrushRetreatSeconds = 20;
+    // 2026-12-31 (Carrot Mountains AI 13; owner asked "What was the trigger for continued brush guard production?"): QuietSeconds
+    // only ended a group that had not launched, so a launched one refilled for 5 min after the last push on our side. A
+    // launched Brush Guard stops refilling this many seconds after its push was last seen on our side of Boundary, keeps
+    // fighting with what it has, and refills again if the push comes back. 0 = off.
+    int BrushRefillQuietSeconds = 90;
+    // Same game: brush-15 closed at 24:43 on a commander at 70% while 12 units of the push stood on our side, and reopened
+    // 2 s later. The commander close waits until the push has been off our side this long; for QuietSeconds after a
+    // close, a known force already past Boundary opens no new Brush Guard. 0 = off.
+    int BrushRetreatPushSeconds = 30;
     bool BrushOutlivesIntercept = true;
     float CoalitionGatherNeedCap = 1.5f;
     // Owner 2026-12-11 (Hera Planum live, teams 10 and 12: each AI answered three or four defense operations at

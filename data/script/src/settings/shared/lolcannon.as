@@ -427,11 +427,15 @@ namespace LolCannon {
     // likely killed (owner 2026-11-12): a roster structure out of sight whose death
     // blast is BlastMinRadius (200; fusions 240, advanced fusions and advanced geos
     // 640) or more is watched on a ring of 8 ground points just outside its
-    // footprint; when BlastMinPoints of them sank BlastDropElmos or more it is
+    // footprint; when BlastMinPoints of them sank BlastDropElmos or more
+    // in one go and on opposite sides (TierTargeting.h BurstOf, 2026-12-31: ground
+    // levelled for new neighbours had marked a living storage) it is
     // likely killed (its own death crater), with every roster structure out of
-    // sight that blast would kill. They fall BlastTierPenalty tiers (below every
-    // live target, metal 0) until radar or LOS shows them again, and a scout
-    // package goes to the blast (no more often than ReScoutMinSeconds).
+    // sight that blast would kill. They are no targets (BlastTierPenalty) until
+    // radar or LOS shows them again, and a scout package goes to the blast (no more
+    // often than ReScoutMinSeconds). The ground is read from the start of the game,
+    // lolcannon or not (owner 2026-12-31; CAllyTeam::WatchBlasts, whose defaults,
+    // TierTargeting.h BlastWatch, are these values: keep them equal).
     // BlastMinRadius 0: off. CSuperTask::SetTierBlastWatch, TierTargeting.h.
     float BlastMinRadius = 200.0f;
     float BlastDropElmos = 0.5f;    // the floor of the drop line
@@ -447,7 +451,12 @@ namespace LolCannon {
     float BlastDepthScale = 2.8f;
     float BlastDropShare = 0.35f;
     int BlastMinPoints = 4;
-    int BlastTierPenalty = 16;      // owner 2026-11-30: below tier 8 + a shield/arc penalty of 8 (was 10)
+    int BlastTierPenalty = -1;      // owner 2026-12-31: -1 = no target at all, even with nothing else left (was 16 tiers down)
+    // reactor debris (owner 2026-12-30): any fusion, advanced fusion or advanced geo
+    // wreck or heap proves its site destroyed: every roster structure within this many
+    // elmos of it (or the reactor's death blast, when wider: fusions 240, advanced 640)
+    // last seen before the debris appeared is no target until it is scouted again. 0: off
+    float DebrisSiteRadius = 300.0f;
     // the cover (owner 2026-10-31): once the turrets, the storages and the cannon
     // stand, the same crews (none released) build ExtraShields of the side's shield
     // (Keeper armgate, Overseer corgate, Soteria legdeflector) just ahead of the

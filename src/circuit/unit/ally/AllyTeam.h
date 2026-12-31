@@ -164,6 +164,15 @@ public:
     defense::Claims& GetDefenseClaims() { return defenseClaims; }
     void NuclearWarning(int frame) { nuclearWarning=std::max(nuclearWarning,frame); }
     int LastNuclearWarning() const { return nuclearWarning; }
+    // Enemy nuke detonations on our units (owner 2026-11-24, Moonshine Run): a silo weapon's damage,
+    // counted once per detonation (damage events within 2 s are one) for every allied BARb in the
+    // process; it also stamps the nuclear warning (commander group nuclear demand).
+    void NuclearHit(int frame) {
+        NuclearWarning(frame);
+        if (frame - lastNuclearHit > 2 * FRAMES_PER_SEC) ++nuclearHits;
+        lastNuclearHit = frame;
+    }
+    int GetNuclearHits() const { return nuclearHits; }
 	strategic::Ledger& GetNuclearHistory() { return nuclearHistory; }
 	// Nuke outcomes (owner 2026-11-06): every allied silo's pending launches, struck areas, presumed interceptors.
 	strategic::StrikeLedger& GetNuclearStrikes() { return nuclearStrikes; }
@@ -235,6 +244,8 @@ private:
     CCombatSnapshot combatSnapshot;
     defense::Claims defenseClaims;
     int nuclearWarning=-1000000;
+    int nuclearHits=0;
+    int lastNuclearHit=-1000000;
 public:
 private:
 	strategic::Ledger pulseClaims, nuclearHistory, probeHistory;
@@ -243,6 +254,14 @@ private:
 	strategic::MobileAntiMemory mobileAntis;
 	std::unordered_map<const CCircuitDef*, float> mobileAntiCoverage;  // def -> coverage, 0 none
 	void UpdateMobileAntis();
+	void ScanReactorDebris();  // owner 2026-12-30: fusion, AFUS and advanced geo debris, for the lolcannons
+	// owner 2026-12-31: the ground round every enemy structure with a big death blast, kept
+	// from the start of the game; marks what died in its own blast out of sight.
+	void WatchBlasts();
+	struct SWatched { float radius = 0.f, damage = 0.f, edge = 0.f, ring = 0.f; };
+	const SWatched& WatchedOf(const CCircuitDef* cdef);
+	void SampleRing(tier::GroundRing& r) const;
+	std::unordered_map<int, SWatched> watchedDefs;  // def id -> its death blast and ring (ring 0: too small to show)
 	tier::BlastLedger lolBlasts;
 	allied_layout::Reservations layoutReservations;
 	metal_field::Claims metalClaims;

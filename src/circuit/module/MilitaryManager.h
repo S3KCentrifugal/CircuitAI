@@ -456,6 +456,7 @@ public:
 	// where it went, so the script can tell AIR and ask scouts at the latest spot
 	void NoteNuclearLaunch(const springai::AIFloat3& pos, float radius) { ++nuclearLaunches; nuclearLaunchPos = pos; nuclearLaunchRadius = radius; }
 	int GetNuclearLaunches() const { return nuclearLaunches; }
+	int GetEnemyNuclearHits() const;  // owner 2026-11-24: enemy nuke detonations on our ally team (AllyTeam::NuclearHit)
 	springai::AIFloat3 GetNuclearLaunchPos() const { return nuclearLaunchPos; }
 	float GetNuclearLaunchRadius() const { return nuclearLaunchRadius; }
 

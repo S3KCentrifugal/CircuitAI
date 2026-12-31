@@ -544,6 +544,8 @@ CMilitaryScript::CMilitaryScript(CScriptManager* scr, CMilitaryManager* mgr)
 	r = engine->RegisterObjectMethod("CMilitaryManager", "int GetNuclearLaunches() const", asMETHOD(CMilitaryManager, GetNuclearLaunches), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "AIFloat3 GetNuclearLaunchPos() const", asMETHOD(CMilitaryManager, GetNuclearLaunchPos), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CMilitaryManager", "float GetNuclearLaunchRadius() const", asMETHOD(CMilitaryManager, GetNuclearLaunchRadius), asCALL_THISCALL); ASSERT(r >= 0);
+	// Enemy nuke detonations on our ally team (owner 2026-11-24): silo_antinukes.as counts them as launches
+	r = engine->RegisterObjectMethod("CMilitaryManager", "int GetEnemyNuclearHits() const", asMETHOD(CMilitaryManager, GetEnemyNuclearHits), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectProperty("CMilitaryManager", "const float armyCost", asOFFSET(CMilitaryManager, armyCost)); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CMilitaryManager", "void SetAggressionDelta(float)", asMETHOD(CMilitaryManager, SetAggressionDelta), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CMilitaryManager", "float GetAggressionDelta() const", asMETHOD(CMilitaryManager, GetAggressionDelta), asCALL_THISCALL); ASSERT(r >= 0);

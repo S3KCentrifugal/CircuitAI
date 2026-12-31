@@ -18,6 +18,7 @@
 
 namespace circuit {
 
+class CCircuitAI;
 class CCircuitDef;
 class CAllyUnit;
 class CTerrainManager;
@@ -233,6 +234,9 @@ protected:
 	void TakeReservation(CTerrainManager* terrainMgr);  // after a FindBuildSite that may have served one
 public:
 	bool PinReservation(int id);
+	// Whether FindBuildSite's own predicate would take `pos` for a defence order of `builder` (reach without
+	// threat, build limits, commander group rules, enemy porc reach). For scripts that pick a slot themselves.
+	static bool DefenceSiteAllowed(CCircuitAI* circuit, CCircuitUnit* builder, CCircuitDef* def, const springai::AIFloat3& pos);
 	void RequireReservation() { pinRequired = true; pinnedReservation = -1; layoutOwned = true; }
 	bool IsLayoutOwned() const { return layoutOwned; }
 	int GetReservationId() const { return reservationId; }

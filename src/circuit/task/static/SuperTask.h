@@ -66,17 +66,26 @@ public:
 	// Likely killed (owner 2026-11-12, TierTargeting.h BlastRingRadius): a
 	// roster structure out of sight whose ground shows a big death blast (death
 	// blast radius >= minRadius; ring points sunk >= drop, at least minPoints of
-	// 8), and every roster structure that blast would kill, falls `penalty`
-	// tiers until radar or LOS shows it again. minRadius <= 0: off.
+	// 8), and every structure that blast would kill, falls `penalty` tiers until
+	// radar or LOS shows it again; penalty < 0: it is no target at all until then.
+	// minRadius <= 0: off. The watch itself is the ally team's (CAllyTeam::WatchBlasts).
 	void SetTierBlastWatch(float minRadius, float drop, int minPoints, int penalty);
 	// The drop line per def (TierTargeting.h ExpectedRingDepth): `share` of the depth its
 	// ring should sink by the engine's crater formula over the map's hardness, times
 	// `scale`; never below SetTierBlastWatch's drop. scale <= 0: the flat drop only.
 	void SetTierBlastDepth(float scale, float share);
-	// Each new blast found bumps the serial; the script scouts its position.
+	// Reactor debris (owner 2026-12-30, TierTargeting.h DebrisSite): a roster structure
+	// last seen before a fusion's, advanced fusion's or advanced geo's debris appeared
+	// within the larger of minRadius and that reactor's death blast is no target at all
+	// until radar or LOS shows it again. minRadius <= 0: off.
+	void SetTierDebris(float minRadius) { tierDebrisRadius = minRadius; }
+	// Each new blast or debris site found bumps the serial; the script scouts its position.
 	int GetTierBlastSerial() const { return tierBlastSerial; }
 	springai::AIFloat3 GetTierBlastPos() const { return tierBlastPos; }
-	int GetTierLikelyKilledCount() const { return int(tierDeadNow.size()); }  // in range at the last scan
+	int GetTierLikelyKilledCount() const { return tierMarkedNow; }  // in range at the last scan
+	struct SDeathBlast { float damage = 0.f, radius = 0.f, edge = 0.f, volume = 0.f; const CV::SVolume* cv = nullptr; };
+	static SDeathBlast ReadDeathBlast(const CCircuitDef* cdef);  // from the def, uncached: DeathBlastOf keeps them
+	static float AreaDamage(float damage, float radius, float edge, float dist);
 	// Shields (owner 2026-11-20, TierTargeting.h ArcSpheres): every enemy shield
 	// known (seen, in radar or a remembered image) is a sphere; a roster target
 	// counts the live spheres its shot's arc enters (from the muzzle, muzzle
@@ -177,9 +186,7 @@ private:
 	springai::AIFloat3 syncLogPos = springai::AIFloat3(-1.f, 0.f, -1.f);  // the hold logged last
 	// Blast + chain kills of a nuke (SuperTask.cpp, ChainKill).
 	// volume: the def's collision volume (CollisionVolumes.h), nullptr = def radius x blast_volume_factor
-	struct SDeathBlast { float damage = 0.f, radius = 0.f, edge = 0.f, volume = 0.f; const CV::SVolume* cv = nullptr; };
 	struct SChainUnit { springai::AIFloat3 pos; float value; float health; const CCircuitDef* cdef; int facing; };
-	static float AreaDamage(float damage, float radius, float edge, float dist);
 	SDeathBlast DeathBlastOf(const CCircuitDef* cdef);
 	// Planar distance from p to the unit's collision volume surface (the engine's area damage distance).
 	static float SurfaceDistance(const SDeathBlast& b, float volumeFactor, const springai::AIFloat3& unitPos, int facing, const springai::AIFloat3& p);
@@ -277,21 +284,17 @@ private:
 	std::vector<int> tierAreaTargets;       // each area's aim, as an enemy id
 	std::unordered_set<int> tierSeenNow;            // candidate ids of this scan
 	std::unordered_map<int, int> tierLastSeen;      // candidate id -> the last scan that had it, kept TIER_SEEN_FRAMES
-	// Likely killed: see SetTierBlastWatch. Rings and marks live in the ally team's
-	// ledger (CAllyTeam::GetLolBlasts), shared by every allied lolcannon.
+	// Likely killed: see SetTierBlastWatch. Rings and marks are the ally team's
+	// (CAllyTeam::WatchBlasts, GetLolBlasts), shared by every allied lolcannon.
 	tier::BlastLedger& Blasts() const;
 	bool IsMarked(const SEnemyData& e) const;  // a mark on this id, same def at the same spot
+	bool IsTargetMarked() const;  // the enemy under fire carries a mark and marked ones are no targets
+	// Reactor debris: see SetTierDebris. The index of the debris site that proves this ghost dead, -1 none.
+	int DebrisOf(const SEnemyData& e) const;
+	float tierDebrisRadius = 0.f;              // off until the script sets it
+	std::unordered_map<int, int> tierDebrisLogged;  // enemy id -> the debris frame it was last logged for
 	std::unordered_set<int> tierDeadNow;       // candidate ids marked likely killed at the last scan
-	std::unordered_map<const CCircuitDef*, std::pair<float, float>> tierRingRadius;  // def -> ring radius (0 not watched), drop line
-	void SampleRing(tier::GroundRing& r) const;
-	// The pre-pass of a roster scan: rings refreshed or checked, marks set and
-	// cleared, the blast's neighbours marked. True when a new mark was set.
-	bool WatchBlasts(CCircuitUnit* unit, float maxSqRange);
-	float tierBlastMinRadius = 0.f;   // off until the script sets it
-	float tierBlastDrop = 2.f;        // the drop line's floor
-	float tierBlastRefDepth = 1.f;    // depth scale: 1 = the engine's crater formula over the map's hardness
-	float tierBlastShare = 0.35f;     // the drop line: this share of the expected ring depth
-	int tierBlastPoints = 4;
+	int tierMarkedNow = 0;                     // likely killed, in range, at the last scan
 	int tierBlastPenalty = 10;
 	int tierBlastSerial = 0;
 	springai::AIFloat3 tierBlastPos = springai::AIFloat3(-1.f, 0.f, -1.f);
