@@ -27,8 +27,9 @@ namespace AirProduction {
     {
         CCircuitDef@ d = ai.GetCircuitDef(name);
         if (d is null || !plant.circuitDef.CanBuild(d) || !d.IsAvailable(ai.frame) || Projected(d) >= target) return null;
-        IUnitTask@ t = aiFactoryMgr.Enqueue(TaskS::Recruit(utility ? Task::RecruitType::BUILDPOWER : Task::RecruitType::FIREPOWER,
+        SRecruitTask order = PlanAhead(plant, name, TaskS::Recruit(utility ? Task::RecruitType::BUILDPOWER : Task::RecruitType::FIREPOWER,
             priority, d, plant.GetPos(ai.frame), 64.0f));
+        IUnitTask@ t = aiFactoryMgr.Enqueue(order);
         if (t !is null) {
             if (UnitHelpers::IsAirConstructor(d)) AirWorkforce::Admit(d, purpose == "constructor.expand");
             if (purpose == "opening.raid" && !AirMath::T1OpeningReady(AirEconomy::CompletedConstructors(),
@@ -458,6 +459,34 @@ namespace AirProduction {
     {
         return kind == 1 ? AirEconomy::Fighter(true, side) : kind == 2 ? UnitHelpers::GetT2WaveBomberForSide(side)
             : kind == 3 ? AirRecon::Name(side) : "";
+    }
+    // owner 2026-12-30 ("when a spectator clicks on the specific t2 air factory, he can see which 5 units are
+    // queued"): the batch's units still to come after this order, queued behind it in the plant. The choice stays
+    // one unit at a time: an order of another type goes in front and the batch waits behind it, and a hold clears
+    // the queue (RecruitTask::ExecuteAhead). Wave bombers: no more than the wave still takes. O(1) per order,
+    // read before BatchOrdered counts the order.
+    SRecruitTask PlanAhead(CCircuitUnit@ plant, const string &in name, const SRecruitTask& in base)
+    {
+        SRecruitTask order = base;
+        if (!Global::RoleSettings::Air::ShowPlantQueue || Global::RoleSettings::Air::T2PlantBatch <= 1
+            || !UnitHelpers::IsT2AircraftPlant(plant.circuitDef.GetName())) return order;
+        const string side = UnitHelpers::GetSideForUnitName(plant.circuitDef.GetName());
+        const int own = BatchKind(name, side);
+        int kind = aiTerrainMgr.GetLayoutInt("air.batch.kind." + plant.id, 0);
+        int ahead = aiTerrainMgr.GetLayoutInt("air.batch.left." + plant.id, 0);
+        if (ahead <= 0) {
+            if (own == 0) return order;
+            kind = own;
+            ahead = Global::RoleSettings::Air::T2PlantBatch - 1;
+        } else if (own == kind) --ahead;
+        CCircuitDef@ next = ai.GetCircuitDef(BatchName(kind, side));
+        if (next is null || !next.IsAvailable(ai.frame) || !plant.circuitDef.CanBuild(next)) return order;
+        if (kind == 2) ahead = AiMin(ahead, Global::RoleSettings::Air::StrikeWaveCap - (own == 2 ? 1 : 0)
+            - (Projected(next) - AirOperations::BomberCount(next.GetName())));
+        if (ahead <= 0) return order;
+        order.ahead = ahead;
+        @order.aheadDef = next;
+        return order;
     }
     void BatchOrdered(CCircuitUnit@ plant, const string &in name)
     {

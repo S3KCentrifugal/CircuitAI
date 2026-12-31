@@ -31,6 +31,7 @@
 
 #include "spring/SpringCallback.h"
 #include "spring/SpringMap.h"
+#include "spring/SpringUnit.h"
 
 #include "AIFloat3.h"
 #include "AISCommands.h"
@@ -1239,7 +1240,8 @@ int CFactoryManager::UnitCreated(CCircuitUnit* unit, CCircuitUnit* builder)
 	if ((task == nullptr) || (task->GetType() != IUnitTask::Type::FACTORY)) {
 		// Owner, 2026-10-26: the gantry's engine repeat started its last product again
 		// before the AI's next order arrived; the next recruit may adopt it
-		if (builder->IsLagRepeat() && unit->GetUnit()->IsBeingBuilt()) {
+		// Owner, 2026-12-30: same for the next look-ahead copy (RecruitTask::ExecuteAhead)
+		if ((builder->IsLagRepeat() || builder->IsQueueAhead()) && unit->GetUnit()->IsBeingBuilt()) {
 			lagStrays[builder->GetId()] = unit->GetId();
 		}
 		return 0; //signaling: OK
@@ -1247,6 +1249,12 @@ int CFactoryManager::UnitCreated(CCircuitUnit* unit, CCircuitUnit* builder)
 
 	if (unit->GetUnit()->IsBeingBuilt()) {
 		CRecruitTask* taskR = static_cast<CRecruitTask*>(task);
+		// A look-ahead copy started while another unit's order was on its way: that order
+		// goes in front and cancels this frame, so it is never the order's own product
+		if (builder->IsQueueAhead() && (unit->GetCircuitDef() != taskR->GetBuildDef())) {
+			lagStrays[builder->GetId()] = unit->GetId();
+			return 0; //signaling: OK
+		}
 		if (taskR->GetTarget() == nullptr) {
 			taskR->SetTarget(unit);
 			unfinishedUnits[unit] = taskR;
@@ -1398,6 +1406,39 @@ CCircuitUnit* CFactoryManager::TakeLagStray(CCircuitUnit* factory)
 	return stray;
 }
 
+// Owner, 2026-12-30: every build order in the factory's queue goes, by the player's own
+// right-click order (BAR's build menus count it; they don't count CMD_REMOVE). Ordered
+// copies that have not arrived yet are taken back too. The flag stays until the queue is
+// seen empty.
+void CFactoryManager::ClearQueueAhead(CCircuitUnit* factory)
+{
+	CUnitAPI* api = circuit->GetUnitAPI();
+	std::vector<int>& plan = factory->QueuePlan();
+	std::vector<int> builds;
+	const int size = api->GetCMDQueueSize(factory->GetId());
+	for (int i = 0; i < size; ++i) {
+		const int cmdId = api->GetCMD(factory->GetId(), i);
+		if (cmdId < 0) builds.push_back(-cmdId);
+	}
+	if (builds.empty() && plan.empty()) {
+		factory->SetQueueAhead(false);
+		return;
+	}
+	for (const int id : plan) {
+		if (std::count(builds.begin(), builds.end(), id) < std::count(plan.begin(), plan.end(), id)) builds.push_back(id);
+	}
+	plan.clear();
+	const AIFloat3& pos = factory->GetPos(circuit->GetLastFrame());
+	// the current build last, so that no copy behind it is started in between
+	for (auto it = builds.rbegin(); it != builds.rend(); ++it) {
+		CCircuitDef* def = circuit->GetCircuitDef(*it);
+		if (def == nullptr) continue;
+		TRY_UNIT(circuit, factory,
+			factory->GetUnit()->Build(def->GetDef(), pos, UNIT_NO_FACING, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, INT_MAX);
+		)
+	}
+}
+
 void CFactoryManager::RefreshPendingRecruit(CRecruitTask* task)
 {
     // SetTarget covers frame creation and repeat-production completion; Dead
@@ -1412,6 +1453,7 @@ CRecruitTask* CFactoryManager::Enqueue(const TaskS::SRecruitTask& ti)
 {
 	CRecruitTask* task = new CRecruitTask(this, ti.priority, ti.buildDef, ti.position, ti.type, ti.radius);
 	task->SetRepeat(ti.repeat);
+	task->SetAhead(ti.repeat ? 0 : ti.ahead, ti.aheadDef);
 	factoryTasks.push_back(task);
 	if (ti.repeat) ++repeatTaskCount;
     RefreshPendingRecruit(task); // visible to the synchronous TaskAdded script

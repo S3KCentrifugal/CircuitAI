@@ -36,6 +36,8 @@ protected:
 
 	virtual bool Execute(CCircuitUnit* unit) override;
 	bool ExecuteLagRepeat(CCircuitUnit* unit, int frame);
+	void ExecuteAhead(CCircuitUnit* unit, int frame);
+	void CheckAhead();
 
 public:
 	virtual void OnUnitIdle(CCircuitUnit* unit) override;
@@ -49,6 +51,8 @@ public:
 	void SetRepeat(bool value) { repeat = value; }
 	bool IsRepeat() const { return repeat; }
     void SetPreservePriority(bool value) { preservePriority = value; }
+	void SetAhead(int count, CCircuitDef* def);
+	int GetAhead() const { return ahead; }
 	void SetCompletionRefill(bool value) { completionRefill = value; }
 
 private:
@@ -58,6 +62,10 @@ private:
     bool preservePriority = false; // explicit script admission, task lifetime only
 	bool completionRefill = false;
 	int lastBuildCommandFrame = -1;
+	int ahead = 0;  // copies of aheadDef wanted behind this unit in the factory's queue
+	CCircuitDef* aheadDef = nullptr;
+	int aheadCheckFrame = 0;
+	std::vector<int> aheadSeen;  // a queue that differed from the plan at the last check
 };
 
 } // namespace circuit

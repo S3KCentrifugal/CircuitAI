@@ -30,6 +30,8 @@ namespace TaskS {
 		springai::AIFloat3 position;
 		float radius;
 		bool repeat = false;  // opt-in persistent factory recruitment, owned by script
+		int ahead = 0;  // copies of aheadDef queued behind this unit, for spectators to see
+		CCircuitDef* aheadDef = nullptr;  // null = buildDef
 	};
 
 	struct SServSTask {
@@ -193,6 +195,9 @@ public:
 	// factory's "stray", which the next recruit of the same def adopts.
 	CCircuitUnit* TakeLagStray(CCircuitUnit* factory);
 	void AdoptUnfinished(CCircuitUnit* unit, CRecruitTask* task) { unfinishedUnits[unit] = task; }
+	// Owner, 2026-12-30: a factory told to wait or whose recruit is cancelled drops its
+	// look-ahead copies too (RecruitTask::ExecuteAhead)
+	void ClearQueueAhead(CCircuitUnit* factory);
 	// D-477 (KI-762): drop unit's mapping only if it still names this task; a
 	// recruit task retargeted to another frame must not leave the old one mapped.
 	void ForgetUnfinished(CAllyUnit* unit, const IBuilderTask* task) {

@@ -78,6 +78,8 @@ void CRecruitTask::Update()
 
 	CCircuitAI* circuit = manager->GetCircuit();
 	CEconomyManager* economyMgr = circuit->GetEconomyManager();
+	CheckAhead();
+	if (IsDead() || units.empty()) return;
 
 	const bool isEnergyEmpty = economyMgr->IsEnergyEmpty();
 	for (CCircuitUnit* unit : units) {
@@ -127,16 +129,23 @@ void CRecruitTask::Finish()
 	// A lag-repeat gantry (owner, 2026-10-26) keeps the engine's repeated copy too:
 	// it is the fallback product until the AI's next order arrives.
 	const bool lagRepeat = units.size() == 1 && (*units.begin())->IsLagRepeat();
-	bool naturalCompletion = (completionRefill || lagRepeat) && !repeat && buildDelay <= 0
+	// Owner, 2026-12-30: so do the look-ahead copies; the next order decides about them.
+	const bool queueAhead = units.size() == 1 && (*units.begin())->IsQueueAhead();
+	bool naturalCompletion = (completionRefill || lagRepeat || queueAhead) && !repeat && buildDelay <= 0
 		&& target != nullptr && target->IsFinished() && units.size() == 1;
-	if (naturalCompletion) {
+	if (naturalCompletion && !queueAhead) {
 		const int id = (*units.begin())->GetId();
 		auto* api = circuit->GetUnitAPI();
 		const int count = api->GetCMDQueueSize(id);
 		naturalCompletion = count == 0 || (count == 1 && api->GetCMD(id) == -buildDef->GetId());
 	}
-	if (naturalCompletion) SetTarget(nullptr);
-	else Cancel();
+	if (naturalCompletion) {
+		SetTarget(nullptr);
+		if (queueAhead) {
+			std::vector<int>& plan = (*units.begin())->QueuePlan();
+			if (!plan.empty() && (plan.front() == buildDef->GetId())) plan.erase(plan.begin());
+		}
+	} else Cancel();
 
 	if (buildDelay > 0) {
 		// NOTE: force-stop as there could be bug present that queues more than 1 unit
@@ -160,6 +169,10 @@ void CRecruitTask::Cancel()
 		// Clear build-queue
 		if (repeat) {
 			TRY_UNIT(circuit, unit, unit->GetUnit()->SetRepeat(false);)
+		}
+		if (unit->IsQueueAhead()) {
+			static_cast<CFactoryManager*>(manager)->ClearQueueAhead(unit);
+			continue;
 		}
 		int cmdSize = unitAPI->GetCMDQueueSize(unit->GetId());
 		std::vector<float> params;
@@ -215,6 +228,10 @@ bool CRecruitTask::Execute(CCircuitUnit* unit)
 
 	if (geom::is_valid(buildPos)) {
 		if (!repeat && unit->IsLagRepeat() && ExecuteLagRepeat(unit, frame)) return true;
+		if (!repeat && !unit->IsLagRepeat() && ((ahead > 0) || unit->IsQueueAhead())) {
+			ExecuteAhead(unit, frame);
+			return true;
+		}
 		TRY_UNIT(circuit, unit,
 			if (repeat) unit->GetUnit()->SetRepeat(true);
 			unit->CmdBuild(buildDef, buildPos, UNIT_NO_FACING, 0, repeat ? INT_MAX : frame + FRAMES_PER_SEC * 10);
@@ -272,6 +289,111 @@ bool CRecruitTask::ExecuteLagRepeat(CCircuitUnit* unit, int frame)
 		return true;
 	}
 	return false;
+}
+
+void CRecruitTask::SetAhead(int count, CCircuitDef* def)
+{
+	static constexpr int MaxAhead = 20;
+	aheadDef = (def != nullptr) ? def : buildDef;
+	ahead = (aheadDef != nullptr) ? std::max(0, std::min(count, MaxAhead)) : 0;
+}
+
+// Owner, 2026-12-30: a spectator who selects the factory sees the units that are coming.
+// The factory's engine queue holds this recruit and `ahead` copies of aheadDef behind it.
+// One recruit still owns one unit and the script is still asked after every unit, so
+// nothing about the choice changes: the next recruit adopts the copy the engine started
+// (or finds it first in the queue), and a recruit of another type goes in front, which
+// cancels a copy that has just started (the engine refunds its metal).
+// The orders are the difference between the plan (CCircuitUnit::QueuePlan, what has been
+// ordered so far) and what this recruit wants. O(queue), once per unit built.
+static std::vector<int> BuildQueue(CUnitAPI* api, int unitId)
+{
+	std::vector<int> builds;
+	const int size = api->GetCMDQueueSize(unitId);
+	for (int i = 0; i < size; ++i) {
+		const int cmdId = api->GetCMD(unitId, i);
+		if (cmdId < 0) builds.push_back(-cmdId);
+	}
+	return builds;
+}
+
+void CRecruitTask::ExecuteAhead(CCircuitUnit* unit, int frame)
+{
+	CCircuitAI* circuit = manager->GetCircuit();
+	auto* factoryMgr = static_cast<CFactoryManager*>(manager);
+	const AIFloat3 pos = unit->GetPos(frame);
+	std::vector<int>& plan = unit->QueuePlan();
+	const int own = buildDef->GetId();
+	bool first = !plan.empty() && (plan.front() == own);
+	CCircuitUnit* stray = factoryMgr->TakeLagStray(unit);
+	// not in the plan: its removal is on the way
+	if ((stray != nullptr) && first && (target == nullptr) && (stray->GetCircuitDef() == buildDef)) {
+		SetTarget(stray);
+		factoryMgr->AdoptUnfinished(stray, this);
+	}
+	std::vector<int> want(1, own);
+	if (ahead > 0) want.insert(want.end(), ahead, aheadDef->GetId());
+	bool sent = false, removed = false;
+	TRY_UNIT(circuit, unit,
+		if (!first) {
+			unit->CmdBuild(buildDef, pos, UNIT_NO_FACING, plan.empty() ? 0 : UNIT_COMMAND_OPTION_ALT_KEY, INT_MAX);
+			plan.insert(plan.begin(), own);
+			sent = true;
+		}
+		// copies nobody wants any more, from the back as the engine takes them
+		for (int i = int(plan.size()) - 1; i > 0; --i) {
+			const int id = plan[i];
+			if (std::count(plan.begin(), plan.end(), id) <= std::count(want.begin(), want.end(), id)) continue;
+			unit->GetUnit()->Build(circuit->GetCircuitDef(id)->GetDef(), pos, UNIT_NO_FACING, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, INT_MAX);
+			plan.erase(plan.begin() + i);
+			sent = removed = true;
+		}
+		while (plan.size() < want.size()) {
+			unit->CmdBuild(aheadDef, pos, UNIT_NO_FACING, 0, INT_MAX);
+			plan.push_back(aheadDef->GetId());
+			sent = true;
+		}
+		if (!sent && (target == nullptr)) {
+			// The engine starts the next copy at the factory's slow update, up to 15 frames
+			// away; any build order runs that at once. This one takes back a unit type that
+			// is not queued, so it changes nothing.
+			for (const CCircuitDef::Id id : unit->GetCircuitDef()->GetBuildOptions()) {
+				if (std::find(plan.begin(), plan.end(), id) != plan.end()) continue;
+				unit->GetUnit()->Build(circuit->GetCircuitDef(id)->GetDef(), pos, UNIT_NO_FACING, UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY, INT_MAX);
+				break;
+			}
+		}
+	)
+	unit->SetQueueAhead((plan.size() > 1) || removed);
+	lastBuildCommandFrame = frame;
+	aheadCheckFrame = frame + FRAMES_PER_SEC * 2;
+	aheadSeen.clear();
+}
+
+// The factory's queue against the plan, every 2 s. Orders in flight make them differ for a
+// moment, so only a difference that stays the same for two checks is put right.
+void CRecruitTask::CheckAhead()
+{
+	if (repeat || (units.size() != 1) || !(*units.begin())->IsQueueAhead()) return;
+	CCircuitAI* circuit = manager->GetCircuit();
+	const int frame = circuit->GetLastFrame();
+	if (frame < aheadCheckFrame) return;
+	aheadCheckFrame = frame + FRAMES_PER_SEC * 2;
+	CCircuitUnit* unit = *units.begin();
+	if (unit->IsDead() || !unit->IsProductionEnabled() || ((target != nullptr) && target->IsFinished())) return;
+	std::vector<int> queue = BuildQueue(circuit->GetUnitAPI(), unit->GetId());
+	std::vector<int>& plan = unit->QueuePlan();
+	if (queue == plan) {
+		aheadSeen.clear();
+		return;
+	}
+	const bool isStill = (queue == aheadSeen) || (queue.empty() && (aheadSeen.size() == 1) && (aheadSeen[0] == 0));
+	aheadSeen = queue.empty() ? std::vector<int>(1, 0) : queue;
+	if (!isStill) return;
+	circuit->LOG("[QueueAhead] %s(%i) %s: queue %i, plan %i, corrected", unit->GetCircuitDef()->GetDef()->GetName(), unit->GetId(),
+		buildDef->GetDef()->GetName(), int(queue.size()), int(plan.size()));
+	plan = queue;
+	ExecuteAhead(unit, frame);
 }
 
 void CRecruitTask::OnUnitIdle(CCircuitUnit* unit)
