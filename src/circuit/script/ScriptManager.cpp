@@ -14,6 +14,7 @@
 #include "util/ExtAS.h"
 #include "util/Utils.h"
 #include "util/Profiler.h"
+#include "util/ArtySampler.h"
 #include "util/Performance.h"
 
 #include "Log.h"
@@ -376,6 +377,7 @@ void CScriptManager::ReleaseContext(asIScriptContext* ctx)
 bool CScriptManager::Exec(asIScriptContext* ctx)
 {
 	performance::Scope measured(circuit, performance::SCRIPT);
+	artyprof::ScriptContext sampled(ctx);
 #ifdef CIRCUIT_PROFILING
 	const char* scriptSection = nullptr;
 	int row = 0, col = 0;

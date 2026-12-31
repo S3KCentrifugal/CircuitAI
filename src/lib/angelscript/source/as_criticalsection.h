@@ -156,28 +156,13 @@ public:
 	void ReleaseShared();
 
 protected:
-	// The Slim Read Write Lock object, SRWLOCK, is more efficient
-	// but it is only available from Windows Vista so we cannot use it and
-	// maintain compatibility with olders versions of Windows.
-
-	// Critical sections and semaphores are available on Windows XP and onwards.
-	// Windows XP is oldest version we support with multithreading.
-	
-	// The implementation is based on the following article, that shows
-	// how to implement a fair read/write lock that doesn't risk starving
-	// the writers:
-
-	// http://doc.qt.nokia.com/qq/qq11-mutex.html
-
-	// TODO: Allow use of SRWLOCK through configuration in as_config.h
-
-	CRITICAL_SECTION    writeLock;
-	HANDLE              readLocks;
+	// CircuitAI: the stock code takes a semaphore slot for every shared lock to stay
+	// compatible with Windows XP. That is two system calls around each read of an
+	// engine's type table, which every array a script creates needs: 10-13% of all AI
+	// CPU time in an 8v8 (2026-12-30). SRWLOCK (Windows Vista+) stays in user mode.
+	SRWLOCK             lock;
 };
 
-// This constant really should be a member of asCThreadReadWriteLock,
-// but it gives a compiler error on MSVC6 so I'm leaving it outside
-static const asUINT maxReaders = 10;
 
 #endif
 

@@ -34,6 +34,18 @@ namespace artyprof {
 // verify mode), -1 none; and the game minute. Written by the engine thread, read by the sampler.
 extern volatile int samplerSite;
 extern volatile int samplerMinute;
+// The script context the engine thread is executing (nullptr: none). With it the sampler also counts, per script
+// function, the CPU spent in it (self) and in it with everything it calls (all), written to <output file>.script.
+extern void* volatile samplerContext;
+class ScriptContext final {
+public:
+	explicit ScriptContext(void* ctx) : previous(samplerContext) { samplerContext = ctx; }
+	~ScriptContext() { samplerContext = previous; }
+	ScriptContext(const ScriptContext&) = delete;
+	ScriptContext& operator=(const ScriptContext&) = delete;
+private:
+	void* previous;
+};
 
 // Starts the sampler for the calling (engine) thread when CIRCUIT_ARTY_SAMPLE names a file; only the first call does
 // anything. Returns 1 when it started the sampler, 0 otherwise (off, already started, or it could not start).

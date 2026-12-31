@@ -6,11 +6,14 @@
 
 #include "util/ArtySampler.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 
@@ -25,11 +28,16 @@
 #include <x86intrin.h>
 #endif
 
+#include "angelscript/source/as_context.h"
+#include "angelscript/source/as_namespace.h"
+#include "angelscript/source/as_scriptfunction.h"
+
 namespace circuit {
 namespace artyprof {
 
 volatile int samplerSite = -1;
 volatile int samplerMinute = 0;
+void* volatile samplerContext = nullptr;
 
 #if defined(_WIN32) && defined(_WIN64)
 
@@ -49,6 +57,64 @@ struct SRaw {
 HANDLE target = nullptr;
 DWORD64 modBase = 0, modEnd = 0;
 std::string outPath;
+
+constexpr int SCRIPT_FRAMES = 24;
+constexpr int SCRIPT_NAME = 72;
+struct SScript {
+	int n = 0;  // functions found, innermost first
+	char names[SCRIPT_FRAMES][SCRIPT_NAME];
+};
+
+// Runs while the engine thread is suspended, like Capture: the names are copied into a fixed buffer.
+void CopyScriptName(char* out, const asCScriptFunction* func)
+{
+	int n = 0;
+	auto put = [&](const char* text) { while ((*text != '\0') && (n < SCRIPT_NAME - 1)) out[n++] = *text++; };
+	if ((func->nameSpace != nullptr) && (func->nameSpace->name.GetLength() > 0)) {
+		put(func->nameSpace->name.AddressOf());
+		put("::");
+	}
+	put(func->name.AddressOf());
+	out[n] = '\0';
+}
+
+void CaptureScript(SScript& s)
+{
+	auto* ctx = static_cast<asCContext*>(samplerContext);
+	s.n = 0;
+	if ((ctx == nullptr) || (ctx->m_currentFunction == nullptr)) return;
+	CopyScriptName(s.names[s.n++], ctx->m_currentFunction);
+	const asUINT length = ctx->m_callStack.GetLength();
+	const size_t* stack = ctx->m_callStack.AddressOf();
+	if ((stack == nullptr) || (length > 100000)) return;
+	for (asUINT at = length / CALLSTACK_FRAME_SIZE; (at > 0) && (s.n < SCRIPT_FRAMES); --at) {
+		const auto* func = reinterpret_cast<const asCScriptFunction*>(stack[(at - 1) * CALLSTACK_FRAME_SIZE + 1]);
+		if (func == nullptr) break;  // a nested execution begins here
+		CopyScriptName(s.names[s.n++], func);
+	}
+}
+
+struct SScriptCount {
+	uint64_t n = 0, self = 0, all = 0;
+};
+using ScriptCounts = std::map<std::pair<int, std::string>, SScriptCount>;  // era, function
+using ScriptEdges = std::map<std::tuple<int, std::string, std::string>, uint64_t>;  // era, function, its caller: self cycles
+
+void WriteScript(const ScriptCounts& counts, const ScriptEdges& edges)
+{
+	const std::string path = outPath + ".script";
+	FILE* f = std::fopen(path.c_str(), "w");
+	if (f == nullptr) return;
+	for (const auto& kv : counts) {
+		std::fprintf(f, "F %d %s %llu %llu %llu\n", kv.first.first, kv.first.second.c_str(), (unsigned long long)kv.second.n,
+				(unsigned long long)kv.second.self, (unsigned long long)kv.second.all);
+	}
+	for (const auto& kv : edges) {
+		std::fprintf(f, "C %d %s %s %llu\n", std::get<0>(kv.first), std::get<1>(kv.first).c_str(), std::get<2>(kv.first).c_str(),
+				(unsigned long long)kv.second);
+	}
+	std::fclose(f);
+}
 
 inline bool InLib(DWORD64 pc) { return (pc >= modBase) && (pc < modEnd); }
 
@@ -121,6 +187,9 @@ DWORD WINAPI SamplerMain(LPVOID)
 {
 	std::map<Key, SCount> counts;
 	std::map<int, STotals> eras;
+	ScriptCounts scripts;
+	ScriptEdges scriptEdges;
+	static SScript script;
 	ULONG64 lastCyc = 0;
 	QueryThreadCycleTime(target, &lastCyc);
 	// 1 ms waits need the high-resolution timer (Windows 10 1803+); Sleep(1) otherwise (up to 15.6 ms)
@@ -141,6 +210,7 @@ DWORD WINAPI SamplerMain(LPVOID)
 		SRaw r;
 		if (SuspendThread(target) == DWORD(-1)) break;  // the engine thread is gone
 		Capture(r);
+		CaptureScript(script);
 		// CPU the engine thread used since the previous sample; charged to where this sample found it. A sample that
 		// finds the thread blocked or pre-empted adds (almost) nothing, so waiting does not count as cost.
 		ULONG64 nowCyc = lastCyc;
@@ -165,13 +235,25 @@ DWORD WINAPI SamplerMain(LPVOID)
 			++c.n;
 			c.cyc += cyc;
 		}
+		if ((script.n > 0) && (cyc > 0)) {
+			std::set<std::string> seen;  // a recursive function counts once
+			for (int i = 0; i < script.n; ++i) {
+				if (!seen.insert(script.names[i]).second) continue;
+				SScriptCount& c = scripts[{era, script.names[i]}];
+				c.all += cyc;
+				if (i == 0) { ++c.n; c.self += cyc; }
+			}
+			scriptEdges[{era, script.names[0], (script.n > 1) ? script.names[1] : "-"}] += cyc;
+		}
 		const ULONGLONG now = GetTickCount64();
 		if (now - lastWrite >= 60000) {
 			lastWrite = now;
 			Write(counts, eras, double(now - t0));
+			WriteScript(scripts, scriptEdges);
 		}
 	}
 	Write(counts, eras, double(GetTickCount64() - t0));
+	WriteScript(scripts, scriptEdges);
 	return 0;
 }
 
