@@ -107,6 +107,8 @@ namespace Tech {
             int ReactorRecoveryTurrets = 10;             // turrets in reach of the advanced fusion's ground before it starts
             int ReactorRecoveryTurretSeconds = 150;      // the advanced fusion starts after this at the latest
             int ReactorRecoverySlotSeconds = 20;         // or once no turret order could be made for this long
+            int ReactorRecoveryTurretHands = 5;          // turrets of the block ordered or going up at once
+            int ReactorRecoveryAfusSeconds = 180;        // no advanced fusion frame for this long: left to the ordinary growth
             int ReactorRecoveryStuckSeconds = 90;        // no fusion site for this long: the recovery is given up
             float ReactorRecoveryKeepAfusShare = 0.5f;   // an advanced fusion frame this far along is finished instead
             float ReactorRecoveryRadius = 4000.0f;       // T2 constructors this close to the start take part
