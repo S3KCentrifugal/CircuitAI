@@ -1,5 +1,6 @@
 #include "air_economy.as"
 #include "air_waves.as"
+#include "air_steady_waves.as"
 #include "air_screen.as"
 #include "air_raids.as"
 #include "air_recon.as"
@@ -44,6 +45,8 @@ namespace AirProduction {
                 Global::RoleSettings::Air::CombatOrdersPerEconomyConstructor,
                 aiTerrainMgr.GetLayoutInt(combatKey, 0) + 1));
             if (!utility) aiTerrainMgr.SetLayoutInt("air.mix." + plant.id, (aiTerrainMgr.GetLayoutInt("air.mix." + plant.id, 0) + 1) % 10);
+            if (!utility && AirSteady::Enabled() && UnitHelpers::IsT2AircraftPlant(plant.circuitDef.GetName()))
+                AirSteady::Ordered(plant.id, AirWaves::IsWaveBomber(d) || name == AirLiches::Name);
             BatchOrdered(plant, name);
             GenericHelpers::LogUtil("[AIR][Produce] " + purpose + " " + name + " plant=" + plant.id + " projected=" + Projected(d) + "/" + target
                 + " baseContact=" + AirBaseResponse::Emergency(), 1);
@@ -185,6 +188,17 @@ namespace AirProduction {
         const bool airEmergency = AirMath::Emergency(intrusion, homeValue, Global::RoleSettings::Air::InterceptCostRatio);
         const bool emergency = AirBaseResponse::Emergency() || airEmergency;
         if (emergency) emergencyFrame = ai.frame;
+        // owner 2026-12-31: the plant's bomber share comes before the standing fighters, the pickets and the
+        // growth holds; an air emergency, an energy stall and an empty home screen still come first
+        const bool steady = advanced && AirSteady::Enabled();
+        if (steady) {
+            AirSteady::SetShare(AirEconomy::StrikeOrders(homeValue));
+            if (affordable && !AirEconomy::recovery && !airEmergency && fighterDef !is null && homeValue + futureValue
+                >= float(Global::RoleSettings::Air::HomeFighterFloor) * fighterDef.costM) {
+                @t = SteadyBomber(u, side);
+                if (t !is null) return t;
+            }
+        }
         // owner 2026-12-29 (Kolmogorov replay: gunships for ground contacts and radar planes for scout waves took
         // every order of the T2 plant from 17 to 28 min): the standing fighter force comes first
         if (advanced && affordable && !AirEconomy::recovery && fighterDef !is null) {
@@ -353,7 +367,7 @@ namespace AirProduction {
             @t = Recruit(u, heavy, 6, "heavy", Task::Priority::NORMAL);
             if (t !is null) return t;
         }
-        if (advanced && strike && AirEconomy::MassBombers()) {
+        if (advanced && strike && !steady && AirEconomy::MassBombers()) {
             const string bomber = UnitHelpers::GetT2WaveBomberForSide(side);
             CCircuitDef@ bd = ai.GetCircuitDef(bomber);
             CCircuitDef@ fd = ai.GetCircuitDef(fighter);
@@ -401,6 +415,28 @@ namespace AirProduction {
         if (fundedProduction && t is null && fd !is null && fd.IsAvailable(ai.frame) && u.circuitDef.CanBuild(fd))
             Invariants::Violation("INV-187", "" + u.id, "funded T2 AIR factory failed to queue its available fallback fighter");
         return t is null ? Hold(advanced, "fallbackFailed") : t;
+    }
+    // The bomber (or Liche) a T2 plant owes its share, or the rest of a bomber batch it has open. Another type's
+    // batch finishes first. The bank or the production share must cover the unit; the growth reserve does not wait.
+    IUnitTask@ SteadyBomber(CCircuitUnit@ plant, const string &in side)
+    {
+        if (!AirSteady::Income()) return null;
+        if (aiTerrainMgr.GetLayoutInt("air.batch.left." + plant.id, 0) > 0)
+            return aiTerrainMgr.GetLayoutInt("air.batch.kind." + plant.id, 0) == 2 ? ContinueBatch(plant, side, false, false) : null;
+        if (!AirSteady::Owed(plant.id)) return null;
+        const string bomber = UnitHelpers::GetT2WaveBomberForSide(side);
+        CCircuitDef@ d = ai.GetCircuitDef(bomber);
+        if (d is null || (!AirEconomy::ProductionFunded() && aiEconomyMgr.metal.current < d.costM)) return null;
+        const bool wanted = Projected(d) - AirOperations::BomberCount(bomber) < Global::RoleSettings::Air::StrikeWaveCap;
+        IUnitTask@ t = null;
+        if (AirLiches::Turn(side, wanted)) {
+            @t = Recruit(plant, AirLiches::Name, AirLiches::Target(), "wave.liche", Task::Priority::NORMAL);
+            if (t !is null) { AirLiches::Ordered(true); return t; }
+        }
+        if (!wanted) return null;
+        @t = Recruit(plant, bomber, Projected(d) + 1, "wave.steady", Task::Priority::NORMAL);
+        if (t !is null) AirLiches::Ordered(false);
+        return t;
     }
     // owner 2026-12-29: fighters an AIR with an advanced plant keeps at home (settings StandingFightersPerMetal).
     // Enemy air already seen raises it, up to the same maximum.

@@ -10,6 +10,7 @@
 #include "../../helpers/math/air_math.as"
 #include "air_operations.as"
 #include "air_liches.as"
+#include "air_steady_waves.as"
 
 /******************************************************************************
 
@@ -105,6 +106,9 @@ namespace AirWaves {
     int lastNoTargetLog = -100000;
     int targetMinimum = 0;
     int plannedCount = 0;
+    bool offenseDue = true;      // steady waves: the interval since the last offensive launch has passed
+    int lastOffenseFrame = -1;
+    bool planWithAll = false;    // steady waves: the last plan failed on its share of the bombers, try all of them
     bool plannedDefensive = false;
     bool plannedFront = false;
     int lastPlanFrame = -100000;
@@ -147,6 +151,9 @@ namespace AirWaves {
         evaluationCohort.deleteAll();
         targetMinimum = 0;
         plannedCount = 0;
+        offenseDue = true;
+        lastOffenseFrame = -1;
+        planWithAll = false;
         lastPlanFrame = -100000;
         learnedResistance = AirMath::Clamp(float(aiTerrainMgr.GetLayoutInt("air.raidRiskMilli", 1000)) / 1000.0f,
             1.0f, AiMax(1.0f, Global::RoleSettings::Air::StrikeLearnedRiskMax));
@@ -197,6 +204,19 @@ namespace AirWaves {
         const float full = AiMax(Global::RoleSettings::Air::EscortFullEnemyAirCost, 1.0f);
         const float scale = AiMin(enemyAir / full, 1.0f);
         return ratio * scale;
+    }
+    // Fighters a launch waits for. Steady waves take a share of what is at home instead of a set number.
+    int EscortFloor(int bombers)
+    {
+        const int want = FightersFor(bombers);
+        return AirSteady::Enabled() ? AiMin(want, Global::RoleSettings::Air::WaveEscortFloor) : want;
+    }
+    // Fighters an offensive wave takes along (owner 2026-12-31: at least 75% of those at home).
+    int EscortLimit(int bombers)
+    {
+        const int want = FightersFor(bombers);
+        return AirSteady::Enabled() ? AiMax(want, AirMath::ShareCount(int(AirOperations::AvailableFighters(false, false)),
+            Global::RoleSettings::Air::WaveFighterShare)) : want;
     }
     int FightersFor(int bombers)
     {
@@ -265,10 +285,11 @@ namespace AirWaves {
     {
         int size = aiTerrainMgr.GetLayoutInt("air.firstBomberSize", 0);
         if (size <= 0) {
-            const int lo = AirMath::OpeningWave(Global::RoleSettings::Air::FirstBomberWaveMin,
-                Global::RoleSettings::Air::FirstBomberWaveMax, 0);
-            const int hi = AirMath::OpeningWave(Global::RoleSettings::Air::FirstBomberWaveMin,
-                Global::RoleSettings::Air::FirstBomberWaveMax, 300);
+            const bool steady = AirSteady::Enabled();
+            const int least = steady ? Global::RoleSettings::Air::SteadyOpeningMin : Global::RoleSettings::Air::FirstBomberWaveMin;
+            const int most = steady ? Global::RoleSettings::Air::SteadyOpeningMax : Global::RoleSettings::Air::FirstBomberWaveMax;
+            const int lo = AirMath::OpeningWave(least, most, 0);
+            const int hi = AirMath::OpeningWave(least, most, 300);
             size = AiRandom(lo, hi);
             aiTerrainMgr.SetLayoutInt("air.firstBomberSize", size);
             GenericHelpers::LogUtil("[AIR][Waves] opening size drawn=" + size, 1);
@@ -414,6 +435,7 @@ namespace AirWaves {
             AirOperations::Configure(wt, false, 6);
             plannedDefensive = wt.PickStrikeTarget(Global::Map::StartPos, 6, 0.0f, true);
             const int defensiveMinimum = wt.GetRequiredBombers();
+            if (!plannedDefensive && !offenseDue) { raw.Abort(); return null; } // only a defence may leave early
             // Accumulate a viable response before committing to cheap cleanup.
             // This only governs launch; an existing offensive wave stays committed.
             if (!plannedDefensive && defensiveMinimum > bombers) {
@@ -497,8 +519,9 @@ namespace AirWaves {
                     * Global::RoleSettings::Air::StrikeFailedRegionRadius)
                     Invariants::Violation("INV-105", "failed.raid", "AIR selected a target in an unexpired failed raid region");
             plannedCount = AirMath::OperationSize(bombers, targetMinimum, OpeningDone(), OpeningSize(),
-                plannedFront, plannedDefensive, Global::RoleSettings::Air::StrikeFirstSize);
-            if (plannedCount == 0 || FightersFor(plannedCount) > int(AirOperations::AvailableFighters(false, !plannedDefensive))) {
+                plannedFront, plannedDefensive, AirSteady::Enabled() ? AiMax(1, AirSteady::WaveSize(int(heldBombers.getSize())))
+                    : Global::RoleSettings::Air::StrikeFirstSize);
+            if (plannedCount == 0 || EscortFloor(plannedCount) > int(AirOperations::AvailableFighters(false, !plannedDefensive && !AirSteady::Enabled()))) {
                 HoldReason(plannedCount == 0 ? "target/opening budget" : "escort budget", bombers, targetMinimum);
                 raw.Abort(); return null;
             }
@@ -671,18 +694,24 @@ namespace AirWaves {
             // One surviving committed bomber must not lock out every later
             // cohort. The old operation/escorts retain their task in
             // AirOperations; cadence only spaces additional fresh operations.
-            const bool busy = waveTask !is null && !waveTask.IsDead()
+            const bool steady = AirSteady::Enabled();
+            offenseDue = !steady || lastOffenseFrame < 0 || frame - lastOffenseFrame >= AirSteady::WaveInterval() * SECOND;
+            const bool busy = !steady && waveTask !is null && !waveTask.IsDead()
                 && frame-lastLaunchFrame < AiMax(1, Global::RoleSettings::Air::StrikeCadenceSeconds)*SECOND;
             if (busy) { HoldReason("strike cadence", bombers, targetMinimum); return; }
             if (frame - lastPlanFrame < 10 * SECOND) return;
             const int floor = 3; // A small defensive T3 response may launch before the offensive draw.
-            if (bombers < floor || fighters < FightersFor(floor)) {
+            if (bombers < floor || (steady ? int(AirOperations::AvailableFighters(false, false)) : fighters) < EscortFloor(floor)) {
                 HoldReason(bombers < floor ? "bomber floor" : "escort floor", bombers, floor); return;
             }
             lastPlanFrame = frame;
             // Re-probe even below an old target minimum: reconnaissance may
             // expose a cheaper objective. Never waive the new target's budget.
-            _Launch(frame, "target and route budget", AiMin(bombers, Global::RoleSettings::Air::StrikeWaveCap));
+            // A steady wave is planned with its share of the pool, and every other failed plan with all of it.
+            const int all = AiMin(bombers, Global::RoleSettings::Air::StrikeWaveCap);
+            const int launches = waveIndex;
+            _Launch(frame, "target and route budget", steady && OpeningDone() && !planWithAll ? AirSteady::WaveSize(bombers) : all);
+            planWithAll = steady && offenseDue && launches == waveIndex && !planWithAll;
             return;
         }
 
@@ -718,6 +747,7 @@ namespace AirWaves {
 
         array<IUnitTask@> aborted;
         int attached = 0;
+        const int homeFighters = Global::RoleSettings::Air::ExperimentalBuild ? int(AirOperations::AvailableFighters(false, false)) : 0;
         int launchedLiches = 0;
         if (Global::RoleSettings::Air::ExperimentalBuild) {
             array<string>@ ids = heldBombers.getKeys();
@@ -737,8 +767,12 @@ namespace AirWaves {
             }
             // owner 2026-12-16: an offensive wave takes its escort share of built fighters; the rest and every
             // fresh fighter stay on the home screen against gunship raids (a defensive operation takes all)
+            const int escortLimit = plannedDefensive ? -1 : EscortLimit(int(waveBombers.getSize()));
             attached = plannedDefensive ? AirOperations::AttachFighters(cast<CAirWaveTask>(planned), false)
-                : AirOperations::AttachFighters(cast<CAirWaveTask>(planned), true, FightersFor(int(waveBombers.getSize())), true);
+                : AirOperations::AttachFighters(cast<CAirWaveTask>(planned), true, escortLimit, true);
+            // the built fighters went first; a 75% share may need fresh ones too
+            if (!plannedDefensive && AirSteady::Enabled() && attached < escortLimit)
+                attached += AirOperations::AttachAvailableFighters(planned, escortLimit - attached, false);
             AirOperations::TrackBombers(planned, waveBombers);
         } else {
             _ReleaseHeld(@heldBombers, @waveBombers, @aborted, limit);
@@ -765,6 +799,7 @@ namespace AirWaves {
         lastWaveSize = launchedBombers;
         lastLaunchFighters = launchedFighters;
         lastLaunchFrame = frame;
+        if (!plannedDefensive) lastOffenseFrame = frame;
         lastWaveEvaluated = false;
         releaseUntilFrame = frame + Global::RoleSettings::Air::BomberWaveReleaseWindowSeconds * SECOND;
         holdSinceFrame = -1;
@@ -773,7 +808,9 @@ namespace AirWaves {
 
         GenericHelpers::LogUtil("[AIR][Waves] Wave " + waveIndex + " launched (" + reason + "): bombers=" + launchedBombers
             + " fighters=" + launchedFighters + " liches=" + launchedLiches + " holdTasksAborted=" + aborted.length()
-            + " provisionalNext=" + nextWaveSize, 1);
+            + " provisionalNext=" + nextWaveSize + " home=" + homeFighters + " alive=" + AirSteady::AliveFighters()
+            + " escorting=" + AirOperations::escorts.getSize() + " held=" + heldBombers.getSize()
+            + " mission=" + (plannedDefensive ? "defensive" : plannedFront ? "frontline" : "economy"), 1);
     }
 
     // Move every held id into the launch queue (and `wave` when given) and abort

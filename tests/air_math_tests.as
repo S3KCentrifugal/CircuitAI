@@ -236,3 +236,12 @@ void test_air_reclaim_reserves_concurrent_output() { Check(!AirMath::EnergyRetir
 void test_air_reclaim_reserves_refund_space() { Check(!AirMath::EnergyRetirementFits(1200,1000,20,0,1.15f,800,1000,150,150)); }
 void test_air_reclaim_full_bank_waits() { Check(!AirMath::EnergyRetirementFits(5000,1000,20,0,1.15f,1000,1000,150,0)); }
 void test_air_reclaim_bad_inputs_rejected() { Check(!AirMath::EnergyRetirementFits(1200,1000,20,0,0.5f,0,1000,150,0)); }
+// Owner 2026-12-31: steady bomber waves
+int BatchedBombers(int share, int batches) { int owed=1,n=0; for(int b=0;b<batches;++b){ const bool bomber=owed>0; for(int i=0;i<5;++i){ owed=AirMath::StrikeLedger(owed,share,bomber); if(bomber) ++n; } } return n; }
+void test_strike_ledger_keeps_the_share_in_batches_of_five() { Check(BatchedBombers(5,20)==50 && BatchedBombers(8,20)==80 && BatchedBombers(6,20)==60); }
+void test_turn_table_never_lands_eight_per_ten_on_a_batch_start() { Check(!AirMath::BomberTurn(0,8) && !AirMath::BomberTurn(5,8) && !AirMath::BomberTurn(5,6)); }
+void test_strike_ledger_is_bounded() { int owed=0; for(int i=0;i<100;++i) owed=AirMath::StrikeLedger(owed,5,false); Check(owed==50); for(int i=0;i<100;++i) owed=AirMath::StrikeLedger(owed,5,true); Check(owed==-50); }
+void test_wave_interval_falls_with_income() { Check(AirMath::WaveInterval(20,120,60,75,500)==120 && AirMath::WaveInterval(75,120,60,75,500)==120 && AirMath::WaveInterval(287.5f,120,60,75,500)==90 && AirMath::WaveInterval(900,120,60,75,500)==60); }
+void test_wave_interval_bad_range_stays_slow() { Check(AirMath::WaveInterval(300,120,60,500,75)==120 && AirMath::WaveInterval(300,60,120,75,500)==60); }
+void test_steady_wave_size() { Check(AirMath::SteadyWaveSize(0,8,.5f)==0 && AirMath::SteadyWaveSize(5,8,.5f)==5 && AirMath::SteadyWaveSize(10,8,.5f)==8 && AirMath::SteadyWaveSize(40,8,.5f)==20); }
+void test_escort_share_rounds_up() { Check(AirMath::ShareCount(10,.75f)==8 && AirMath::ShareCount(4,.75f)==3 && AirMath::ShareCount(1,.75f)==1 && AirMath::ShareCount(0,.75f)==0); }

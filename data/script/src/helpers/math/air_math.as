@@ -276,6 +276,37 @@ namespace AirMath {
         const int slot = sequence % ProductionCycleLength;
         return ((slot + One) * orders / ProductionCycleLength) > (slot * orders / ProductionCycleLength);
     }
+    // Owner 2026-12-31, steady waves (air_steady_waves.as). A T2 plant's ledger in tenths of an order: every
+    // order adds the bomber share, a bomber order takes ten off, so batches of any length keep the share.
+    int StrikeLedger(int owed, int share, bool bomber)
+    {
+        const int next = owed + share - (bomber ? ProductionCycleLength : Zero);
+        const int bound = ProductionCycleLength * ProductionCycleLength / 2;
+        return next > bound ? bound : next < -bound ? -bound : next;
+    }
+    // Seconds between offensive waves: `slow` up to lowMetal income, falling evenly to `fast` at highMetal.
+    int WaveInterval(float metal, int slow, int fast, float lowMetal, float highMetal)
+    {
+        if (slow < One) slow = One;
+        if (fast < One) fast = One;
+        if (!Valid(metal) || !Valid(lowMetal) || !Valid(highMetal) || highMetal <= lowMetal || fast >= slow) return slow;
+        return slow - int(float(slow - fast) * Clamp((metal - lowMetal) / (highMetal - lowMetal), ZeroValue, UnitValue));
+    }
+    // A share of the held bombers, never fewer than `least` while that many are held.
+    int SteadyWaveSize(int held, int least, float share)
+    {
+        if (held <= Zero) return Zero;
+        const int part = int(float(held) * Clamp(share, ZeroValue, UnitValue) + 0.5f);
+        const int size = part > least ? part : least;
+        return size < held ? size : held;
+    }
+    int ShareCount(int count, float share)
+    {
+        if (count <= Zero || !Valid(share) || share <= ZeroValue) return Zero;
+        const float want = float(count) * Clamp(share, ZeroValue, UnitValue);
+        const int whole = int(want);
+        return whole + (float(whole) < want ? One : Zero);
+    }
     int WaveTarget(int wave, int first, int increment, int maximumCount, int held,
         float seconds, float rawRate, float metal, float energy, float metalCost, float energyCost)
     {
