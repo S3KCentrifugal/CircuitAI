@@ -171,10 +171,22 @@ bool CMapManager::EnemyEnterLOS(CEnemyUnit* enemy)
 	return !wasKnown;
 }
 
+// Owner 2026-12-31: a wall is never a remembered target. A pop-up turret posing as dragon's teeth or a fortification
+// wall is a real target only while it is seen open (not neutral); out of sight it counts as the closed wall it
+// poses as, or its image would draw artillery in for as long as it is remembered.
+static void ForgetWall(CEnemyUnit* enemy)
+{
+	const CCircuitDef* cdef = enemy->GetCircuitDef();
+	if ((cdef != nullptr) && cdef->IsWall()) enemy->SetNeutral();
+}
+
 void CMapManager::EnemyLeaveLOS(CEnemyUnit* enemy)
 {
 	enemy->ClearInLOS();
-	if (!enemy->IsInRadar()) enemy->SetDarkSince(circuit->GetLastFrame());  // a ghost from now
+	if (!enemy->IsInRadar()) {
+		enemy->SetDarkSince(circuit->GetLastFrame());  // a ghost from now
+		ForgetWall(enemy);
+	}
 }
 
 void CMapManager::EnemyEnterRadar(CEnemyUnit* enemy)
@@ -219,7 +231,10 @@ void CMapManager::EnemyLeaveRadar(CEnemyUnit* enemy)
 {
 	enemy->SetLastSeen(circuit->GetLastFrame());
 	enemy->ClearInRadar();
-	if (!enemy->IsInLOS()) enemy->SetDarkSince(circuit->GetLastFrame());  // a ghost from now
+	if (!enemy->IsInLOS()) {
+		enemy->SetDarkSince(circuit->GetLastFrame());  // a ghost from now
+		ForgetWall(enemy);
+	}
 }
 
 bool CMapManager::EnemyDestroyed(CEnemyUnit* enemy)

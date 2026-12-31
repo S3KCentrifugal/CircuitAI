@@ -450,6 +450,25 @@ void CRangedWorld::Nearby(const AIFloat3& pos,float radius,std::vector<int>& res
         if(contacts[i].pos.SqDistance2D(pos)<=radius*radius) result.push_back(i);
     });
 }
+void CRangedWorld::UpdateWallFire(CCircuitUnit* unit,const AIFloat3& pos,float range,int frame)
+{
+    static constexpr float WALL_NEAR=100.f, WALL_STILL=40.f;
+    static constexpr int WALL_IDLE_FRAMES=FRAMES_PER_SEC*6;
+    CCircuitDef* def=unit->GetCircuitDef();
+    auto& w=unit->wallFire;
+    if(w.still<0 || w.anchor.SqDistance2D(pos)>WALL_STILL*WALL_STILL) { w.anchor=pos; w.still=frame; }
+    bool hold=frame-w.still<WALL_IDLE_FRAMES;
+    if(!hold) {
+        const float reach=range+WALL_NEAR;
+        const auto real=[&](const Contact& c) {
+            return c.def!=nullptr && !c.def->IsWall() && !c.def->IsAbleToFly() && !c.airDot && c.pos.y>=-20.f
+                && (c.def->GetCategory()&def->GetTargetCategory())!=0 && pos.SqDistance2D(c.pos)<=reach*reach;
+        };
+        hold=enemies.Any(P(pos),reach,[&](int i) { return real(contacts[i]); })
+            || std::any_of(ghosts.begin(),ghosts.end(),real);
+    }
+    unit->HoldWallFire(hold);
+}
 bool CRangedWorld::KiteIgnored(const Contact& c) const
 {
     if(c.ghost) return false;

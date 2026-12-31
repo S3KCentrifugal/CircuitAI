@@ -1314,6 +1314,7 @@ namespace Builder {
 
 			GenericHelpers::LogUtil("[BUILDER] Enqueue T2 at (" + anchor.x + "," + anchor.z + ") def=" + (def is null ? "<null>" : def.GetName()), 2);
 
+			if (Global::AISettings::Role == AiRole::FRONT && !FrontT2LabCrew::Allowed(def)) return null;   // owner 2026-12-31: one T2 factory
 			IUnitTask@ t = aiBuilderMgr.Enqueue(
 				TaskB::Factory(Task::Priority::NOW, def, anchor, def, squareSize, false, true, timeoutFrames)
 			);
@@ -1634,6 +1635,7 @@ namespace Builder {
 			return null;
 		}
 
+		if (Global::AISettings::Role == AiRole::FRONT && !FrontT2LabCrew::Allowed(def)) return null;   // owner 2026-12-31: one T2 factory
 		GenericHelpers::LogUtil("[BUILDER] Enqueue T2 Vehicle Plant at (" + anchor.x + "," + anchor.z + ") repr=" + def.GetName(), 2);
 		IUnitTask@ t = aiBuilderMgr.Enqueue(
 			TaskB::Factory(Task::Priority::HIGH, def, anchor, def, squareSize, /*setBase*/ false, /*isPrimary*/ true, timeoutFrames)

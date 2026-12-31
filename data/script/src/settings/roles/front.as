@@ -626,6 +626,9 @@ namespace Front {
 
             int MaxT2BotLabs = 1;
             int MaxT2VehicleLabs = 1;
+            // Owner 2026-12-31: one T2 bot lab or vehicle plant per FRONT, whoever orders it (native's factory switch,
+            // the base seat, the T2 crew); a lost one is still rebuilt (front_t2_lab_crew.as). false = the caps above only
+            bool OneT2Factory = true;
 
             /******************** FRONT ECONOMY SETTINGS ********************/
             // Consider energy storage "low" when current < storage * percent

@@ -1028,8 +1028,18 @@ void CCircuitUnit::CmdSetFireState(CCircuitDef::FireT state)
 	if ((state == CCircuitDef::FireType::OPEN) && (circuitDef->GetFireState() == CCircuitDef::FireType::NEUTRAL)) {
 		state = CCircuitDef::FireType::NEUTRAL;
 	}
+	if (wallHold && (state == CCircuitDef::FireType::NEUTRAL)) state = CCircuitDef::FireType::OPEN;
 	if (RepeatState(sentFire, sentFireFrame, state)) return;
 	unit->SetFireState(state);
+}
+
+void CCircuitUnit::HoldWallFire(bool hold)
+{
+	if (wallHold == hold) return;
+	wallHold = hold;
+	if ((circuitDef->GetFireState() == CCircuitDef::FireType::NEUTRAL) && (requestedFire >= CCircuitDef::FireType::OPEN)) {
+		TrySetFireState(CCircuitDef::FireType::OPEN);
+	}
 }
 
 void CCircuitUnit::TrySetFireState(CCircuitDef::FireT state)

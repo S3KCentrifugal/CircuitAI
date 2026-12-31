@@ -325,6 +325,9 @@ public:
 
 	void SetIgnore(bool value) { isIgnore = value; }
 	bool IsIgnore() const { return isIgnore; }
+	// Dragon's teeth, shark's teeth and fortification walls (exact ids: legfort is an aircraft). A closed pop-up
+	// turret (Dragon's Claw, Maw, Jaw, Fury, Rage, Constitution) is reported to an enemy as the wall it poses as.
+	bool IsWall() const { return isWall; }
 
 	bool IsAttacker()  const { return isAttacker; }
 	bool IsAlwaysHit() const { return isAlwaysHit; }
@@ -503,6 +506,7 @@ private:
 	float standoff = 0.f;  // Fraction of weapon range to hold; zero keeps legacy micro.
 	float techLevel = 1.f;
 	bool isIgnore : 1;
+	bool isWall : 1;
 
 	bool isAttacker : 1;
 	bool isAlwaysHit : 1;  // FIXME: calc per weapon

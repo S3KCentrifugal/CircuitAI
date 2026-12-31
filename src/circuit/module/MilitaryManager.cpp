@@ -3134,6 +3134,17 @@ void CMilitaryManager::UpdateSpamFireHold()
 				unit->CmdSetTarget(nullptr);
 		}
 		if (!cdef->IsAttrRanged()) continue;
+		// Owner 2026-12-31: walls are idle targets of the artillery, never its push-in shot (squads, ranged
+		// controller, marches and retreats alike).
+		if ((cdef->GetFireState() == CCircuitDef::FireType::NEUTRAL) && !cdef->GetRangedPolicy().coordinated && !unit->IsDead()) {
+			const float reach = cdef->GetMaxRange(CCircuitDef::RangeType::LAND);
+			if ((reach <= 0.f) || (task == nullptr) || (task->GetType() == IUnitTask::Type::PLAYER) || task->IsExternalControlled()) {
+				unit->HoldWallFire(false);
+			} else {
+				if (!refreshed) { GetRangedWorld()->Refresh(); refreshed = true; }
+				GetRangedWorld()->UpdateWallFire(unit, unit->GetPos(frame), reach, frame);
+			}
+		}
 		const RangedPolicy& p = cdef->GetRangedPolicy();
 		if (!p.fireAtWill || p.alwaysFireAtWill || p.coordinated || !p.HasSpam()) continue;
 		if (unit->IsDead() || task == nullptr || task->GetType() == IUnitTask::Type::NIL
