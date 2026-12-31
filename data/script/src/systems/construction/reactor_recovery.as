@@ -6,8 +6,9 @@
 // owed before the advanced fusion: its first T2 air constructor started a 10,500 metal advanced fusion on
 // +41 metal and +392 energy, five minutes to finish, and the fusion was ordered after it.
 //
-// Phase 1 FUSION: no finished fusion or advanced fusion stands and one stood before. With no T2 constructor
-//   and no T2 plant left a T1 constructor builds the T2 bot lab at home first (its lab and constructor take
+// Phase 1 FUSION: no finished fusion or advanced fusion stands and one stood before. T1 constructors build solars
+//   (they cost no energy) until the income carries what follows. With no T2 constructor and no T2 plant left
+//   one of them builds the T2 bot lab at home first (its lab and constructor take
 //   22,900 energy, the aircraft plants and theirs 40,100; energy is what is short), or the T2 aircraft plant
 //   when the lab has no site; the plant makes a constructor before anything else. Headless 12-30: with
 //   9,350 metal banked the first T2 constructor came after 13 minutes, because above +200 metal T2 labs go
@@ -51,6 +52,8 @@ namespace ReactorRecovery {
 
     // ---- the way back to a T2 constructor ----
     IUnitTask@ plantTask;           // the T2 plant order
+    bool landBuilder = false;       // a constructor that can build the bot lab is near (read every 5 s)
+    int labNoSite = 0;              // the bot lab had no site: the aircraft plant may be ordered until this frame
     int plantRetry = 0;             // no plant order before this frame (a site search is not cheap)
     array<string> PlantNames() {
         const string side = Global::AISettings::Side;
@@ -89,15 +92,18 @@ namespace ReactorRecovery {
             @plantTask = TechBuild::AssistNearestOf(u, names[i]);
             if (plantTask !is null) return plantTask;
         }
-        if (ai.frame < plantRetry || aiEconomyMgr.metal.income < Global::RoleSettings::Tech::MinimumMetalIncomeForT2Lab
-            || aiEconomyMgr.energy.income < Global::RoleSettings::Tech::ReactorRecoveryPlantEnergyIncome) return null;
+        // the reading right after the loss is still the old income (headless 12-30: the aircraft plant was ordered
+        // 2 s after it, then stood at +113 energy for 9 minutes)
+        if (ai.frame < since + 10 * SECOND || ai.frame < plantRetry || aiEconomyMgr.metal.income < Global::RoleSettings::Tech::MinimumMetalIncomeForT2Lab
+            || Economy::GetMinEnergyIncomeLast10s() < Global::RoleSettings::Tech::ReactorRecoveryPlantEnergyIncome) return null;
         for (uint i = 0; i < names.length(); ++i) {
             CCircuitDef@ d = ai.GetCircuitDef(names[i]);
             if (d is null || !u.circuitDef.CanBuild(d)) continue;
+            if (i > 0 && landBuilder && ai.frame >= labNoSite) continue;   // the bot lab costs 12,000 energy less
             TechBuild::LiftCapForRole(names[i]);
-            if (!d.IsAvailable(ai.frame)) continue;
+            if (!d.IsAvailable(ai.frame)) { if (i == 0) labNoSite = ai.frame + 60 * SECOND; continue; }
             @plantTask = Layout::OrderFactory(d, 300 * SECOND, true);
-            if (plantTask is null) continue;
+            if (plantTask is null) { if (i == 0) labNoSite = ai.frame + 60 * SECOND; continue; }
             Log("no T2 constructor left: " + names[i] + " ordered at home by " + u.circuitDef.GetName() + " " + u.id);
             return plantTask;
         }
@@ -116,31 +122,67 @@ namespace ReactorRecovery {
         if (phase == NONE || u is null || u.task is null) return false;
         if (u.task is plantTask) return true;
         IBuilderTask@ b = cast<IBuilderTask>(u.task);
-        return b !is null && !b.IsDead() && b.buildDef !is null && b.buildDef.GetName() == FusionName();
+        return b !is null && !b.IsDead() && b.buildDef !is null && (b.buildDef.GetName() == FusionName() || (phase == FUSION && b.buildDef is SolarDef()));
     }
-    // Every 5 s while the plant has no builder: builders on long tasks do not ask, and eco_recovery.as hands its
-    // crew the next site directly (headless 12-30: no T1 constructor asked here for 5 minutes).
+    // ---- energy that costs no energy ----
+    // Solars by the constructors that cannot build the fusion, until the energy income carries the plant and the
+    // fusion. eco_recovery.as has no energy site to offer when the base lived on reactors alone (headless 12-30:
+    // not one solar in 9 minutes).
+    CCircuitDef@ SolarDef() { return ai.GetCircuitDef(UnitHelpers::GetSolarNameForSide(Global::AISettings::Side)); }
+    IUnitTask@ SolarWork(CCircuitUnit@ u) {
+        CCircuitDef@ d = SolarDef();
+        if (d is null || !u.circuitDef.CanBuild(d)) return null;
+        IBuilderTask@ cur = cast<IBuilderTask>(u.task);
+        if (cur !is null && !cur.IsDead() && cur.buildDef is d) return u.task;
+        if (Economy::GetMinEnergyIncomeLast10s() >= Global::RoleSettings::Tech::ReactorRecoverySolarEnergyIncome || ai.frame < solarRetry
+            || Pending(d) >= Global::RoleSettings::Tech::ReactorRecoverySolars) return null;
+        if (d.maxThisUnit <= d.count) d.maxThisUnit = d.count + 1;
+        if (!d.IsAvailable(ai.frame)) return null;
+        IUnitTask@ t = Layout::Place(Task::BuildType::ENERGY, Task::Priority::HIGH, d, 120 * SECOND, u);
+        if (t is null) solarRetry = ai.frame + 5 * SECOND;
+        return t;
+    }
+    int solarRetry = 0;
+
+    // Every 5 s: builders on long tasks do not ask, and eco_recovery.as hands its crew the next site directly
+    // (headless 12-30: no T1 constructor asked here for 5 minutes). The nearest free one goes to the plant while
+    // it has no builder, one more to a solar.
     int recruitFrame = 0;
-    void RecruitPlantBuilder() {
-        if (!NeedsT2Builder() || PlantStands() || ai.frame < recruitFrame) return;
+    void Recruit() {
+        if (ai.frame < recruitFrame) return;
         recruitFrame = ai.frame + 5 * SECOND;
-        if (plantTask !is null && !plantTask.IsDead() && plantTask.GetUnits().length() > 0) return;
+        const bool plant = NeedsT2Builder() && !PlantStands()
+            && (plantTask is null || plantTask.IsDead() || plantTask.GetUnits().length() == 0);
+        CCircuitDef@ lab = ai.GetCircuitDef(PlantNames()[0]);
         array<Id>@ ids = ai.GetOwnedUnitIds();
         const AIFloat3 at = Site();
-        CCircuitUnit@ best = null;
-        float bestSq = 1.0e30f;
+        const float r2 = Global::RoleSettings::Tech::ReactorRecoveryRadius * Global::RoleSettings::Tech::ReactorRecoveryRadius;
+        CCircuitUnit@ best = null, solar = null;
+        float bestSq = 1.0e30f, solarSq = 1.0e30f;
+        landBuilder = false;
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
             if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || UnitHelpers::IsCommander(u.circuitDef) || !CanBuildPlant(u)
-                || TechBuild::KeepCurrent(u) !is null) continue;
-            const float sq = MapHelpers::SqDist(u.GetPos(ai.frame), at);
+                || MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos) > r2) continue;
+            const bool land = lab !is null && u.circuitDef.CanBuild(lab);
+            if (land) landBuilder = true;
+            if (TechBuild::KeepCurrent(u) !is null) continue;
+            float sq = MapHelpers::SqDist(u.GetPos(ai.frame), at);
+            if (!HoldsOrder(u) && EcoRecovery::CrewSite(u.id) < 0 && sq < solarSq) { solarSq = sq; @solar = u; }
+            if (!land) sq += 1.0e9f;   // a land constructor first
             if (sq < bestSq) { bestSq = sq; @best = u; }
         }
-        if (best is null) return;
-        IUnitTask@ t = Work(best);
-        if (t is null || t is best.task) return;
-        aiBuilderMgr.AssignTask(best, t);
-        Log(best.circuitDef.GetName() + " " + best.id + " put on the T2 plant");
+        if (plant && best !is null) {
+            IUnitTask@ t = PlantWork(best);
+            if (t !is null && t !is best.task) {
+                aiBuilderMgr.AssignTask(best, t);
+                Log(best.circuitDef.GetName() + " " + best.id + " put on the T2 plant");
+                if (best is solar) return;
+            }
+        }
+        if (solar is null) return;
+        IUnitTask@ t = SolarWork(solar);
+        if (t !is null && t !is solar.task) aiBuilderMgr.AssignTask(solar, t);
     }
 
     int Pending(CCircuitDef@ d) {
@@ -195,7 +237,7 @@ namespace ReactorRecovery {
         if (fusions == 0) {
             if (phase == FUSION) {
                 CountTurrets();
-                RecruitPlantBuilder();
+                Recruit();
                 if (stuckSince >= 0 && ai.frame - stuckSince >= Global::RoleSettings::Tech::ReactorRecoveryStuckSeconds * SECOND) {
                     phase = NONE; stoodBefore = false;   // never again until a reactor stands
                     Log("no fusion could be placed for " + Global::RoleSettings::Tech::ReactorRecoveryStuckSeconds + " s: given up");
@@ -241,12 +283,16 @@ namespace ReactorRecovery {
     IUnitTask@ Work(CCircuitUnit@ u) {
         if (phase == NONE || u is null || u.circuitDef is null || UnitHelpers::IsCommander(u.circuitDef)) return null;
         CCircuitDef@ fus = ai.GetCircuitDef(FusionName());
-        if (fus is null || (!u.circuitDef.CanBuild(fus) && (phase != FUSION || HasT2Builder()))) return null;
+        if (fus is null || (!u.circuitDef.CanBuild(fus) && phase != FUSION)) return null;
         if (u.task !is null && (u.task.IsExternalControlled() || u.task.GetType() == int(Task::Type::PLAYER)
             || u.task.GetType() == int(Task::Type::RETREAT))) return null;
         const float r = Global::RoleSettings::Tech::ReactorRecoveryRadius;
         if (MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos) > r * r) return null;
-        if (!u.circuitDef.CanBuild(fus)) return TechBuild::KeepCurrent(u) !is null && u.task !is plantTask ? null : PlantWork(u);
+        if (!u.circuitDef.CanBuild(fus)) {
+            if (TechBuild::KeepCurrent(u) !is null && u.task !is plantTask) return null;
+            IUnitTask@ p = PlantWork(u);
+            return p !is null ? p : SolarWork(u);
+        }
         IBuilderTask@ cur = cast<IBuilderTask>(u.task);
         if (cur !is null && !cur.IsDead()) {
             if (cur.buildDef is fus) return u.task;                                                      // its fusion order
