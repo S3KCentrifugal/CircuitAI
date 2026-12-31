@@ -36,6 +36,9 @@ namespace DefensiveGroups {
         int recruited = 0;          // kind 2: members this AI ever admitted (standing + produced)
         bool filled = false;        // kind 2: reached BrushMaxMembers once; never recruits again
         int retreatSince = -1;      // kind 2, launched: first frame an enemy commander near it stood past BrushRetreatProgress
+        int homeSeen = -1000000;    // kind 2: last frame its push was reported on our side of Boundary (2026-12-31)
+        bool refillQuiet = false;   // kind 2, launched: refills stopped, the push is gone (log state)
+        int lastStayLog = -100000;
         int lostSince = -1;   // kind 1, launched: first frame the commander was not in sight (-1 seen)
         // Owner 2026-12-11 coalition: FRONT lanes answering (0 = the default cap; the leader widens it), the
         // frame of the last widening (or the open), the last standing-unit pull.
@@ -745,10 +748,30 @@ namespace DefensiveGroups {
         operations.insertLast(op);
         aiMilitaryMgr.BattleSquadDefense(op.squad,1,op.target,op.site);
     }
+    // 2026-12-31: `site` is on our side of Boundary. Axes are team averages, so every ally agrees. O(1).
+    bool OnOurSide(const AIFloat3 &in site,const AIFloat3 &in home,const AIFloat3 &in enemy) {
+        return Progress(site,home,enemy)<=Global::DefensiveGroups::Boundary;
+    }
+    // 2026-12-31: no recruits for this Brush Guard now: not launched and its push unseen for QuietSeconds (it ends), or
+    // launched and its push off our side for BrushRefillQuietSeconds. A raid chase has its own rule (RaidWants). O(1).
+    bool BrushQuiet(Operation@ op) {
+        if (op.kind!=2) return false;
+        if (!op.launched) return ai.frame-op.seen>Global::DefensiveGroups::QuietSeconds*SECOND;
+        if (op.raid || Global::DefensiveGroups::BrushRefillQuietSeconds<=0) return false;
+        const bool quiet=ai.frame-op.homeSeen>Global::DefensiveGroups::BrushRefillQuietSeconds*SECOND;
+        if (quiet!=op.refillQuiet) {
+            op.refillQuiet=quiet;
+            Log(op.key+(quiet ? " refills stop: no push on our side for "+((ai.frame-op.homeSeen)/SECOND)+" s; "+op.recruited+" units admitted, the group fights on"
+                : " refills again: the push is back on our side"));
+        }
+        return quiet;
+    }
+    dictionary brushClosed;   // key -> frame a commander close ended it (BrushRetreatTick)
     Operation@ Open(int kind,int target,const AIFloat3 &in site,float metal,int count,int started,int leader,const string &in key,int lanes=0,bool dive=false) {
         Operation@ op=Find(key);
         if (op !is null) {
             op.site=site; op.seen=ai.frame;
+            if (kind==2 && OnOurSide(site,op.home,op.enemy)) op.homeSeen=ai.frame;
             // Coalition: an escort that steps out of sight for a moment is still there. Before launch keep the
             // biggest estimate seen in the last CoalitionEnemyHoldSeconds, so 5 units never go at 21 that vanished.
             const bool hold=Global::DefensiveGroups::Coalition && !op.launched
@@ -758,6 +781,13 @@ namespace DefensiveGroups {
             else { op.enemyMetal=AiMax(op.enemyMetal,metal); op.enemyCount=AiMax(op.enemyCount,count); }
             if (lanes>op.lanes) op.lanes=lanes;
             return op;
+        }
+        // 2026-12-31: a force that left our side does not reopen the Brush Guard that just closed on it.
+        int64 closedAt=0;
+        if (kind==2 && Global::DefensiveGroups::BrushRetreatPushSeconds>0 && brushClosed.get(key,closedAt)
+            && ai.frame-int(closedAt)<=Global::DefensiveGroups::QuietSeconds*SECOND) {
+            AIFloat3 ourHome,theirHome; Axes(ourHome,theirHome);
+            if (theirHome.x>=0.0f && !OnOurSide(site,ourHome,theirHome)) return null;
         }
         // Owner 2026-12-29: a push that is the raid we already chase gets no second group.
         if (kind==2) { Operation@ chase=RaidNear(site); if (chase !is null && !chase.outgrown) return null; }
@@ -806,7 +836,7 @@ namespace DefensiveGroups {
         const string tmpl=kind==1 ? Global::DefensiveGroups::InterceptTemplate : Global::DefensiveGroups::BrushTemplate;
         if (!BattleSquads::Has(tmpl)) return null;
         @op=Operation(); op.kind=kind; op.target=target; op.key=key; op.site=site;
-        op.enemyMetal=metal; op.enemyCount=count; op.started=started; op.seen=ai.frame; op.leader=leader; op.front=mine; op.fronts=fronts;
+        op.enemyMetal=metal; op.enemyCount=count; op.started=started; op.seen=ai.frame; op.homeSeen=ai.frame; op.leader=leader; op.front=mine; op.fronts=fronts;
         op.lanes=lanes; op.widenAt=ai.frame; op.lastPull=ai.frame; op.peakAt=ai.frame; op.hunter=hunter; op.dive=hunter;
         Axes(op.home,op.enemy);
         // Owner 2026-12-11 coalition: one battlegroup per AI per front. Near an operation we already answer, the
@@ -1404,7 +1434,7 @@ namespace DefensiveGroups {
         if (BotControls(f)) return true;
         for (uint i=0; i<operations.length(); ++i) {
             Operation@ op=operations[i];
-            if (op.kind==2 && !op.launched && ai.frame-op.seen>Global::DefensiveGroups::QuietSeconds*SECOND) continue;
+            if (BrushQuiet(op)) continue;
             if (op.kind==2 && op.filled) continue;
             if (op.raid && !RaidWants(op)) continue;   // owner 2026-12-29: enough chasers for the raid as it is now
             if (op.kind==1 && op.dive && DiveRestockName(op,f)!="") return true;   // owner 2026-12-20: dive restock
@@ -1455,7 +1485,7 @@ namespace DefensiveGroups {
         // Commander protection outranks Brush Guard. All roles can answer with T3.
         for (int kind=1; kind<=2; ++kind) for (uint i=0; i<operations.length(); ++i) {
             Operation@ op=operations[i];
-            if (op.kind!=kind || kind==2 && !op.launched && ai.frame-op.seen>Global::DefensiveGroups::QuietSeconds*SECOND) continue;
+            if (op.kind!=kind || BrushQuiet(op)) continue;   // 2026-12-31: launched or not
             if (kind==2 && BrushFull(op)) continue; // filled: the plant goes back to normal production
             if (op.raid && !RaidWants(op)) continue;
             if (kind==2 && Vehicle(n)) {
@@ -2494,6 +2524,15 @@ namespace DefensiveGroups {
                     +int(sqrt(MapHelpers::SqDist(at,seen)))+" from its battlegroup; ends in "+Global::DefensiveGroups::BrushRetreatSeconds+" s if it stays");
             }
             if (ai.frame-op.retreatSince<Global::DefensiveGroups::BrushRetreatSeconds*SECOND) continue;
+            // 2026-12-31: while the push itself stands on our side, a close would reopen on the next report.
+            if (ai.frame-op.homeSeen<Global::DefensiveGroups::BrushRetreatPushSeconds*SECOND) {
+                if (ai.frame-op.lastStayLog>=30*SECOND) {
+                    op.lastStayLog=ai.frame;
+                    Log(op.key+" stays: the push was on our side "+((ai.frame-op.homeSeen)/SECOND)+" s ago; commander back at "+int(deepest*100.0f+0.5f)+"%");
+                }
+                continue;
+            }
+            brushClosed.set(op.key,int64(ai.frame));
             const string why="commander back at "+int(deepest*100.0f+0.5f)+"% for "+((ai.frame-op.retreatSince)/SECOND)+" s";
             operations.removeAt(uint(i));
             // No end message: each coalition AI ends its own copy here, so its units go to its own screen.
@@ -2904,7 +2943,7 @@ namespace DefensiveGroups {
         BotClear();
         DefendSalvage::Load();
         while (operations.length()>0) Close(operations.length()-1);
-        army.resize(0); nextTick=0; nextDetect=0; laneSquads.resize(0); screenSquad=-1;
+        brushClosed.deleteAll(); army.resize(0); nextTick=0; nextDetect=0; laneSquads.resize(0); screenSquad=-1;
         artyHaltUntil=-1; artyHaltAsked=-1; artyHaltCached=false; artyHaltLogged=false; artyHaltWhy="";
         const array<Id>@ ids=ai.GetOwnedUnitIds();
         for (uint i=0; i<ids.length(); ++i) { CCircuitUnit@ u=ai.GetTeamUnit(ids[i]); if (u !is null) UnitAdded(u); }
