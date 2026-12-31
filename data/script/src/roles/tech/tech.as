@@ -2351,6 +2351,7 @@ namespace RoleTech
 			if (LOG_LEVEL >= 3) GenericHelpers::LogUtil("[TECH][Turret] " + u.id + " nearest frame " + near.circuitDef.GetName() + " " + near.id + " is out of reach", 3);
 			return null;
 		}
+		if (f.IsSpendingPaused()) return null;   // reactor_recovery.as
 		return factorySide ? aiFactoryMgr.Enqueue(TaskS::Repair(Task::Priority::NORMAL, f))
 			: aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::NORMAL, f, 30 * SECOND));
 	}
@@ -2390,6 +2391,7 @@ namespace RoleTech
 			CCircuitUnit@ fac = Factory::factoryList[i];
 			if (fac is null || fac is u || fac.circuitDef is null || fac.task is null) continue;
 			if (fac.task.GetType() != int(Task::Type::FACTORY)) continue;
+			if (fac.IsSpendingPaused()) continue;   // reactor_recovery.as
 			if (Lifecycle::IsRetiring(fac) || TechFactories::IsSpamLab(fac)) continue;
 			const float sq = MapHelpers::SqDist(here, fac.GetPos(ai.frame));
 			if (sq > reachSq) continue;

@@ -88,6 +88,26 @@ namespace ReactorRecovery {
         HoldPlants(phase != NONE);
         return t;
     }
+    // The lab against the standing turrets with its way out tested: on a free cell between them its constructors could
+    // not walk off its yard (headless 12-31, Legion and Cortex: the fusion was ordered, and nobody came).
+    IUnitTask@ OrderLabAt(CCircuitDef@ d, const AIFloat3 &in hub) {
+        Layout::RegisterFactoryZones();
+        const int id = aiTerrainMgr.PackFactoryFlush(d, hub);
+        if (id < 0) return null;
+        const AIFloat3 p = aiTerrainMgr.GetReservationPos(id);
+        if (p.distance2D(hub) > 400.0f) { aiTerrainMgr.ReleaseReservation(id); return null; }
+        IUnitTask@ t = aiBuilderMgr.Enqueue(TaskB::Factory(Task::Priority::NOW, d, p, null, 0.0f, false, true, 300 * SECOND));
+        if (t is null) { aiTerrainMgr.ReleaseReservation(id); return null; }
+        if (!AiPinReservation(t, id)) { aiBuilderMgr.AbortTask(t); return null; }
+        Log(d.GetName() + " against the standing turrets at " + int(p.x) + "," + int(p.z) + ", " + int(p.distance2D(hub)) + " from their middle");
+        return t;
+    }
+    int plantWaitLog = 0;
+    void PlantWaits(const string &in why) {
+        if (ai.frame < plantWaitLog) return;
+        plantWaitLog = ai.frame + 20 * SECOND;
+        Log("the T2 plant waits: " + why + " | retry " + (plantRetry - ai.frame) / SECOND + " s, no lab site for " + (labNoSite - ai.frame) / SECOND + " s");
+    }
     IUnitTask@ _PlantWork(CCircuitUnit@ u) {
         if (plantTask !is null && plantTask.IsDead()) { @plantTask = null; plantRetry = AiMax(plantRetry, ai.frame + 2 * SECOND); }
         if (plantTask !is null) {   // never left unstaffed
@@ -107,19 +127,38 @@ namespace ReactorRecovery {
         // the reading right after the loss is still the old income (headless 12-30: the aircraft plant was ordered
         // 2 s after it, then stood at +113 energy for 9 minutes)
         if (ai.frame < since + 10 * SECOND || ai.frame < plantRetry || aiEconomyMgr.metal.income < Global::RoleSettings::Tech::MinimumMetalIncomeForT2Lab
-            || Economy::GetMinEnergyIncomeLast10s() < Global::RoleSettings::Tech::ReactorRecoveryPlantEnergyIncome) return null;
+            || Economy::GetMinEnergyIncomeLast10s() < Global::RoleSettings::Tech::ReactorRecoveryPlantEnergyIncome) { PlantWaits("income or retry"); return null; }
+        // One or two builders with turrets that put a solar up in seconds: energy for the lab first. Extractors, juno and
+        // anti-nuke took 200 of 248 (headless 12-31), and with its only builder at the lab nothing raised the income: 48 %
+        // in 14 minutes.
+        // Not with energy in the bank (same day: it waited two minutes with 13,000).
+        if (builders <= 2 && hubs.length() > 0 && ai.frame < since + 300 * SECOND && aiEconomyMgr.energy.current < 5000.0f
+            && (EnergyUnder(Global::RoleSettings::Tech::ReactorRecoverySolarEnergyIncome) || Dry())) { PlantWaits("few builders, solars first"); return null; }
         for (uint i = 0; i < names.length(); ++i) {
             CCircuitDef@ d = ai.GetCircuitDef(names[i]);
             if (d is null || !u.circuitDef.CanBuild(d)) continue;
             if (i > 0 && landBuilder && ai.frame >= labNoSite) continue;   // the bot lab costs 12,000 energy less
             TechBuild::LiftCapForRole(names[i]);
-            if (!d.IsAvailable(ai.frame)) { if (i == 0) labNoSite = ai.frame + 60 * SECOND; continue; }
-            @plantTask = Layout::OrderFactory(d, 300 * SECOND, true);
+            if (!d.IsAvailable(ai.frame)) {
+                PlantWaits(names[i] + " not available: allowed " + (d.IsBuildAllowed() ? 1 : 0) + " cap " + d.maxThisUnit + " count " + d.count);
+                if (i == 0) labNoSite = ai.frame + 60 * SECOND;
+                continue;
+            }
+            // One or two builders left: the lab goes beside the standing turrets too (headless 12-31: a lone constructor
+            // worked 7 minutes on it out of their reach).
+            if (builders <= 2) {
+                FindHubs();
+                for (uint k = 0; k < hubs.length() && plantTask is null; ++k) @plantTask = OrderLabAt(d, hubs[k]);
+                for (uint k = 0; k < hubs.length() && plantTask is null; ++k) @plantTask = OrderFree(u, Task::BuildType::FACTORY, d, hubs[k], 176.0f, 340.0f);
+            }
+            if (plantTask is null) @plantTask = Layout::OrderFactory(d, 300 * SECOND, true);
             // the layout has no factory site without a standing turret (headless 12-30: all turrets lost, the last
             // constructor built solars for 14 minutes)
             if (plantTask is null) @plantTask = OrderFree(u, Task::BuildType::FACTORY, d, Layout::BaseCentre(), 128.0f, 1100.0f);
-            if (plantTask is null) { if (i == 0) labNoSite = ai.frame + 60 * SECOND; continue; }
-            Log("no T2 constructor left: " + names[i] + " ordered at home by " + u.circuitDef.GetName() + " " + u.id);
+            // a full base had no room for 5 to 7 minutes (headless 12-31, two losses at 26 and 27 minutes)
+            if (plantTask is null) @plantTask = OrderFree(u, Task::BuildType::FACTORY, d, Layout::BaseCentre(), 1150.0f, 2200.0f);
+            if (plantTask is null) { PlantWaits(names[i] + " has no site"); if (i == 0) labNoSite = ai.frame + 60 * SECOND; continue; }
+            Log("no T2 constructor left: " + names[i] + " ordered" + (hubs.length() > 0 && builders <= 2 ? " (few builders)" : "") + " at home by " + u.circuitDef.GetName() + " " + u.id);
             return plantTask;
         }
         plantRetry = ai.frame + 10 * SECOND;
@@ -184,10 +223,86 @@ namespace ReactorRecovery {
         }
         if (d.maxThisUnit <= d.count) d.maxThisUnit = d.count + 1;
         if (!d.IsAvailable(ai.frame)) return null;
-        IUnitTask@ t = Layout::Place(Task::BuildType::ENERGY, Task::Priority::HIGH, d, 120 * SECOND, u);
+        IUnitTask@ t = null;
+        FindHubs();
+        for (uint i = 0; i < hubs.length() && t is null; ++i) @t = OrderInZone(u, Task::BuildType::ENERGY, d, hubs[i], 80.0f, 340.0f);
+        for (uint i = 0; i < hubs.length() && t is null; ++i) @t = OrderFree(u, Task::BuildType::ENERGY, d, hubs[i], 80.0f, 340.0f);
+        if (t is null && hubs.length() > 0) hubs.resize(0);   // no ground at any of them: asked again with the next count
+        if (t is null) @t = Layout::Place(Task::BuildType::ENERGY, Task::Priority::HIGH, d, 120 * SECOND, u);
         if (t is null) @t = OrderFree(u, Task::BuildType::ENERGY, d, u.GetPos(ai.frame), 96.0f, 1200.0f);   // the layout has no site
         if (t is null) solarRetry = ai.frame + 5 * SECOND; else { ++solarHands; solarTasks.insertLast(t); }
         return t;
+    }
+    // The recovery's solars go beside the largest group of standing construction turrets, which build them (headless 12-31:
+    // one T1 constructor needed 35 s for each solar out of reach of all 47 turrets, 12 minutes to the fusion's frame).
+    // The layout reserves most ground among the turrets, so several places are tried: the turret with the most others
+    // round it, then up to 7 more at least 200 elmos apart, each with 3 others or more within 300.
+    int hubFrame = 0;
+    array<AIFloat3> hubs;
+    void FindHubs() {
+        if (ai.frame < since + 5 * SECOND) { hubs.resize(0); hubFrame = 0; return; }   // the turrets of the lost base still count
+        if (ai.frame < hubFrame) return;
+        hubFrame = ai.frame + 20 * SECOND;
+        hubs.resize(0);
+        if (Layout::nano is null) return;
+        array<AIFloat3> at; array<int> near;
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ t = ai.GetTeamUnit(ids[i]);
+            if (t is null || !(t.circuitDef is Layout::nano) || t.GetBuildProgress() < 1.0f) continue;
+            const AIFloat3 p = t.GetPos(ai.frame);
+            if (MapHelpers::SqDist(p, Global::Map::StartPos) <= 2500.0f * 2500.0f) at.insertLast(p);
+        }
+        for (uint i = 0; i < at.length(); ++i) {
+            int n = 0;
+            for (uint k = 0; k < at.length(); ++k) if (MapHelpers::SqDist(at[i], at[k]) <= 300.0f * 300.0f) ++n;
+            near.insertLast(n);
+        }
+        while (hubs.length() < 8) {
+            int best = -1;
+            for (uint i = 0; i < at.length(); ++i) {
+                if (near[i] < 4 || (best >= 0 && near[i] <= near[best])) continue;
+                bool apart = true;
+                for (uint k = 0; k < hubs.length() && apart; ++k) apart = MapHelpers::SqDist(at[i], hubs[k]) >= 200.0f * 200.0f;
+                if (apart) best = int(i);
+            }
+            if (best < 0) break;
+            if (hubs.length() == 0) Log("solars go beside " + near[best] + " standing turrets at " + int(at[best].x) + "," + int(at[best].z));
+            hubs.insertLast(at[best]);
+        }
+    }
+    // The base's own layout zone holds the ground among its turrets: its free cells take the solars, planned slots stay
+    // (headless 12-31, Cortex: every place round 24 turrets was refused as "our layout zone").
+    IUnitTask@ OrderInZone(CCircuitUnit@ u, Task::BuildType type, CCircuitDef@ d, const AIFloat3 &in at, float from, float to) {
+        array<int> zones;
+        array<int> groups = {Layout::nanoGroup, Layout::fwdGroup};
+        for (uint i = 0; i < groups.length(); ++i) {
+            const int z = groups[i] > 0 ? aiTerrainMgr.GetGroupZone(groups[i]) : 0;
+            if (z > 0 && zones.find(z) < 0) zones.insertLast(z);
+        }
+        for (int ring = 0; ring < 6 && zones.length() > 0; ++ring) {
+            const float rad = from + (to - from) * float(ring) / 5.0f;
+            for (int k = 0; k < 16; ++k) {
+                const float a = 6.2831853f * float(k) / 16.0f;
+                AIFloat3 p(at.x + cos(a) * rad, 0.0f, at.z + sin(a) * rad);
+                if (p.x < 64.0f || p.z < 64.0f || p.x > float(aiTerrainMgr.GetTerrainWidth()) - 64.0f || p.z > float(aiTerrainMgr.GetTerrainHeight()) - 64.0f) continue;
+                p = aiTerrainMgr.CanonicalBuildPosition(d, p, 0);
+                if ((fusionAt.x >= 0.0f && MapHelpers::SqDist(p, fusionAt) < 160.0f * 160.0f) || (afusAt.x >= 0.0f && MapHelpers::SqDist(p, afusAt) < 160.0f * 160.0f)) continue;
+                if (!aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance())) continue;
+                for (uint i = 0; i < zones.length(); ++i) {
+                    const int slot = aiTerrainMgr.ReserveInZone(d, p, 0, zones[i], 0);
+                    if (slot < 0) continue;
+                    if (!aiTerrainMgr.IsReservationBuildable(slot)) { aiTerrainMgr.ReleaseReservation(slot); continue; }
+                    const AIFloat3 q = aiTerrainMgr.GetReservationPos(slot);
+                    IUnitTask@ t = aiBuilderMgr.Enqueue(TaskB::Common(type, Task::Priority::HIGH, d, q, 0.0f, true, 200 * SECOND));
+                    if (t is null) { aiTerrainMgr.ReleaseReservation(slot); return null; }
+                    if (!AiPinReservation(t, slot)) { aiBuilderMgr.AbortTask(t); return null; }
+                    Log(d.GetName() + " among the turrets at " + int(p.x) + "," + int(p.z) + " by " + u.circuitDef.GetName() + " " + u.id);
+                    return t;
+                }
+            }
+        }
+        return null;
     }
     int solarRetry = 0;
     array<IUnitTask@> solarTasks;   // the solar orders of this system
@@ -200,6 +315,7 @@ namespace ReactorRecovery {
     int recruitFrame = 0;
     int plantFreeFrame = 0;     // the last frame the plant had a builder, needed none, or a free one was found
     int statusFrame = 0;
+    int builders = 99;          // constructors counted every 5 s
     bool IsReactorOrPlant(CCircuitUnit@ f) {
         const string n = f.circuitDef.GetName();
         return n == FusionName() || n == AfusName() || PlantNames().find(n) >= 0;
@@ -257,6 +373,7 @@ namespace ReactorRecovery {
             if (!land) sq += 1.0e9f;   // a land constructor first
             if (sq < bestSq) { bestSq = sq; @best = u; }
         }
+        builders = cons;
         if (ai.frame - statusFrame >= 30 * SECOND) {
             statusFrame = ai.frame;
             Log("status: constructors " + cons + " (" + kept + " on a frame) | T2 plant " + (HasT2Builder() ? "not needed" : PlantStands() ? "stands" : plantTask is null || plantTask.IsDead() ? "not ordered" : "ordered")
@@ -400,14 +517,27 @@ namespace ReactorRecovery {
                 }
             }
             if (wait != u.IsSpendingPaused()) u.SetSpendingPaused(wait);
+            // What a waiting plant is producing waits with it. Turrets a reclaim moved to the builder side repaired it by
+            // the frame or guarded the plant (headless 12-31: a heavy unit finished in a waiting gantry on 1,700 energy
+            // a second, the T2 lab came 7 minutes late).
+            if (wait && done >= 1.0f && u.circuitDef.GetBuildSpeed() > 0.0f) {
+                CCircuitUnit@ f = aiBuilderMgr.FindProducedNear(u.GetPos(ai.frame), TechFactories::LabYardRadius);
+                if (f !is null && f.GetBuildProgress() < 0.9f && !f.IsSpendingPaused()) { f.SetSpendingPaused(true); heldProducts.insertLast(f.id); }
+            }
+        }
+        for (int i = int(heldProducts.length()) - 1; i >= 0; --i) {
+            CCircuitUnit@ f = ai.GetTeamUnit(heldProducts[i]);
+            if (f !is null && phase == FUSION) continue;
+            if (f !is null) f.SetSpendingPaused(false);
+            heldProducts.removeAt(i);
         }
         if (phase == NONE) { DropGround(); Log("everything that waited goes on"); return; }
         for (uint i = 0; i < ids.length(); ++i) {   // builders on what waits
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || u.task is null || Untouchable(u)) continue;
+            if (u is null || u.circuitDef is null || (!u.circuitDef.IsMobile() && u.circuitDef !is Layout::nano) || u.task is null || Untouchable(u)) continue;
             IBuilderTask@ b = cast<IBuilderTask>(u.task);
             if (b is null || b.IsDead() || Mine(u.task)) continue;
-            const bool frame = b.target !is null && b.target.GetBuildProgress() < 1.0f && b.target.IsSpendingPaused();
+            const bool frame = b.target !is null && b.target.IsSpendingPaused();   // a paused plant too: a guard helps what it makes
             const bool order = b.target is null && b.buildDef !is null && !b.buildDef.IsBuildAllowed();
             if (!frame && !order) continue;
             EndOrder(u.task);
@@ -419,6 +549,7 @@ namespace ReactorRecovery {
         }
     }
     int holdLog = 0;
+    array<Id> heldProducts;
 
     void Destroyed(CCircuitUnit@ u) {
         if (!On() || u is null || u.circuitDef is null || u.circuitDef.IsMobile() || u.GetBuildProgress() < 1.0f) return;
@@ -596,6 +727,7 @@ namespace ReactorRecovery {
     }
     // Free ground for `d` nearest `at`, on rings from `from` to `to` elmos. At most 8 rings of 12 places.
     IUnitTask@ OrderFree(CCircuitUnit@ u, Task::BuildType type, CCircuitDef@ d, const AIFloat3 &in at, float from, float to) {
+        int taken = 0, far = 0, refused = 0, rejected = 0;
         for (int ring = 0; ring < 8; ++ring) {
             const float rad = from + (to - from) * float(ring) / 7.0f;
             for (int k = 0; k < 12; ++k) {
@@ -604,15 +736,24 @@ namespace ReactorRecovery {
                 if (p.x < 64.0f || p.z < 64.0f || p.x > float(aiTerrainMgr.GetTerrainWidth()) - 64.0f || p.z > float(aiTerrainMgr.GetTerrainHeight()) - 64.0f) continue;
                 p = aiTerrainMgr.CanonicalBuildPosition(d, p, 0);
                 if (d is Layout::nano && Bad(p)) continue;
-                if (!aiTerrainMgr.CanReserveBuilding(d, p, 0) || !aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance())) continue;
+                if (!aiTerrainMgr.CanReserveBuilding(d, p, 0)) { ++taken; continue; }
+                if (!aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance())) { ++far; continue; }
                 int rejection = 0;
                 IUnitTask@ t = aiBuilderMgr.EnqueueReserved(type == Task::BuildType::FACTORY
                     ? TaskB::Factory(Task::Priority::NOW, d, p, null, 0.0f, false, true, 300 * SECOND)
                     : TaskB::Common(type, Task::Priority::HIGH, d, p, 0.0f, true, 200 * SECOND), 0, rejection);
                 if (t !is null) { Log(d.GetName() + " on free ground at " + int(p.x) + "," + int(p.z) + " by " + u.circuitDef.GetName() + " " + u.id); return t; }
+                ++refused; rejected = rejection;
             }
         }
-        if (ai.frame >= freeLog) { freeLog = ai.frame + 30 * SECOND; Log("no free ground for " + d.GetName() + " within " + int(to) + " of " + int(at.x) + "," + int(at.z)); }
+        if (ai.frame >= freeLog) { freeLog = ai.frame + 30 * SECOND; 
+            string why = "", ally; array<int> none;
+            for (int k = 0; k < 12; ++k) {
+                const float r2 = k % 2 == 0 ? 0.5f * (from + to) : to;
+                why += (k == 0 ? "" : "; ") + aiTerrainMgr.ClearedReserveBlock(d, AIFloat3(at.x + cos(0.5236f * k) * r2, 0.0f, at.z + sin(0.5236f * k) * r2), 0, none, false, ally);
+            }
+            Log("no free ground for " + d.GetName() + " within " + int(to) + " of " + int(at.x) + "," + int(at.z) + ": " + taken + " places taken, " + far + " out of the builder's safe reach, " + refused + " orders refused (" + rejected + ") | " + why);
+        }
         return null;
     }
     int freeLog = 0;
