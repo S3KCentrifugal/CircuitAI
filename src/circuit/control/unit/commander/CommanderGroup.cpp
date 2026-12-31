@@ -1357,6 +1357,16 @@ IUnitTask* CCommanderController::GroupWork(CCircuitUnit* unit) {
     // the task's own timeout and ground-threat retreat end it.
     if(current && !current->IsDead() && ai->GetMilitaryManager()->IsDroneAATask(current)) return current;
     if(auto* started=StartedCommanderConstruction(unit)) return started;
+    // Owner 2026-12-19/12-30: a constructor of the group finishes the frame it has started, also when
+    // its commander walks on (headless: most deserted front frames, some 97 % built, were left
+    // to follow the commander). It leaves for health or where a known enemy weapon reaches the site,
+    // and catches up afterwards. O(1).
+    if(!Handles(unit) && ai->GetBuilderManager()->IsFrameKeep() && !HealthRetreat(unit)) {
+        auto* build=dynamic_cast<IBuilderTask*>(current);
+        if(build && !build->IsDead() && build->GetBuildType()<=IBuilderTask::BuildType::REPAIR && build->IsFramed()
+            && !build->GetTarget()->GetCircuitDef()->IsMobile()
+            && ai->GetThreatMap()->GetThreatAt(unit,build->GetTarget()->GetPos(ai->GetLastFrame()))<=THREAT_MIN) return current;
+    }
     // D-490: the commander's own construction is never swapped for another
     // build task, started or still walking to its site.
     if(Handles(unit) && cfg->front.keepOwnBuild>0 && IsOwnConstruction(unit,current)) return current;
