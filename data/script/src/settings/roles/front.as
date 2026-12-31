@@ -393,6 +393,13 @@ namespace Front {
             // Owner 2026-12-28: the first fusion (none stands yet) starts a little earlier than the later reactors
             float FirstFusionBankShare = 0.25f;
             float FirstFusionMetalIncome = 35.0f;
+            // All That Glitters 2026-12-31, AI 12: the first fusion orders went to a T2 constructor beside the forward plant, in
+            // enemy defence reach, and ended the frame they were given; the one that got a frame stood 809 from the start,
+            // toward the front, and was lost. A T2 constructor within a known enemy ground defence's range plus this margin
+            // does not take the first fusion (< 0 = off), and a queued order further than FirstFusionBaseRadius from our
+            // start is replaced by one at the base (0 = off) (front_eco_pad.as ClaimFirst)
+            float FirstFusionPorcMargin = 100.0f;
+            float FirstFusionBaseRadius = 700.0f;
             // All That Glitters 2026-12-31, AI 12: one native fusion order from before the pad was planned lay unstaffed for
             // most of the game; EnqueueFUS allows one queued fusion, so every claim was refused (22:21-50:15, 2-8k metal
             // banked). Unframed fusion orders with nobody on them are cancelled when a T2 constructor asks for the first
