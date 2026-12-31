@@ -434,7 +434,7 @@ namespace LrpcBlock {
     int SideIndex() { const string s = Side(); return (s == "legion") ? 2 : (s == "cortex" ? 1 : 0); }
 
     // Public: a block crew member (other programs leave these alone).
-    bool IsCrew(int id) { return (phase == BUILD || phase == COVER || phase == CLEAR) && crew.exists(Key(id)); }
+    bool IsCrew(int id) { return ((phase == BUILD || phase == COVER || phase == CLEAR) && crew.exists(Key(id))) || BlockShields::IsCrew(id); }
 
     CCircuitDef@ Def(int g)
     {

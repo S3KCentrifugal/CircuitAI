@@ -29,6 +29,7 @@
 #include "../systems/construction/tech_air_squads.as"
 #include "../systems/construction/tech_gantry_fill.as"
 #include "../systems/construction/lrpc_block.as"
+#include "../systems/construction/block_shields.as"
 
 namespace Builder {
 	// CCircuitUnit is registered as asOBJ_NOCOUNT (see InitScript.cpp).
@@ -2066,6 +2067,8 @@ namespace Builder {
 		{ IUnitTask@ aa = AirSightAA::Work(u); if (aa !is null) return aa; }
 		// owner 2026-12-29: the builder of an advanced fusion shield keeps its order (eco_shields.as)
 		{ IUnitTask@ es = EcoShields::Crew(u); if (es !is null) return es; }
+		// owner 2026-12-31: the builders of a lolcannon's or LRPC block's further shield keep its order (block_shields.as)
+		{ IUnitTask@ bs = BlockShields::Crew(u); if (bs !is null) return bs; }
 		// owner 2026-12-10: after a base wipe a small crew rebuilds the factory, mexes, then energy (eco_recovery.as)
 		{ IUnitTask@ er = EcoRecovery::Work(u); if (er !is null) return er; }
 		// owner 2026-12-19 (frame finish): a started frame is completed by default. A builder that left an

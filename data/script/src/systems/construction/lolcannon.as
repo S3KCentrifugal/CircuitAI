@@ -497,7 +497,7 @@ namespace LolCannon {
 
     // Public: a lolcannon crew member (other systems leave these alone), one released
     // from a site abandoned for its casualties on its way home, or a storage top-up builder.
-    bool IsCrew(int id) { return (phase != IDLE && CrewKind(id) >= 0) || IsEvacuating(id) || topCrew.find(id) >= 0; }
+    bool IsCrew(int id) { return (phase != IDLE && CrewKind(id) >= 0) || IsEvacuating(id) || topCrew.find(id) >= 0 || BlockShields::IsCrew(id); }
 
     // ---------------------------------------------------------------- the walk home (owner 2026-11-18)
 
@@ -824,7 +824,7 @@ namespace LolCannon {
             if (u.task !is null && u.task.GetType() == int(Task::Type::PLAYER)) continue;   // a player's own unit
             const bool lrpcCrew = LrpcBlock::IsCrew(u.id);   // the TECH heavy LRPC block's crew (owner, 2026-11-02)
             // owner 2026-12-28: it lends the one that starts a cannon whose turrets stand and wait for nobody else
-            if (lrpcCrew && (!groundT2 || turretsReadyFrom < 0 || crewCount[STARTER] >= 1 || LrpcBlock::crewCount < 3)) continue;
+            if (lrpcCrew && (BlockShields::IsCrew(u.id) || !groundT2 || turretsReadyFrom < 0 || crewCount[STARTER] >= 1 || LrpcBlock::crewCount < 3)) continue;
             // owner 2026-11-12: one on a structure frame of its own finishes it first (taken on a later scan).
             // Live game 11-12, TECH team 14 at 31:32: legaca 15618 was taken 17 s into its Eviscerator frame,
             // the only one on it, and the frame was left standing unfinished
