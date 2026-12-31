@@ -1,0 +1,173 @@
+// TECH after losing every reactor (owner 2026-12-30): the fusion again first, then the turret block, then
+// the advanced fusion. Settings: Global::RoleSettings::Tech::ReactorRecovery*.
+//
+// Played (Darkside 2026-12-30, TECH team 8): one advanced fusion's explosion took the other two, the
+// fusion and 25 construction turrets. The running plan (spam rush) had no fusion step, so nothing was
+// owed before the advanced fusion: its first T2 air constructor started a 10,500 metal advanced fusion on
+// +41 metal and +392 energy, five minutes to finish, and the fusion was ordered after it.
+//
+// Phase 1 FUSION: no finished fusion or advanced fusion stands and one stood before. T2 constructors near
+//   the base build or help the fusion; no advanced fusion starts; past ReactorRecoveryFusionTurrets in
+//   reach of the fusion no new turret is ordered while it goes up.
+// Phase 2 TURRETS: the fusion stands. Turrets go up in reach of the lost advanced fusion's ground until
+//   ReactorRecoveryTurrets stand there, no slot is left, or ReactorRecoveryTurretSeconds passed.
+// Then the ordinary growth starts the advanced fusion.
+//
+// Cost: Tick reads four unit counts once a second. The native build power query (one walk of our units)
+// runs once a second only during a recovery. Destroyed is O(1).
+#include "../../define.as"
+#include "../../global.as"
+#include "../../helpers/common/generic_helpers.as"
+#include "../../helpers/units/unit_helpers.as"
+#include "../../helpers/spatial/map_helpers.as"
+
+namespace ReactorRecovery {
+    const int NONE = 0, FUSION = 1, TURRETS = 2;
+    int phase = NONE;
+    bool stoodBefore = false;       // a reactor finished since the start (or since a recovery was given up)
+    int since = -1, phaseSince = -1, lastTick = -100000;
+    int turretsHere = 0;            // construction turrets in reach of Site(), read once a second in a recovery
+    int turretSlotFrame = -1;       // last frame a turret order for the block existed
+    int stuckSince = -1;            // a T2 constructor asked and no fusion could be ordered since this frame
+    AIFloat3 afusAt = AIFloat3(-1.0f, 0.0f, -1.0f);     // the last lost advanced fusion
+    AIFloat3 fusionAt = AIFloat3(-1.0f, 0.0f, -1.0f);   // the last lost fusion, then the new one's ground
+
+    string FusionName() { return UnitHelpers::GetFusionNameForSide(Global::AISettings::Side); }
+    string AfusName() { return UnitHelpers::GetAdvFusionNameForSide(Global::AISettings::Side); }
+    bool On() { return Global::RoleSettings::Tech::ReactorRecovery && Global::AISettings::Role == AiRole::TECH; }
+    bool Active() { return phase != NONE; }
+    // No advanced fusion starts while the fusion or the turret block is owed.
+    bool HoldsAfus() { return phase != NONE; }
+    bool FusionOwed() { return phase == FUSION; }
+    void Log(const string &in s) {
+        GenericHelpers::LogUtil("[TECH][ReactorRecovery] " + s + " | M +" + int(aiEconomyMgr.metal.income) + " bank " + int(aiEconomyMgr.metal.current)
+            + ", E +" + int(aiEconomyMgr.energy.income) + " bank " + int(aiEconomyMgr.energy.current), 1);
+    }
+
+    int Pending(CCircuitDef@ d) {
+        return d is null ? 0 : aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::ENERGY), d) + aiBuilderMgr.GetUnfinishedCount(d);
+    }
+    // Is the lost ground of `d` this system's to rebuild? (eco_recovery.as leaves it alone)
+    bool Owns(CCircuitDef@ d) { return phase != NONE && d !is null && (d.GetName() == FusionName() || d.GetName() == AfusName()); }
+    // The metal goes to the fusion: no new turret once enough stand in its reach.
+    bool HoldsTurrets() {
+        return phase == FUSION && turretsHere >= Global::RoleSettings::Tech::ReactorRecoveryFusionTurrets && Pending(ai.GetCircuitDef(FusionName())) > 0;
+    }
+
+    void Destroyed(CCircuitUnit@ u) {
+        if (!On() || u is null || u.circuitDef is null || u.circuitDef.IsMobile() || u.GetBuildProgress() < 1.0f) return;
+        const string n = u.circuitDef.GetName();
+        if (n == AfusName()) afusAt = u.GetPos(ai.frame);
+        else if (n == FusionName()) fusionAt = u.GetPos(ai.frame);
+    }
+
+    AIFloat3 Site() {
+        if (phase == FUSION && fusionAt.x >= 0.0f) return fusionAt;
+        if (afusAt.x >= 0.0f) return afusAt;
+        return fusionAt.x >= 0.0f ? fusionAt : Layout::BaseCentre();
+    }
+
+    void Enter(int next, const string &in why) {
+        if (phase == NONE) since = ai.frame;
+        phase = next; phaseSince = ai.frame; turretSlotFrame = ai.frame; stuckSince = -1; turretsHere = 0;
+        Log(why);
+    }
+
+    // An advanced fusion frame already past the setting's share is finished instead of starting over.
+    bool AfusNearlyUp(CCircuitDef@ afus) {
+        if (afus is null || aiBuilderMgr.GetUnfinishedCount(afus) <= 0) return false;
+        CCircuitUnit@ f = aiBuilderMgr.FindUnfinishedNear(Layout::BaseCentre(), Global::RoleSettings::Tech::ChainAssistRadius, afus);
+        return f !is null && f.GetBuildProgress() >= Global::RoleSettings::Tech::ReactorRecoveryKeepAfusShare;
+    }
+
+    void Tick() {
+        if (!On() || ai.frame < lastTick + SECOND) return;
+        lastTick = ai.frame;
+        const int fusions = TechBuild::FinishedOf(FusionName()), afuses = TechBuild::FinishedOf(AfusName());
+        if (fusions + afuses > 0) stoodBefore = true;
+        if (afuses > 0) {
+            if (phase != NONE) { phase = NONE; Log("an advanced fusion stands: over after " + (ai.frame - since) / SECOND + " s"); }
+            return;
+        }
+        if (fusions == 0) {
+            if (phase == FUSION) {
+                CountTurrets();
+                if (stuckSince >= 0 && ai.frame - stuckSince >= Global::RoleSettings::Tech::ReactorRecoveryStuckSeconds * SECOND) {
+                    phase = NONE; stoodBefore = false;   // never again until a reactor stands
+                    Log("no fusion could be placed for " + Global::RoleSettings::Tech::ReactorRecoveryStuckSeconds + " s: given up");
+                }
+                return;
+            }
+            if (!stoodBefore || MetalEconomy::Active() || TechChain::NukeRush()) return;
+            CCircuitDef@ fus = ai.GetCircuitDef(FusionName());
+            CCircuitDef@ afus = ai.GetCircuitDef(AfusName());
+            if (fus is null || AfusNearlyUp(afus)) return;
+            // an advanced fusion ordered but not begun goes back behind the fusion
+            IBuilderTask@ order = cast<IBuilderTask>(Builder::EnergyBuildTask);
+            if (order !is null && !order.IsDead() && order.target is null && order.buildDef is afus) aiBuilderMgr.AbortTask(order);
+            Enter(FUSION, "every reactor is lost: fusion, then the turret block, then the advanced fusion");
+            return;
+        }
+        if (phase == FUSION) Enter(TURRETS, "the fusion stands after " + (ai.frame - since) / SECOND + " s: turret block next");
+        if (phase != TURRETS) return;
+        CountTurrets();
+        if (Layout::economySupportTask !is null && !Layout::economySupportTask.IsDead()) turretSlotFrame = ai.frame;
+        string done;
+        if (turretsHere >= Global::RoleSettings::Tech::ReactorRecoveryTurrets) done = "the turret block stands";
+        else if (ai.frame - phaseSince >= Global::RoleSettings::Tech::ReactorRecoveryTurretSeconds * SECOND) done = "turret time is up";
+        else if (ai.frame - turretSlotFrame >= Global::RoleSettings::Tech::ReactorRecoverySlotSeconds * SECOND) done = "no turret slot in reach";
+        if (done.length() == 0) return;
+        phase = NONE;
+        Log(done + " (" + turretsHere + " in reach): advanced fusion next, " + (ai.frame - since) / SECOND + " s after the loss");
+    }
+
+    void CountTurrets() {
+        CCircuitDef@ nano = Layout::nano;
+        if (nano is null || nano.GetBuildSpeed() <= 0.0f) { turretsHere = 0; return; }
+        turretsHere = int(aiBuilderMgr.GetStaticBuildPowerNear(Site(), nano.GetBuildDistance()) / nano.GetBuildSpeed() + 0.5f);
+    }
+
+    IUnitTask@ TurretWork(CCircuitUnit@ u) {
+        if (Layout::nano is null || !u.circuitDef.CanBuild(Layout::nano)) return null;
+        Layout::PrepareEconomySupport(Site(), u);
+        return Layout::EconomySupport(u);
+    }
+
+    // T2 constructors near the base, ahead of every other program (builder.as).
+    IUnitTask@ Work(CCircuitUnit@ u) {
+        if (phase == NONE || u is null || u.circuitDef is null || UnitHelpers::IsCommander(u.circuitDef)) return null;
+        CCircuitDef@ fus = ai.GetCircuitDef(FusionName());
+        if (fus is null || !u.circuitDef.CanBuild(fus)) return null;
+        if (u.task !is null && (u.task.IsExternalControlled() || u.task.GetType() == int(Task::Type::PLAYER)
+            || u.task.GetType() == int(Task::Type::RETREAT))) return null;
+        const float r = Global::RoleSettings::Tech::ReactorRecoveryRadius;
+        if (MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos) > r * r) return null;
+        IBuilderTask@ cur = cast<IBuilderTask>(u.task);
+        if (cur !is null && !cur.IsDead()) {
+            if (cur.buildDef is fus) return u.task;                                                      // its fusion order
+            if (cur.target !is null && cur.target.circuitDef is fus && cur.target.GetBuildProgress() < 1.0f) return u.task;   // helping it
+        }
+        IUnitTask@ keep = TechBuild::KeepCurrent(u);   // a started frame is finished first
+        if (keep !is null) return keep;
+        if (phase == TURRETS) return TurretWork(u);
+        IUnitTask@ t = TechBuild::AssistNearestOf(u, fus.GetName());
+        if (t !is null) { stuckSince = -1; return t; }
+        if (Pending(fus) > 0) {   // ordered, its builder is on the way
+            stuckSince = -1;
+            return turretsHere < Global::RoleSettings::Tech::ReactorRecoveryFusionTurrets ? TurretWork(u) : null;
+        }
+        TechBuild::LiftCapForRole(fus.GetName());
+        // Not through BuildByLayout: a solar on order would turn this into help for the solar.
+        if (fus.IsAvailable(ai.frame)) @t = Layout::Place(Task::BuildType::ENERGY, Task::Priority::HIGH, fus, 300 * SECOND, u);
+        if (t !is null) {
+            Builder::_SetEnergyBuildTask(t);
+            stuckSince = -1;
+            IBuilderTask@ b = cast<IBuilderTask>(t);
+            if (b !is null) fusionAt = b.GetBuildPos();
+            Log("fusion ordered by " + u.circuitDef.GetName() + " " + u.id + " at " + int(fusionAt.x) + "," + int(fusionAt.z));
+            return t;
+        }
+        if (stuckSince < 0) stuckSince = ai.frame;
+        return Layout::EconomySupport(u);   // the site waits for its first turret
+    }
+}

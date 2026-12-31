@@ -2091,6 +2091,7 @@ namespace Layout {
     IUnitTask@ ReplaceLost(Task::BuildType type, CCircuitDef@ def, CCircuitUnit@ builder)
     {
         if(!TechBuild::CanStartAfus(def)) return null;
+        if (type == Task::BuildType::NANO && ReactorRecovery::HoldsTurrets()) return null;
         if (!Global::RoleSettings::Tech::EconomyRecoveryEnabled || builder is null || def is null
             || !def.IsAvailable(ai.frame) || !builder.circuitDef.CanBuild(def)) return null;
         const int id = aiTerrainMgr.NextLostReservation(builder, def, Global::RoleSettings::Tech::RecoverySlotBudget);
@@ -2620,6 +2621,7 @@ namespace Layout {
     }
     IUnitTask@ NanoTask(CCircuitUnit@ unit, Task::Priority priority, int parallelBudget = -1, int preferredSlot = -1)
     {
+        if (ReactorRecovery::HoldsTurrets()) return null;   // owner 2026-12-30: the metal goes to the fusion
         const int previousBudget = activeTurretAdmissionBudget;
         string why;
         activeTurretAdmissionBudget = parallelBudget >= 0 ? parallelBudget : TurretsAllowed(why);

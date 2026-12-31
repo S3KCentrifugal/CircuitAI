@@ -821,6 +821,7 @@ namespace TechChain
     // step is neither skipped nor standing. A frame of it counts as owed (it is assisted).
     bool FusionOwed()
     {
+        if (ReactorRecovery::FusionOwed()) return true;   // owner 2026-12-30: also when the plan has no fusion step
         if (!Active() || NukeRush()) return false;
         for (uint i = 0; i < steps.length(); ++i) {
             Step@ s = steps[i];

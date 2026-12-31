@@ -178,7 +178,8 @@ namespace EcoRecovery {
     // ---- economy tier ------------------------------------------------------
     int T2Constructors() {
         return UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2BotConstructors())
-            + UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2VehicleConstructors());
+            + UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2VehicleConstructors())
+            + UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2AirConstructors());   // owner 2026-12-30 (Darkside): all it had left
     }
     bool T2Affordable() {
         if (!Global::EcoRecovery::Reset) return true;
@@ -516,6 +517,7 @@ namespace EcoRecovery {
     CCircuitDef@ SiteDef(Site@ s, CCircuitUnit@ u, bool t2ok) {
         CCircuitDef@ d = ai.GetCircuitDef(s.defId);
         if (d is null) return null;
+        if (ReactorRecovery::Owns(d)) return null;   // no solar on the ground the fusion comes back to
         if (s.tier >= 2 && !t2ok && s.kind != K_FACTORY) {
             if (s.kind == K_ENERGY) return EnergyFallback(u);
             if (s.kind == K_CONV) {

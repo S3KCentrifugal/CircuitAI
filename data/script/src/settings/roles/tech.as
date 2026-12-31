@@ -95,6 +95,16 @@ namespace Tech {
             // native slot queries. Production refill uses the existing event path.
             bool EconomyRecoveryEnabled = true;
             int RecoverySlotBudget = 8;
+            // Owner 2026-12-30 (reactor_recovery.as): every fusion and advanced fusion lost: the fusion first,
+            // then the turret block, then the advanced fusion.
+            bool ReactorRecovery = true;
+            int ReactorRecoveryFusionTurrets = 3;        // turrets in reach of the fusion before the metal is kept for it
+            int ReactorRecoveryTurrets = 10;             // turrets in reach of the advanced fusion's ground before it starts
+            int ReactorRecoveryTurretSeconds = 150;      // the advanced fusion starts after this at the latest
+            int ReactorRecoverySlotSeconds = 20;         // or once no turret order could be made for this long
+            int ReactorRecoveryStuckSeconds = 90;        // no fusion site for this long: the recovery is given up
+            float ReactorRecoveryKeepAfusShare = 0.5f;   // an advanced fusion frame this far along is finished instead
+            float ReactorRecoveryRadius = 4000.0f;       // T2 constructors this close to the start take part
             bool ContinuousGantryProduction = true;
             bool HeavyRushEnabled = true;
             // Inclusive one-time batch roll; an active rush retains its saved target.
