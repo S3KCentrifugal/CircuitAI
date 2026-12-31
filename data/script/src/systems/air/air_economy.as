@@ -187,7 +187,7 @@ namespace AirEconomy {
         t1 = 0; t2 = 0; state = "BOOTSTRAP";
         owned.resize(0); nanoBay.deleteAll(); power.resize(0); nanoCount.resize(0); nanoFuture.resize(0);
         ownedReady = false;
-        supportOwner.deleteAll(); supportRevision = -1;
+        supportOwner.deleteAll(); supportRevision = -1; supportFrame = -1;
     }
     string Fighter(bool advanced, const string &in faction = "")
     {
@@ -292,8 +292,18 @@ namespace AirEconomy {
         RefreshSupportNow();
         if (AiPerfEnabled) AiPerfEndLabel();
     }
+    // The bays are read again for every plant order the builders weigh, ~20 times a second late in the game with ~1 ms
+    // each (perf 2026-12-30). Nothing they count can change inside one frame except our units, the layout and the
+    // bays' plants (those three end the reuse).
+    int supportFrame = -1;
+    uint supportOwnedRevision = 0;
     void RefreshSupportNow()
     {
+        if (supportFrame == ai.frame && supportOwnedRevision == ai.GetOwnedUnitRevision()
+            && power.length() == AirLayout::bays.length()
+            && supportRevision == aiTerrainMgr.GetLayoutInt("air.supportRevision", 0)) return;
+        supportFrame = ai.frame;
+        supportOwnedRevision = ai.GetOwnedUnitRevision();
         RefreshOwned();
         AirInventory::Configure();
         array<Id>@ support = AirInventory::nanos.Read();
@@ -364,7 +374,7 @@ namespace AirEconomy {
             if (!AirLayout::Inside(AirLayout::bays[b].centre, 0.0f))
                 Invariants::Violation("INV-074", "" + b, "AIR published a bay outside map bounds");
             power[b] = 0.0f; nanoCount[b] = 0; nanoFuture[b] = 0;
-            AirLayout::bays[b].factoryId = -1;
+            AirLayout::bays[b].factoryId = -1; supportFrame = -1;
         }
         t1 = 0; t2 = 0;
         for (uint i = 0; i < owned.length(); ++i) {
@@ -390,12 +400,12 @@ namespace AirEconomy {
             // Gifts and role switches adopt the standing plant; never move it.
             if (best < 0) {
                 AirLayout::Bay bay; bay.key = AirLayout::Key(int(AirLayout::bays.length()));
-                bay.defName = name; bay.factoryId = u.id; bay.centre = u.GetPos(ai.frame); bay.facing = AirLayout::facing;
+                supportFrame = -1; bay.defName = name; bay.factoryId = u.id; bay.centre = u.GetPos(ai.frame); bay.facing = AirLayout::facing;
                 AirLayout::bays.insertLast(bay); AirLayout::AdoptSupport(bay);
                 power.insertLast(0.0f); nanoCount.insertLast(0); nanoFuture.insertLast(0);
                 best = int(power.length()) - 1;
             }
-            AirLayout::bays[best].factoryId = u.id;
+            AirLayout::bays[best].factoryId = u.id; supportFrame = -1;
             if (u.GetBuildProgress() >= 1.0f) power[best] = u.circuitDef.GetBuildSpeed();
         }
         const string nanoName = UnitHelpers::GetT1NanoNameForSide(Global::AISettings::Side);
