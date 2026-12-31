@@ -294,6 +294,8 @@ public:
 	int GetThreatRange(ThreatType type) const { return threatRange[static_cast<ThreatT>(type)]; }
 	float GetShieldRadius() const { return shieldRadius; }
 	float GetMaxShield() const { return maxShield; }
+	float GetShieldRegen() const { return shieldRegen; }  // charge per second while recharging
+	float GetShieldRegenEnergy() const { return shieldRegenEnergy; }  // energy per second while recharging
 	FireT GetFireState() const { return fireState; }
 	MoveT GetMoveState() const { return moveState; }
 	int GetReloadTime() const { return reloadTime; }
@@ -486,6 +488,8 @@ private:
 	std::array<int, static_cast<ThreatT>(ThreatType::_SIZE_)> threatRange;
 	float shieldRadius;
 	float maxShield;
+	float shieldRegen;
+	float shieldRegenEnergy;
 	FireT fireState;
 	bool alwaysOpenFire = false;
 	bool surfaceFireOnly = false;

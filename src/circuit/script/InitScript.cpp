@@ -1579,6 +1579,11 @@ void CInitScript::RegisterCore()
 	// reach includes the target's radius; footprint or bare centre distance
 	// incorrectly excludes assistants that the engine is already using.
 	r = engine->RegisterObjectMethod("CCircuitDef", "float GetModelRadius()", asMETHOD(CCircuitDef, GetRadius), asCALL_THISCALL); ASSERT(r >= 0);
+	// Plasma shields as the engine holds them (mod options included): all 0 on a def without one.
+	r = engine->RegisterObjectMethod("CCircuitDef", "float GetMaxShield() const", asMETHOD(CCircuitDef, GetMaxShield), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitDef", "float GetShieldRadius() const", asMETHOD(CCircuitDef, GetShieldRadius), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitDef", "float GetShieldRegen() const", asMETHOD(CCircuitDef, GetShieldRegen), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitDef", "float GetShieldRegenEnergy() const", asMETHOD(CCircuitDef, GetShieldRegenEnergy), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "float GetLosRadius() const", asMETHOD(CCircuitDef, GetLosRadius), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "bool HasSubToLand() const", asMETHOD(CCircuitDef, HasSubToLand), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitDef", "int GetFootprintZ() const", asFUNCTION(CCircuitDef_GetFootprintZ), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);
@@ -1602,6 +1607,7 @@ void CInitScript::RegisterCore()
 	// owner 2026-12-06: after CCircuitUnit is a registered type (registered earlier, the declaration is invalid and init aborts)
 	r = engine->RegisterGlobalFunction("float AiTrueReach(CCircuitUnit@, const AIFloat3& in)", asMETHOD(CInitScript, TrueReach), asCALL_THISCALL_ASGLOBAL, this); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "void AddAttribute(Type)", asMETHOD(CCircuitUnit, AddAttribute), asCALL_THISCALL); ASSERT(r >= 0);
+	r = engine->RegisterObjectMethod("CCircuitUnit", "float GetShieldPower()", asMETHOD(CCircuitUnit, GetShieldPower), asCALL_THISCALL); ASSERT(r >= 0);  // one engine callback; 0 without a shield
 	r = engine->RegisterObjectMethod("CCircuitUnit", "float GetHealthPercent()", asMETHOD(CCircuitUnit, GetHealthPercent), asCALL_THISCALL); ASSERT(r >= 0);
 	r = engine->RegisterObjectMethod("CCircuitUnit", "float GetBuildProgress()", asFUNCTION(CCircuitUnit_GetBuildProgress), asCALL_CDECL_OBJFIRST); ASSERT(r >= 0);  // D-105
     r = engine->RegisterObjectMethod("CCircuitUnit", "void SetRetreatWaypoint(const AIFloat3& in, int, int)", asMETHOD(CCircuitUnit, SetRetreatWaypoint), asCALL_THISCALL); ASSERT(r >= 0);

@@ -143,6 +143,8 @@ CCircuitDef::CCircuitDef(CCircuitAI* circuit, UnitDef* def, std::unordered_set<I
 		, maxRangeType(RangeType::AIR)
 		, shieldRadius(.0f)
 		, maxShield(.0f)
+		, shieldRegen(.0f)
+		, shieldRegenEnergy(.0f)
 		, reloadTime(0)
 		, targetCategory(0)
 		, targetCategoryDGun(0)
@@ -319,6 +321,8 @@ CCircuitDef::CCircuitDef(CCircuitAI* circuit, UnitDef* def, std::unordered_set<I
 		Shield* shield = sd->GetShield();
 		shieldRadius = shield->GetRadius();
 		maxShield = shield->GetPower();
+		shieldRegen = shield->GetPowerRegen();
+		shieldRegenEnergy = shield->GetPowerRegenResource(resE);
 		delete shield;
 	}
 	delete sd;
