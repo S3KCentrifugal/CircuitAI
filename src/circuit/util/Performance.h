@@ -3,6 +3,8 @@
 
 #include <string>
 
+struct SSkirmishAICallback;
+
 namespace circuit {
 class CCircuitAI;
 namespace performance {
@@ -39,6 +41,10 @@ void EndLabel(CCircuitAI* ai);
 void UnwindScript(CCircuitAI* ai);
 void Flush(CCircuitAI* ai);
 void Release(CCircuitAI* ai);
+// Diagnostics on: a copy of the engine's callback table whose command entry counts and times every
+// unit order under the innermost open scope ([PerfOrder] lines, with how many repeated the unit's
+// previous order of that kind within three seconds). Off: returns the table unchanged.
+const SSkirmishAICallback* CountOrders(int skirmishAIId, const SSkirmishAICallback* callback);
 void Garbage(CCircuitAI* ai, unsigned current, unsigned destroyed, unsigned detected);
 
 class Scope final {
@@ -50,6 +56,16 @@ public:
 private:
     CCircuitAI* ai;
     Phase phase;
+};
+// A named scope: the label is only built when the diagnostics are on.
+class Label final {
+public:
+    template<typename F> Label(CCircuitAI* ai, F&& name) : ai(ai) { if (enabled) BeginLabel(ai, name()); }
+    ~Label() { if (enabled) EndLabel(ai); }
+    Label(const Label&) = delete;
+    Label& operator=(const Label&) = delete;
+private:
+    CCircuitAI* ai;
 };
 } // namespace performance
 } // namespace circuit

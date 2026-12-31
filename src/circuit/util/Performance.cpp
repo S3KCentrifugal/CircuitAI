@@ -3,12 +3,18 @@
 #include "util/Utils.h"
 #include "Log.h"
 
+#include "AISCommands.h"
+#include "SSkirmishAICallback.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace circuit::performance {
@@ -39,15 +45,80 @@ struct Open {
     Clock::time_point start;
     double children = 0;
     Stat* labelled = nullptr;
+    const char* name = nullptr;  // of the label; the map node keeps it alive
+};
+struct OrderStat {
+    uint64_t calls = 0, repeats = 0;
+    double ms = 0;
+};
+struct LastOrder {
+    int frame = -1000000;
+    float a = 0, b = 0;
 };
 struct Team {
     std::array<Stat, PHASE_COUNT> stats{};
     std::vector<Open> stack;
     std::map<std::string, Stat> labels;
+    std::map<std::pair<const char*, int>, OrderStat> orders;
+    std::unordered_map<int64_t, LastOrder> last;  // unit and topic
 };
 // Diagnostics can observe script execution on a worker without sharing mutable
 // profiler state. Only the owning thread's AI Update calls Flush.
 thread_local std::map<int, Team> teams;
+
+int (CALLING_CONV *engineCommand)(int, int, int, int, void*) = nullptr;
+int (CALLING_CONV *engineFrame)(int) = nullptr;
+
+int CALLING_CONV CountedCommand(int aiId, int toId, int commandId, int topic, void* data)
+{
+    if (topic < COMMAND_UNIT_BUILD || topic > COMMAND_UNIT_RECLAIM_FEATURE) return engineCommand(aiId, toId, commandId, topic, data);
+    int unitId = -1, custom = 0;
+    float a = 0, b = 0;
+    bool comparable = true;
+    switch (topic) {
+        case COMMAND_UNIT_MOVE: { auto* c = static_cast<SMoveUnitCommand*>(data); unitId = c->unitId; a = c->toPos_posF3[0]; b = c->toPos_posF3[2]; } break;
+        case COMMAND_UNIT_PATROL: { auto* c = static_cast<SPatrolUnitCommand*>(data); unitId = c->unitId; a = c->toPos_posF3[0]; b = c->toPos_posF3[2]; } break;
+        case COMMAND_UNIT_FIGHT: { auto* c = static_cast<SFightUnitCommand*>(data); unitId = c->unitId; a = c->toPos_posF3[0]; b = c->toPos_posF3[2]; } break;
+        case COMMAND_UNIT_ATTACK: { auto* c = static_cast<SAttackUnitCommand*>(data); unitId = c->unitId; a = float(c->toAttackUnitId); } break;
+        case COMMAND_UNIT_STOP: { auto* c = static_cast<SStopUnitCommand*>(data); unitId = c->unitId; } break;
+        case COMMAND_UNIT_CUSTOM: {
+            auto* c = static_cast<SCustomUnitCommand*>(data); unitId = c->unitId; custom = c->cmdId;
+            if (c->params_size > 0) a = c->params[0];
+            if (c->params_size > 2) b = c->params[2];
+        } break;
+        default: comparable = false; break;
+    }
+    auto& team = teams[aiId];
+    const char* source = "none";
+    for (auto it = team.stack.rbegin(); it != team.stack.rend(); ++it) {
+        source = it->phase >= 0 ? names[it->phase] : it->name;
+        if (it->phase != SCRIPT) break;  // the script scope says less than the event around it
+    }
+    auto& stat = team.orders[{source, topic * 100000 + custom}];
+    if (comparable) {
+        auto& last = team.last[(int64_t(unitId) << 32) | uint32_t(topic * 100000 + custom)];
+        const int frame = engineFrame(aiId);
+        if (frame - last.frame <= 90 && std::abs(a - last.a) < 8.f && std::abs(b - last.b) < 8.f) ++stat.repeats;
+        last = {frame, a, b};
+    }
+    ++stat.calls;
+    const auto start = Clock::now();
+    const int result = engineCommand(aiId, toId, commandId, topic, data);
+    stat.ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    return result;
+}
+}
+
+const SSkirmishAICallback* CountOrders(int skirmishAIId, const SSkirmishAICallback* callback)
+{
+    if (!enabled) return callback;
+    static std::map<int, std::unique_ptr<SSkirmishAICallback>> tables;  // the engine keeps its table for the AI's life
+    auto& table = tables[skirmishAIId];
+    table = std::make_unique<SSkirmishAICallback>(*callback);
+    engineCommand = callback->Engine_handleCommand;
+    engineFrame = callback->Game_getCurrentFrame;
+    table->Engine_handleCommand = &CountedCommand;
+    return table.get();
 }
 
 void Begin(CCircuitAI* ai, int phase) {
@@ -76,7 +147,8 @@ void End(CCircuitAI* ai, int phase) {
 void BeginLabel(CCircuitAI* ai, const std::string& label) {
     if (!enabled) return;
     auto& team = teams[ai->GetSkirmishAIId()];
-    team.stack.push_back({-1, Clock::now(), 0, &team.labels[label]});
+    const auto it = team.labels.try_emplace(label).first;
+    team.stack.push_back({-1, Clock::now(), 0, &it->second, it->first.c_str()});
 }
 void EndLabel(CCircuitAI* ai) { End(ai, -1); }
 void UnwindScript(CCircuitAI* ai) {
@@ -103,6 +175,13 @@ void Flush(CCircuitAI* ai) {
         ai->LOG("[PerfLabel] team=%i frame=%i label=%s calls=%llu inclusive_ms=%.6f exclusive_ms=%.6f max_ms=%.6f",
             ai->GetTeamId(), ai->GetLastFrame(), label.c_str(),
             static_cast<unsigned long long>(stat.calls), stat.inclusive, stat.exclusive, stat.maximum);
+        stat = {};
+    }
+    for (auto& [key, stat] : it->second.orders) {
+        if (stat.calls == 0) continue;
+        ai->LOG("[PerfOrder] team=%i frame=%i source=%s topic=%i cmd=%i calls=%llu repeats=%llu ms=%.3f",
+            ai->GetTeamId(), ai->GetLastFrame(), key.first, key.second / 100000, key.second % 100000,
+            static_cast<unsigned long long>(stat.calls), static_cast<unsigned long long>(stat.repeats), stat.ms);
         stat = {};
     }
 }

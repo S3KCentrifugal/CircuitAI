@@ -76,6 +76,14 @@ int CScheduler::GetMaxWorkThreads()
 	return CWorkerPool::Instance().Threads();
 }
 
+namespace {
+std::string JobLabel(const char* file, int line)
+{
+	const std::string path(file);
+	return "job." + path.substr(path.find_last_of("/\\") + 1) + ":" + std::to_string(line);
+}
+}
+
 void CScheduler::ProcessJobs(int frame)
 {
 	isProcessing = true;
@@ -85,7 +93,10 @@ void CScheduler::ProcessJobs(int frame)
 	std::list<OnceJob>::iterator ionce = onceJobs.begin();
 	while (ionce != onceJobs.end()) {
 		if (ionce->frame <= frame) {
-			ionce->job->Run();
+			{
+				performance::Label measured(circuit, [&]() { return JobLabel(ionce->file, ionce->line); });
+				ionce->job->Run();
+			}
 			ionce = onceJobs.erase(ionce);  // alternatively, onceJobs.erase(iter++);
 		} else {
 			++ionce;
@@ -95,6 +106,7 @@ void CScheduler::ProcessJobs(int frame)
 	// Process repeat jobs
 	for (auto& container : repeatJobs) {
 		if (frame - container.lastFrame >= container.frameInterval) {
+			performance::Label measured(circuit, [&]() { return JobLabel(container.file, container.line); });
 			container.job->Run();
 			container.lastFrame = frame;
 		}
@@ -103,6 +115,7 @@ void CScheduler::ProcessJobs(int frame)
 	// Process onComplete from parallel jobs. Every completion lands this
 	// frame unless a finish budget was set explicitly; the burst size is the
 	// telemetry that says whether a budget would ever matter.
+	performance::Label measuredFinish(circuit, []() { return std::string("job.finish"); });
 	std::size_t processed = 0;
 	CMultiQueue<FinishJob>::ProcessFunction process = [&processed](FinishJob& item) {
 		item.job->Run();

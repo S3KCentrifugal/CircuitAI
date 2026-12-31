@@ -168,6 +168,7 @@ CCircuitAI::~CCircuitAI()
 
 int CCircuitAI::HandleEvent(int topic, const void* data)
 {
+	performance::Label measured(this, [topic]() { return "event." + std::to_string(topic); });
 	return (this->*eventHandler)(topic, data);
 }
 
@@ -968,9 +969,13 @@ int CCircuitAI::Update(int frame)
 		}
 	}
 
-	allyTeam->Update(this);
+	{
+		performance::Label measured(this, []() { return std::string("update.ally"); });
+		allyTeam->Update(this);
+	}
 
 	if ((battle != nullptr) && (frame % FRAMES_PER_SEC == teamId % FRAMES_PER_SEC)) {
+		performance::Label measured(this, []() { return std::string("update.battle"); });
 		battle->Update(frame);  // D-126: heat decay, enemy composition, hostile water
 	}
 
@@ -981,8 +986,14 @@ int CCircuitAI::Update(int frame)
 		// scheduler->RunJobEvery(CScheduler::GameJob(&CInitScript::Update, script), TEAM_SLOWUPDATE_RATE, skirmishAIId);
 		script->Update();
 	}
-    if (controllers) controllers->Update();
-	UpdateActions();
+    if (controllers) {
+		performance::Label measured(this, []() { return std::string("update.controllers"); });
+		controllers->Update();
+	}
+	{
+		performance::Label measured(this, []() { return std::string("update.actions"); });
+		UpdateActions();
+	}
 	FlushDrawQueue();  // D-118
 	if (performance::enabled && frame % (60 * FRAMES_PER_SEC) == 0) {
 		performance::Flush(this);

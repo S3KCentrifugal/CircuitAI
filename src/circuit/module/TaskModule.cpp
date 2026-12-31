@@ -19,6 +19,9 @@
 #include "util/Utils.h"
 #include "Log.h"
 #include "util/Profiler.h"
+#include "util/Performance.h"
+#include "task/fighter/FighterTask.h"
+#include "task/builder/BuilderTask.h"
 
 namespace circuit {
 
@@ -218,6 +221,16 @@ void ITaskModule::UpdateIdle()
 	idleTask->Update();
 }
 
+namespace {
+std::string TaskLabel(IUnitTask* task)
+{
+	const std::string type = "task." + std::to_string(int(task->GetType()));
+	if (task->GetType() == IUnitTask::Type::FIGHTER) return type + ".f" + std::to_string(int(static_cast<IFighterTask*>(task)->GetFightType()));
+	if (task->GetType() == IUnitTask::Type::BUILDER) return type + ".b" + std::to_string(int(static_cast<IBuilderTask*>(task)->GetBuildType()));
+	return type;
+}
+}
+
 void ITaskModule::Update()
 {
 	ZoneScoped;
@@ -243,6 +256,7 @@ void ITaskModule::Update()
 			if ((frame != -1) && (timeout > 0) && (lastFrame - frame >= timeout)) {
 				AbortTask(task);
 			} else {
+				performance::Label measured(GetCircuit(), [task]() { return TaskLabel(task); });
 				task->Update();
 			}
 			++updateIterator;

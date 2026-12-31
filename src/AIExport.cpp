@@ -9,6 +9,7 @@
 
 #include "circuit/CircuitAI.h"
 #include "util/Profiler.h"
+#include "util/Performance.h"
 
 #include <stdexcept>
 #include <map>
@@ -38,6 +39,8 @@ EXPORT(int) init(int skirmishAIId, const struct SSkirmishAICallback* innerCallba
 	try {
 		circuit::CProfiler::GetInstance().InitNames(skirmishAIId);
 
+		// Diagnostics (CIRCUIT_PERF_PHASES) count every order by its source; the engine's own table otherwise.
+		innerCallback = circuit::performance::CountOrders(skirmishAIId, innerCallback);
 		springai::OOAICallback* clb = springai::WrappOOAICallback::GetInstance(innerCallback, skirmishAIId);
 		circuit::CCircuitAI* ai = new circuit::CCircuitAI(clb);
 

@@ -65,22 +65,25 @@ public:
 	/*
 	 * Add job at specified frame, or execute immediately at next frame
 	 */
-	void RunJobAt(const std::shared_ptr<IMainJob>& job, int frame = 0) {
-		onceJobs.push_back({job, frame});
+	void RunJobAt(const std::shared_ptr<IMainJob>& job, int frame = 0,
+			const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+		onceJobs.push_back({job, frame, file, line});
 	}
 
 	/*
 	 * Add job at frame relative to current frame
 	 */
-	void RunJobAfter(const std::shared_ptr<IMainJob>& job, int frame = 0) {
-		onceJobs.push_back({job, lastFrame + frame});
+	void RunJobAfter(const std::shared_ptr<IMainJob>& job, int frame = 0,
+			const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+		onceJobs.push_back({job, lastFrame + frame, file, line});
 	}
 
 	/*
 	 * Add job at specified interval
 	 */
-	void RunJobEvery(const std::shared_ptr<IMainJob>& job, int frameInterval = FRAMES_PER_SEC, int frameOffset = 0) {
-		repeatJobs.push_back({job, frameInterval, lastFrame - frameInterval + frameOffset});
+	void RunJobEvery(const std::shared_ptr<IMainJob>& job, int frameInterval = FRAMES_PER_SEC, int frameOffset = 0,
+			const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+		repeatJobs.push_back({job, frameInterval, lastFrame - frameInterval + frameOffset, file, line});
 	}
 
 	/*
@@ -154,17 +157,21 @@ private:
 		}
 	};
 	struct OnceJob: public BaseContainer {
-		OnceJob(const std::shared_ptr<IMainJob>& job, int frame)
-			: BaseContainer(job), frame(frame) {}
+		OnceJob(const std::shared_ptr<IMainJob>& job, int frame, const char* file = "", int line = 0)
+			: BaseContainer(job), frame(frame), file(file), line(line) {}
 		int frame;
+		const char* file;  // call site, for the job's [PerfLabel]
+		int line;
 	};
 	std::list<OnceJob> onceJobs;
 
 	struct RepeatJob: public BaseContainer {
-		RepeatJob(const std::shared_ptr<IMainJob>& job, int frameInterval, int lastFrame)
-			: BaseContainer(job), frameInterval(frameInterval), lastFrame(lastFrame) {}
+		RepeatJob(const std::shared_ptr<IMainJob>& job, int frameInterval, int lastFrame, const char* file = "", int line = 0)
+			: BaseContainer(job), frameInterval(frameInterval), lastFrame(lastFrame), file(file), line(line) {}
 		int frameInterval;
 		int lastFrame;
+		const char* file;  // call site, for the job's [PerfLabel]
+		int line;
 	};
 	std::list<RepeatJob> repeatJobs;
 
