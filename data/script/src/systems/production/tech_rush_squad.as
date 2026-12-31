@@ -4,8 +4,8 @@
 // instead of leaving one by one. On the first rush order the squad asks for its utility, 2 radar,
 // 2 jammer, 2 flak of a T2 lab's type (systems/production/squad_utility.as: our lab, else an allied
 // BARb's, since TECH reclaims its own T2 lab early). The squad holds at a rally off the gantry until
-// every rush unit is out and the utility is in or its wait is over (or T3RushSquadGatherSeconds
-// pass), then moves out as an artillery squad: assault mechs in front,
+// every rush unit is out and the utility is in or its wait is over (an ally's: AllyEscortWaitSeconds
+// after the last rush unit, owner 2026-12-30) or T3RushSquadGatherSeconds pass, then moves out as an artillery squad: assault mechs in front,
 // utility in the middle, the long-range artillery at the back at its height-aware reach.
 // Settings: Global::RoleSettings::Tech::T3RushSquad*. Log [TECH][RushSquad].
 #include "../../define.as"
@@ -19,6 +19,7 @@ namespace TechRushSquad {
     int deadline = -1;
     int expected = 0;        // rush units the hold waits for (less losses); utility: SquadUtility::Ready
     int admitted = 0;
+    int allOut = -1;         // frame every rush unit still expected was out, -1 not yet
     array<int> members;
     array<string> rushNames;
     AIFloat3 rally;
@@ -53,6 +54,7 @@ namespace TechRushSquad {
         if (squad < 0) return;
         rushNames = pair;
         expected = total;
+        allOut = -1;
         GenericHelpers::LogUtil("[TECH][RushSquad] battle squad " + squad + " (" + tmpl + ") holds at (" + int(rally.x) + ", " + int(rally.z)
             + ") for " + total + " rush units; deadline " + (deadline / SECOND) + " s", 1);
         // owner 2026-11-29: its radar, jammer and flak: our T2 lab, else an allied one (systems/production/squad_utility.as)
@@ -90,8 +92,13 @@ namespace TechRushSquad {
         const int alive = aiMilitaryMgr.BattleSquadSize(squad);
         if (alive < 0) { squad = -1; return; }
         // owner 2026-11-29: full = every rush unit out (members: rush units only) and the utility in or its wait over
-        const bool full = members.length() > 0 && int(members.length()) >= expected && SquadUtility::Ready(squad);
-        if (!full && ai.frame < deadline) return;
+        const bool allIn = members.length() > 0 && int(members.length()) >= expected;
+        if (!allIn) allOut = -1;
+        else if (allOut < 0) allOut = ai.frame;
+        // owner 2026-12-30 (Carrot Mountains: the ten stood 2 min for an ally's utility that never came)
+        const bool full = allIn && SquadUtility::Ready(squad);
+        const bool allyLate = !full && SquadUtility::AllyWaitOver(squad, allOut);
+        if (!full && !allyLate && ai.frame < deadline) return;
         if (alive <= 0) {
             aiMilitaryMgr.BattleSquadRelease(squad);
             GenericHelpers::LogUtil("[TECH][RushSquad] deadline with no unit out: no squad", 1);
@@ -108,7 +115,8 @@ namespace TechRushSquad {
         // longer than the walkers' climb (BattleSquads::CheckSplit).
         BattleSquads::SplitByMove(squad);
         GenericHelpers::LogUtil("[TECH][RushSquad] battle squad " + squad + " moves out with " + alive + " unit(s) after "
-            + ((ai.frame - started) / SECOND) + " s (" + (full ? "rush units out" : "deadline, " + expected + " rush expected") + ", "
+            + ((ai.frame - started) / SECOND) + " s (" + (full ? "rush units out" : allyLate ? "ally utility wait over, " + ((ai.frame - allOut) / SECOND) + " s after the last rush unit"
+            : "deadline, " + expected + " rush expected") + ", "
             + SquadUtility::Waiting(squad) + " utility still coming)", 1);
         squad = -1;
     }

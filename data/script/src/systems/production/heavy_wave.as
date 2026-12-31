@@ -164,8 +164,7 @@ namespace HeavyWave {
         if (!allIn) allOut = -1;
         else if (allOut < 0) allOut = ai.frame;
         // owner 2026-12-26: escorts an ally builds get AllyEscortWaitSeconds after the last unit is out; late ones join after launch
-        const bool allyLate = allIn && SquadUtility::FromAlly(squad)
-            && ai.frame >= allOut + Global::HeavyWave::AllyEscortWaitSeconds * SECOND;
+        const bool allyLate = SquadUtility::AllyWaitOver(squad, allOut);
         if (Alive() > 0 && ((allIn && (SquadUtility::Ready(squad) || allyLate)) || ai.frame >= deadline)) {
             if (LaunchSquad(ai.frame >= deadline ? "deadline" : (SquadUtility::Ready(squad) ? "complete, " : "ally escort wait over, ")
                 + aiMilitaryMgr.BattleSquadSize(squad) + " in the squad, "

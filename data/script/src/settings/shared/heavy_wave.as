@@ -34,7 +34,7 @@ namespace HeavyWave {
     string BehemothName = "corjugg";
     int BehemothGatherSeconds = 900;   // the hold's deadline (one Behemoth takes far longer than 240 s)
     // owner 2026-12-26: once every held unit is out, wait at most this long for radar/jammer/flak an ally
-    // builds (Isthmus 12-26: Behemoths stood 220-300 s for ally escorts that never came)
+    // builds (Isthmus 12-26: Behemoths stood 220-300 s for ally escorts that never came); TECH's T3 rush group too (2026-12-30)
     int AllyEscortWaitSeconds = 60;
     int LateMinutesTech = 45;
     float LateIncomeTech = 600.0f;
