@@ -456,7 +456,8 @@ namespace EcoRecovery {
             if (int(crew.getSize()) >= Global::EcoRecovery::Crew) break;
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
             if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || u.circuitDef.GetBuildSpeed() <= 0.0f
-                || IsRez(u.circuitDef) || UnitHelpers::IsCommander(u.circuitDef) || CrewSite(u.id) >= 0) continue;
+                || IsRez(u.circuitDef) || UnitHelpers::IsCommander(u.circuitDef) || CrewSite(u.id) >= 0
+                || ReactorRecovery::HoldsOrder(u)) continue;
             ++tried;
             IUnitTask@ t = Work(u);
             if (t is null || t is u.task) continue;

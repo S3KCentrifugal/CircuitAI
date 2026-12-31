@@ -98,6 +98,7 @@ namespace Tech {
             // Owner 2026-12-30 (reactor_recovery.as): every fusion and advanced fusion lost: the fusion first,
             // then the turret block, then the advanced fusion.
             bool ReactorRecovery = true;
+            float ReactorRecoveryPlantEnergyIncome = 120.0f;   // energy income a T2 plant is ordered at when no T2 constructor is left (the solars going up meanwhile cost no energy)
             int ReactorRecoveryFusionTurrets = 3;        // turrets in reach of the fusion before the metal is kept for it
             int ReactorRecoveryTurrets = 10;             // turrets in reach of the advanced fusion's ground before it starts
             int ReactorRecoveryTurretSeconds = 150;      // the advanced fusion starts after this at the latest
