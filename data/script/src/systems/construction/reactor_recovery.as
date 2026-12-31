@@ -177,6 +177,7 @@ namespace ReactorRecovery {
     bool HoldsOrder(CCircuitUnit@ u) {
         if (phase == NONE || u is null || u.task is null) return false;
         if (u.task is plantTask || u.task is afusTask || u.task is clearTask || HoldsTurretOrder(u)) return true;
+        if (phase == TURRETS && standBy.find(u.id) >= 0) return true;
         IBuilderTask@ b = cast<IBuilderTask>(u.task);
         return b !is null && !b.IsDead() && b.buildDef !is null && (b.buildDef.GetName() == FusionName() || (phase == FUSION && b.buildDef is SolarDef()));
     }
@@ -287,6 +288,7 @@ namespace ReactorRecovery {
                 AIFloat3 p(at.x + cos(a) * rad, 0.0f, at.z + sin(a) * rad);
                 if (p.x < 64.0f || p.z < 64.0f || p.x > float(aiTerrainMgr.GetTerrainWidth()) - 64.0f || p.z > float(aiTerrainMgr.GetTerrainHeight()) - 64.0f) continue;
                 p = aiTerrainMgr.CanonicalBuildPosition(d, p, 0);
+                if (d is Layout::nano && Bad(p)) continue;
                 if ((fusionAt.x >= 0.0f && MapHelpers::SqDist(p, fusionAt) < 160.0f * 160.0f) || (afusAt.x >= 0.0f && MapHelpers::SqDist(p, afusAt) < 160.0f * 160.0f)) continue;
                 if (!aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance())) continue;
                 for (uint i = 0; i < zones.length(); ++i) {
@@ -576,6 +578,7 @@ namespace ReactorRecovery {
         if (clearTask !is null && !clearTask.IsDead() && next == TURRETS) aiBuilderMgr.AbortTask(clearTask);   // the fusion's ground
         if (next != AFUS) { @clearTask = null; clearFrame = 0; clears = 0; }
         if (next != AFUS) { DropGround(); badGround.resize(0); }
+        standBy.resize(0);
         Log(why);
         Holds();
     }
@@ -696,6 +699,7 @@ namespace ReactorRecovery {
         }
         if (groundSlot < 0) return false;
         ground = aiTerrainMgr.GetReservationPos(groundSlot);
+        PlanLane(u.GetPos(ai.frame));
         CountTurrets();
         Log("the advanced fusion's ground: " + how + " at " + int(ground.x) + "," + int(ground.z) + ", " + turretsHere + " turrets already in reach");
         return true;
@@ -705,7 +709,44 @@ namespace ReactorRecovery {
             if (turretTasks[i] is null || turretTasks[i].IsDead()) { turretTasks.removeAt(i); turretSince.removeAt(i); }
         return int(turretTasks.length());
     }
+    // The way in: a lane from the ground outwards that gets no turret. Turrets stand wall to wall, and a closed ring kept
+    // every T2 constructor from the advanced fusion (8v8 headless 12-31, three games of four).
+    AIFloat3 laneDir(0.0f, 0.0f, 0.0f);
+    bool InLane(const AIFloat3 &in p) {
+        if (ground.x < 0.0f || laneDir.x * laneDir.x + laneDir.z * laneDir.z < 0.5f) return false;
+        const float dx = p.x - ground.x, dz = p.z - ground.z;
+        const float along = dx * laneDir.x + dz * laneDir.z, side = dx * laneDir.z - dz * laneDir.x;
+        return along > 0.0f && side < 60.0f && side > -60.0f;
+    }
+    void PlanLane(const AIFloat3 &in from) {
+        laneDir = AIFloat3(0.0f, 0.0f, 0.0f);
+        const float reach = Layout::nano is null ? 400.0f : Layout::nano.GetBuildDistance() + 60.0f;
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        array<AIFloat3> at; array<float> half;
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ s = ai.GetTeamUnit(ids[i]);
+            if (s is null || s.circuitDef is null || s.circuitDef.IsMobile()) continue;
+            const AIFloat3 q = s.GetPos(ai.frame);
+            if (q.distance2D(ground) > reach + 100.0f) continue;
+            at.insertLast(q); half.insertLast(s.circuitDef is Layout::nano ? 48.0f : 84.0f);
+        }
+        float best = 1.0e30f; int blocks = 0;
+        for (int k = 0; k < 16; ++k) {
+            const float a = 6.2831853f * float(k) / 16.0f, cx = cos(a), cz = sin(a);
+            const AIFloat3 end(ground.x + cx * reach, 0.0f, ground.z + cz * reach);
+            if (end.x < 64.0f || end.z < 64.0f || end.x > float(aiTerrainMgr.GetTerrainWidth()) - 64.0f || end.z > float(aiTerrainMgr.GetTerrainHeight()) - 64.0f) continue;
+            int n = 0;
+            for (uint i = 0; i < at.length(); ++i) {
+                const float dx = at[i].x - ground.x, dz = at[i].z - ground.z, along = dx * cx + dz * cz, side = dx * cz - dz * cx;
+                if (along > 0.0f && along < reach && side < half[i] && side > -half[i]) ++n;
+            }
+            const float cost = 10000.0f * float(n) + end.distance2D(from);
+            if (cost < best) { best = cost; blocks = n; laneDir = AIFloat3(cx, 0.0f, cz); }
+        }
+        Log("the way to the advanced fusion's ground stays free of turrets towards " + int(ground.x + laneDir.x * reach) + "," + int(ground.z + laneDir.z * reach) + ", " + blocks + " structures in it");
+    }
     bool Bad(const AIFloat3 &in p) {
+        if (InLane(p)) return true;
         for (uint i = 0; i < badGround.length(); ++i) if (badGround[i].distance2D(p) < 40.0f) return true;
         return false;
     }
@@ -763,7 +804,7 @@ namespace ReactorRecovery {
         for (uint i = 0; i < Layout::overflowSupportGroups.length(); ++i) groups.insertLast(Layout::overflowSupportGroups[i]);
         // Nearest to the reactor first, then to four points round it: one bad slot must not hide those behind it
         // (headless 12-30: 10 turrets stood, the free slots were never asked for).
-        for (int k = 0; k < (badGround.length() == 0 ? 1 : 5); ++k) {
+        for (int k = 0; k < (badGround.length() == 0 && ground.x < 0.0f ? 1 : 5); ++k) {
             const AIFloat3 from(at.x + (k == 1 ? 200.0f : k == 2 ? -200.0f : 0.0f), 0.0f, at.z + (k == 3 ? 200.0f : k == 4 ? -200.0f : 0.0f));
             for (uint i = 0; i < groups.length(); ++i) {
                 const int s = SupportSites::Nearest(u, Layout::nano, groups[i], from);
@@ -777,6 +818,13 @@ namespace ReactorRecovery {
         IBuilderTask@ b = cast<IBuilderTask>(u.task);
         if (b !is null && !b.IsDead() && b.target is f) return u.task;
         return aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::HIGH, f, 60 * SECOND));
+    }
+    // With enough energy for no more solars the free T1 constructors help the T2 plant (8v8 headless 12-31: one air
+    // constructor had it at 37 % after 5 minutes, two others stood idle beside 8,000 energy).
+    IUnitTask@ HelpPlant(CCircuitUnit@ u) {
+        IBuilderTask@ b = cast<IBuilderTask>(plantTask);
+        if (phase != FUSION || b is null || b.IsDead() || b.target is null || b.target.GetBuildProgress() >= 1.0f || Starved()) return null;
+        return HelpFrame(u, b.target);
     }
     IUnitTask@ BlockTurret(CCircuitUnit@ u) {   // its own order passes the hold on turrets
         HoldTurretOrders(false);
@@ -807,6 +855,8 @@ namespace ReactorRecovery {
         }
         if (t is null && ai.frame >= freeRetry) {
             @t = OrderFree(u, Task::BuildType::NANO, nano, at, 112.0f, nano.GetBuildDistance() - 40.0f);
+            // the free lane costs planned slots: the open cells of our own layout make up for them (headless 12-31: 11 of 16)
+            if (t is null) @t = OrderInZone(u, Task::BuildType::NANO, nano, at, 112.0f, nano.GetBuildDistance() - 40.0f);
             if (t is null) { freeRetry = ai.frame + 5 * SECOND; if (noSlotSince < 0) noSlotSince = ai.frame; }
         }
         if (t !is null) { turretTasks.insertLast(t); turretSince.insertLast(ai.frame); turretSlotFrame = ai.frame; noSlotSince = -1; }
@@ -882,6 +932,31 @@ namespace ReactorRecovery {
         if (clearTask !is null) ++clears;
         if (clearTask !is null) Log("clearing the " + d.GetName() + " ground at " + int(at.x) + "," + int(at.z));
         return clearTask;
+    }
+    // Two land T2 constructors wait at the advanced fusion's ground while its turrets go up: the block can close the way
+    // to it (8v8 headless 12-31: all four stood north of the 16 turrets and never reached it in 180 s).
+    array<Id> standBy;
+    dictionary standMove;   // id -> frame of its last move order
+    IUnitTask@ StandBy(CCircuitUnit@ u) {
+        CCircuitDef@ d = ai.GetCircuitDef(AfusName());
+        if (ground.x < 0.0f || d is null || u.circuitDef.IsAbleToFly() || !u.circuitDef.CanBuild(d)) return null;
+        for (int i = int(standBy.length()) - 1; i >= 0; --i) if (ai.GetTeamUnit(standBy[i]) is null) standBy.removeAt(i);
+        if (standBy.find(u.id) < 0) {
+            if (standBy.length() >= 2) return null;
+            standBy.insertLast(u.id);
+            Log(u.circuitDef.GetName() + " " + u.id + " waits at the advanced fusion's ground, " + int(u.GetPos(ai.frame).distance2D(ground)) + " away");
+        }
+        // in the lane, where no turret pushes them off
+        const float stand = AiMin(110.0f, 0.8f * u.circuitDef.GetBuildDistance());
+        const AIFloat3 spot(ground.x + laneDir.x * stand, 0.0f, ground.z + laneDir.z * stand);
+        IUnitTask@ t = aiBuilderMgr.Enqueue(TaskB::Wait(2 * SECOND));
+        int last = -100000;
+        standMove.get("" + u.id, last);
+        if (u.GetPos(ai.frame).distance2D(spot) > 48.0f && ai.frame - last >= 6 * SECOND) {
+            standMove.set("" + u.id, ai.frame);
+            u.CmdMoveTo(spot);
+        }
+        return t;
     }
     void ClearCrew() {   // up to 6 constructors with nothing to build
         if ((ai.frame / SECOND) % 3 != 0) return;
@@ -982,7 +1057,8 @@ namespace ReactorRecovery {
             if (TechBuild::KeepCurrent(u) !is null && !LeavesFrame(u)) return null;
             if (phase == TURRETS) return BlockTurret(u);
             IUnitTask@ p = PlantWork(u);
-            return p !is null ? p : SolarWork(u);
+            if (p is null) @p = SolarWork(u);
+            return p !is null ? p : HelpPlant(u);
         }
         IBuilderTask@ cur = cast<IBuilderTask>(u.task);
         if (cur !is null && !cur.IsDead()) {
@@ -995,7 +1071,9 @@ namespace ReactorRecovery {
         if (phase == TURRETS) {   // it cannot build the turret itself
             CCircuitUnit@ f = Layout::nano is null ? null : aiBuilderMgr.FindUnfinishedNear(Site(), Layout::nano.GetBuildDistance(), Layout::nano);
             IUnitTask@ clear = ClearWork(u);
-            return clear !is null ? clear : HelpFrame(u, f);
+            if (clear !is null) return clear;
+            IUnitTask@ stand = StandBy(u);
+            return stand !is null ? stand : HelpFrame(u, f);
         }
         if (TechBuild::FinishedOf(fus.GetName()) > 0) return null;   // it stands: Tick moves on within a second
         IUnitTask@ t = TechBuild::AssistNearestOf(u, fus.GetName());
