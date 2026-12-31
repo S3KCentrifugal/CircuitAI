@@ -307,6 +307,11 @@ namespace AirMath {
         const int whole = int(want);
         return whole + (float(whole) < want ? One : Zero);
     }
+    // Fighters that join a wave so that `share` of the living ones are out, at least `share` of those at home.
+    int EscortShare(int alive, int escorting, int home, float share) {
+        const int all = ShareCount(alive, share) - (escorting > 0 ? escorting : 0), least = ShareCount(home, share);
+        return all > home ? home : (all > least ? all : least);
+    }
     int WaveTarget(int wave, int first, int increment, int maximumCount, int held,
         float seconds, float rawRate, float metal, float energy, float metalCost, float energyCost)
     {

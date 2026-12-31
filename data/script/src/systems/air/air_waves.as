@@ -211,12 +211,14 @@ namespace AirWaves {
         const int want = FightersFor(bombers);
         return AirSteady::Enabled() ? AiMin(want, Global::RoleSettings::Air::WaveEscortFloor) : want;
     }
-    // Fighters an offensive wave takes along (owner 2026-12-31: at least 75% of those at home).
+    // Fighters an offensive wave takes along (owner 2026-12-31: at least 75%): of all fighters alive, those out
+    // with earlier waves counted, and never less than that share of the ones at home. The transport hunters
+    // (DropInterceptFighters) and the pickets are not at home, so on a small force every fighter at home goes.
     int EscortLimit(int bombers)
     {
         const int want = FightersFor(bombers);
-        return AirSteady::Enabled() ? AiMax(want, AirMath::ShareCount(int(AirOperations::AvailableFighters(false, false)),
-            Global::RoleSettings::Air::WaveFighterShare)) : want;
+        return AirSteady::Enabled() ? AiMax(want, AirMath::EscortShare(AirSteady::AliveFighters(), int(AirOperations::escorts.getSize()),
+            int(AirOperations::AvailableFighters(false, false)), Global::RoleSettings::Air::WaveFighterShare)) : want;
     }
     int FightersFor(int bombers)
     {

@@ -245,3 +245,4 @@ void test_wave_interval_falls_with_income() { Check(AirMath::WaveInterval(20,120
 void test_wave_interval_bad_range_stays_slow() { Check(AirMath::WaveInterval(300,120,60,500,75)==120 && AirMath::WaveInterval(300,60,120,75,500)==60); }
 void test_steady_wave_size() { Check(AirMath::SteadyWaveSize(0,8,.5f)==0 && AirMath::SteadyWaveSize(5,8,.5f)==5 && AirMath::SteadyWaveSize(10,8,.5f)==8 && AirMath::SteadyWaveSize(40,8,.5f)==20); }
 void test_escort_share_rounds_up() { Check(AirMath::ShareCount(10,.75f)==8 && AirMath::ShareCount(4,.75f)==3 && AirMath::ShareCount(1,.75f)==1 && AirMath::ShareCount(0,.75f)==0); }
+void test_escort_share_of_all_living_fighters() { Check(AirMath::EscortShare(36,0,26,.75f)==26 && AirMath::EscortShare(60,0,50,.75f)==45 && AirMath::EscortShare(60,30,20,.75f)==15 && AirMath::EscortShare(16,0,6,.75f)==6 && AirMath::EscortShare(0,0,0,.75f)==0); }
