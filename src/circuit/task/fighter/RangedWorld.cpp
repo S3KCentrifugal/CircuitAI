@@ -452,17 +452,14 @@ void CRangedWorld::Nearby(const AIFloat3& pos,float radius,std::vector<int>& res
 }
 void CRangedWorld::UpdateWallFire(CCircuitUnit* unit,const AIFloat3& pos,float range,int frame)
 {
-    static constexpr float WALL_PUSH=400.f, WALL_STILL=40.f;
+    static constexpr float WALL_NEAR=100.f, WALL_STILL=40.f;
     static constexpr int WALL_IDLE_FRAMES=FRAMES_PER_SEC*6;
     CCircuitDef* def=unit->GetCircuitDef();
-    if(def->GetFireState()!=CCircuitDef::FireType::NEUTRAL || range<=0.f) return;   // never fires at walls by itself
     auto& w=unit->wallFire;
     if(w.still<0 || w.anchor.SqDistance2D(pos)>WALL_STILL*WALL_STILL) { w.anchor=pos; w.still=frame; }
-    if(frame<w.next) return;
-    w.next=frame+8;
-    bool hold=false;
-    if(frame-w.still<WALL_IDLE_FRAMES) {
-        const float reach=range+WALL_PUSH;
+    bool hold=frame-w.still<WALL_IDLE_FRAMES;
+    if(!hold) {
+        const float reach=range+WALL_NEAR;
         const auto real=[&](const Contact& c) {
             return c.def!=nullptr && !c.def->IsWall() && !c.def->IsAbleToFly() && !c.airDot && c.pos.y>=-20.f
                 && (c.def->GetCategory()&def->GetTargetCategory())!=0 && pos.SqDistance2D(c.pos)<=reach*reach;

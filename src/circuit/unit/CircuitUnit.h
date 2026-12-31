@@ -262,8 +262,8 @@ public:
 	// Owner 2026-12-31 (dragon's teeth as a lightning rod): a gun going in on a real target keeps its shot for it.
 	// true: a fire-at-neutral hull is held at plain fire at will, so the engine leaves walls alone; false: back to it.
 	void HoldWallFire(bool hold);
-	struct WallFire { springai::AIFloat3 anchor; int still = -100000, next = -100000; };
-	WallFire wallFire;   // CRangedWorld::UpdateWallFire: where the gun has stood since, next check
+	struct WallFire { springai::AIFloat3 anchor; int still = -100000; };
+	WallFire wallFire;   // CRangedWorld::UpdateWallFire: where the gun stands and since when
 	bool IsWallFireHeld() const { return wallHold; }
     void TrySetIdleMode(int mode); // 0 fly, 1 land; aircraft only
 	void CmdSetMoveState(CCircuitDef::MoveT state);

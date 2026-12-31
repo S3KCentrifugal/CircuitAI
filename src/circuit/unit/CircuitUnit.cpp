@@ -1028,12 +1028,7 @@ void CCircuitUnit::CmdSetFireState(CCircuitDef::FireT state)
 	if ((state == CCircuitDef::FireType::OPEN) && (circuitDef->GetFireState() == CCircuitDef::FireType::NEUTRAL)) {
 		state = CCircuitDef::FireType::NEUTRAL;
 	}
-	// The hold is renewed by every fire decision (UpdateWallFire); once the unit's task no longer makes them, the next
-	// open-fire order lifts it.
-	if (wallHold && (state == CCircuitDef::FireType::NEUTRAL)) {
-		if (manager->GetCircuit()->GetLastFrame() <= wallFire.next + FRAMES_PER_SEC * 3) state = CCircuitDef::FireType::OPEN;
-		else wallHold = false;
-	}
+	if (wallHold && (state == CCircuitDef::FireType::NEUTRAL)) state = CCircuitDef::FireType::OPEN;
 	if (RepeatState(sentFire, sentFireFrame, state)) return;
 	unit->SetFireState(state);
 }
