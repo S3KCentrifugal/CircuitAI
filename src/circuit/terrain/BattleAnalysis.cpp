@@ -21,6 +21,7 @@
 #include "spring/SpringMap.h"
 #include "spring/SpringCallback.h"
 #include "unit/ally/AllyUnit.h"
+#include "task/fighter/AirWaveTask.h"
 
 #include "UnitDef.h"
 #include "WeaponDef.h"
@@ -1031,7 +1032,8 @@ void CBattleAnalysis::Update(int frame)
             const float hazardRange = e->IsBeingBuilt() ? 0.f : std::max(
                 d->HasSurfToLand() ? d->GetMaxRange(CCircuitDef::RangeType::LAND) : 0.f,
                 (!d->IsMobile() && d->IsAbleToReclaim()) ? d->GetBuildDistance() : 0.f);
-            groundContacts.push_back({e->GetPos(), m, economy, e->GetId(), d->GetId(), kind, hazardRange, e->IsInLOS()});
+            groundContacts.push_back({e->GetPos(), m, economy, e->GetId(), d->GetId(), kind, hazardRange, e->IsInLOS(),
+                (e->GetHealth() > 0.f) ? e->GetHealth() : d->GetHealth()});
         }
         // Owner 2026-10-27: an identified structure out of radar and LOS whose
         // spot has not been seen empty (HostileInLOS/PeaceInLOS set HIDDEN then).
@@ -1356,6 +1358,16 @@ bool CBattleAnalysis::InAirSpotterSight(const AIFloat3& pos) const
 
 float CBattleAnalysis::GetGroundContactCost(int i) const {
     return i >= 0 && i < int(groundContacts.size()) ? groundContacts[i].cost : 0.f;
+}
+float CBattleAnalysis::GetGroundContactHealth(int i) const {
+    return i >= 0 && i < int(groundContacts.size()) ? groundContacts[i].health : 0.f;
+}
+float CBattleAnalysis::BombLoad(const CCircuitDef* aircraft)
+{
+    if (aircraft == nullptr) return 0.f;
+    const auto found = bombLoads.find(aircraft->GetId());
+    if (found != bombLoads.end()) return found->second;
+    return bombLoads[aircraft->GetId()] = CAirWaveTask::LoadedAlpha(circuit, circuit->GetCircuitDef(aircraft->GetId()));
 }
 bool CBattleAnalysis::IsGroundContactEconomy(int i) const {
     return i >= 0 && i < int(groundContacts.size()) && groundContacts[i].economy;

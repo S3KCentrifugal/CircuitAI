@@ -22,6 +22,7 @@
 #include "spring/SpringUnit.h"
 #include "spring/SpringMap.h"
 #include "task/RetreatTask.h"
+#include "util/PerfOptions.h"
 #include "util/Utils.h"
 
 #include "AISCommands.h"
@@ -115,11 +116,20 @@ void CRouteTask::RemoveAssignee(CCircuitUnit* unit)
     movesLeft.erase(unit);
     windowEnd.erase(unit);
     echoPending.erase(unit);
+    airIssued.erase(unit);
+    airPending.erase(std::remove(airPending.begin(), airPending.end(), unit), airPending.end());
     issueTrace.erase(unit);
     stalls.erase(unit);
     lastSkip.erase(unit);
     if (holdPosition) unit->TrySetMoveState(unit->GetCircuitDef()->GetMoveState());
     if (ManagedControl() && hadAssignee && units.empty()) manager->AbortTask(this);
+}
+
+bool CRouteTask::ForgetUnit(CCircuitUnit* unit)
+{
+	airIssued.erase(unit);
+	airPending.erase(std::remove(airPending.begin(), airPending.end(), unit), airPending.end());
+	return IFighterTask::ForgetUnit(unit);
 }
 
 void CRouteTask::SetLanes(int count, float spacing, float endSpread)
@@ -278,8 +288,12 @@ void CRouteTask::Start(CCircuitUnit* unit)
 
 void CRouteTask::Update()
 {
-	const bool changed = dirty;
+	bool changed = dirty;
 	dirty = false;
+	if (changed && airControl && perfopt::On(manager->GetCircuit()->GetTeamId(), perfopt::AIR_ORDERS)) {
+		QueueAirOrders();
+		changed = false;
+	}
 	// The route changed, which means the destination changed: send everything
 	// already in the air straight at the new one. Re-running the new lane from
 	// its nearest waypoint would walk units backwards to pick the lane up,
@@ -424,6 +438,57 @@ void CRouteTask::Update()
 		else if (preserveWaypoints) IssueRoute(unit, NearestAheadIndex(unit));
 		else IssueDirect(unit);
 	}
+}
+
+void CRouteTask::QueueAirOrders()
+{
+	constexpr size_t SPREAD_FRAMES = 15;  // the whole group has its order within half a second
+	constexpr size_t MIN_PER_FRAME = 4;
+	CCircuitAI* circuit = manager->GetCircuit();
+	const int frame = circuit->GetLastFrame();
+	CEnemyInfo* enemy = (airTarget >= 0) ? circuit->GetEnemyInfo(airTarget) : nullptr;
+	const AIFloat3 aim = (enemy != nullptr) ? enemy->GetPos() : (route.empty() ? AIFloat3() : route.back());
+	std::vector<std::pair<float, CCircuitUnit*>> order;
+	order.reserve(units.size());
+	for (CCircuitUnit* unit : units) {
+		order.emplace_back(unit->GetPos(frame).SqDistance2D(aim), unit);
+	}
+	std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+		return (a.first != b.first) ? (a.first > b.first) : (a.second->GetId() > b.second->GetId());
+	});
+	airPending.clear();
+	for (const auto& [sqDist, unit] : order) {
+		airPending.push_back(unit);
+	}
+	airPerFrame = std::max(MIN_PER_FRAME, (airPending.size() + SPREAD_FRAMES - 1) / SPREAD_FRAMES);
+	if (!airPending.empty()) {
+		circuit->GetMilitaryManager()->AddAirOrders(this);
+	}
+}
+
+bool CRouteTask::SendAirOrders()
+{
+	size_t left = airPerFrame;
+	while ((left > 0) && !airPending.empty() && !IsDead()) {
+		CCircuitUnit* unit = airPending.back();
+		airPending.pop_back();
+		if (engaging.count(unit) != 0) continue;  // Update resumes it with the present order
+		const auto sent = issuedVersion.find(unit);
+		if ((sent != issuedVersion.end()) && (sent->second == version)) continue;  // sent meanwhile
+		const auto issued = airIssued.find(unit);
+		if ((airTarget >= 0) && (issued != airIssued.end()) && (issued->second == airTarget)
+			&& manager->GetCircuit()->GetCallback()->Unit_HasCommands(unit->GetId()))
+		{
+			issuedVersion[unit] = version;  // only the route behind the attack changed
+			continue;
+		}
+		retryUnits.erase(unit);
+		if (patrol) IssueRoute(unit, 0);
+		else if (preserveWaypoints) IssueRoute(unit, NearestAheadIndex(unit));
+		else IssueDirect(unit);
+		--left;
+	}
+	return !airPending.empty() && !IsDead();
 }
 
 void CRouteTask::OnUnitIdle(CCircuitUnit* unit)
@@ -858,6 +923,7 @@ void CRouteTask::IssueRoute(CCircuitUnit* unit, unsigned int fromIdx)
             if (!issuing.insert(unit).second) return;
             TRY_UNIT(circuit, unit, unit->Attack(enemy, false, circuit->GetLastFrame() + FRAMES_PER_SEC * 3600, false);)
             issuing.erase(unit); issuedVersion[unit] = version; lastIssue[unit] = circuit->GetLastFrame();
+            airIssued[unit] = airTarget;
             return;
         }
     }
@@ -867,6 +933,7 @@ void CRouteTask::IssueRoute(CCircuitUnit* unit, unsigned int fromIdx)
 	}
 	CCircuitAI* circuit = manager->GetCircuit();
 	if (!issuing.insert(unit).second) return;
+	airIssued.erase(unit);
 	TraceIssue(unit,fromIdx,false);
 	lastIssue[unit]=circuit->GetLastFrame();
 	const int timeout = circuit->GetLastFrame() + FRAMES_PER_SEC * 600;

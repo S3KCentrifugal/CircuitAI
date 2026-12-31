@@ -22,6 +22,8 @@
 #include <vector>
 
 namespace circuit {
+
+class CCircuitAI;
 class CCircuitDef;
 
 class CAirWaveTask final: public IFighterTask {
@@ -197,6 +199,10 @@ private:
     void ReturnHome(const char* reason);
     bool AdvanceReturn(CCircuitUnit* unit, int frame, bool force = false);
     float StrikeAlpha(CCircuitDef* bomber);
+public:
+    // Damage of one loaded bomb run (or one sweep) of this aircraft; not cached.
+    static float LoadedAlpha(CCircuitAI* circuit, CCircuitDef* bomber);
+private:
     std::vector<springai::AIFloat3> PlanIngress(const springai::AIFloat3& from, const springai::AIFloat3& target, float& risk) const;
     float RouteLength(const springai::AIFloat3& from, const springai::AIFloat3& target) const;
 	CEnemyInfo* GetStrikeTarget() const;

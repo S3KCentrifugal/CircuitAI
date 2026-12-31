@@ -23,6 +23,7 @@
 #include "terrain/TerrainManager.h"
 #include "CircuitAI.h"
 #include "util/GameAttribute.h"
+#include "util/PerfOptions.h"
 #include "util/Utils.h"
 #include "util/Profiler.h"
 #include "json/json.h"
@@ -749,7 +750,8 @@ void CEconomyManager::Init()
 								interval, circuit->GetSkirmishAIId() + 1 + interval / 2 + 30 * FRAMES_PER_SEC);
 
 		scheduler->RunJobEvery(CScheduler::GameJob(&CEconomyManager::UpdateEconomy, this),
-								TEAM_SLOWUPDATE_RATE, circuit->GetSkirmishAIId());
+								TEAM_SLOWUPDATE_RATE,
+								perfopt::SecondSlot(circuit->GetTeamId(), circuit->GetSkirmishAIId(), TEAM_SLOWUPDATE_RATE));
 	};
 
 	circuit->GetSetupManager()->ExecOnFindStart(subinit);

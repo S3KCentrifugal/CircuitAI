@@ -141,6 +141,9 @@ CMilitaryManager::~CMilitaryManager()
 	if (debugGoalTask != nullptr) {
 		debugGoalTask->Release();  // our reference; the task list let go of its own
 	}
+	for (CRouteTask* task : airOrderTasks) {
+		task->Release();
+	}
 }
 
 void CMilitaryManager::InitHandlers()
@@ -1192,6 +1195,7 @@ void CMilitaryManager::InitMilitary()
             UpdateIdle();
         }), interval, offset + 0);
 		scheduler->RunJobEvery(CScheduler::GameJob(&CMilitaryManager::Update, this), 1/*interval / 2*/, offset + 1);
+		scheduler->RunJobEvery(CScheduler::GameJob(&CMilitaryManager::UpdateAirOrders, this), 1, offset + 1);
 		scheduler->RunJobEvery(CScheduler::GameJob(&CMilitaryManager::UpdateDefenceTasks, this), FRAMES_PER_SEC * 5, offset + 2);
 		scheduler->RunJobEvery(CScheduler::GameJob(&CMilitaryManager::UpdateSensorGuards, this), FRAMES_PER_SEC * 5, offset + 3);
 		scheduler->RunJobEvery(CScheduler::GameJob(&CMilitaryManager::UpdateDebugGoal, this), FRAMES_PER_SEC * 2, offset + 1);
@@ -2782,6 +2786,27 @@ int CMilitaryManager::GetEmpSalvoSize() const
 		}
 	}
 	return std::max(1, count);
+}
+
+void CMilitaryManager::AddAirOrders(CRouteTask* task)
+{
+	if (std::find(airOrderTasks.begin(), airOrderTasks.end(), task) == airOrderTasks.end()) {
+		task->AddRef();
+		airOrderTasks.push_back(task);
+	}
+}
+
+void CMilitaryManager::UpdateAirOrders()
+{
+	for (size_t i = 0; i < airOrderTasks.size(); ) {
+		CRouteTask* task = airOrderTasks[i];
+		if (task->SendAirOrders()) {
+			++i;
+		} else {
+			airOrderTasks.erase(airOrderTasks.begin() + i);
+			task->Release();
+		}
+	}
 }
 
 /*

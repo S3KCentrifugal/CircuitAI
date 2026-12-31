@@ -235,12 +235,19 @@ float CAirWaveTask::StrikeAlpha(CCircuitDef* bomber)
     if (bomber == nullptr) return 0.f;
     const auto found = strikeAlpha.find(bomber->GetId());
     if (found != strikeAlpha.end()) return found->second;
+    const float alpha = LoadedAlpha(manager->GetCircuit(), bomber);
+    strikeAlpha[bomber->GetId()] = alpha;
+    return alpha;
+}
+
+float CAirWaveTask::LoadedAlpha(CCircuitAI* circuit, CCircuitDef* bomber)
+{
     float alpha = 0.f;
     // Representative weapons can be zero-damage targeting/sound mounts.
     // Inspect loaded mounts locally; do not change shared/static classification.
     for (WeaponMount* mount : bomber->GetDef()->GetWeaponMounts()) {
         WeaponDef* wd = mount->GetWeaponDef();
-        CWeaponDef* weapon = manager->GetCircuit()->GetWeaponDef(wd->GetWeaponDefId());
+        CWeaponDef* weapon = circuit->GetWeaponDef(wd->GetWeaponDefId());
         const auto& params = wd->GetCustomParams();
         if (weapon != nullptr && !weapon->IsParalyzer() && weapon->GetDamage() > 0.f
             && !params.count("bogus") && !params.count("fake_weapon")) {
@@ -258,7 +265,6 @@ float CAirWaveTask::StrikeAlpha(CCircuitDef* bomber)
         delete wd;
         delete mount;
     }
-    strikeAlpha[bomber->GetId()] = alpha;
     return alpha;
 }
 

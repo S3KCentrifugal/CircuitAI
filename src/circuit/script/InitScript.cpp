@@ -42,6 +42,7 @@
 #include "util/MaskHandler.h"
 #include "util/ExtAS.h"
 #include "util/Utils.h"
+#include "util/PerfOptions.h"
 #include "util/Performance.h"
 #include <algorithm>
 #include <climits>
@@ -1383,6 +1384,8 @@ void CInitScript::RegisterCore()
 //		.function("void AiLog(const string& in)", &CInitScript::Log, asbind20::auxiliary(this));
 	r = engine->RegisterGlobalFunction("void AiLog(const string& in)", asMETHOD(CInitScript, Log), asCALL_THISCALL_ASGLOBAL, this); ASSERT(r >= 0);
 	r = engine->RegisterGlobalProperty("const bool AiPerfEnabled", const_cast<bool*>(&performance::enabled)); ASSERT(r >= 0);
+	// Late-game performance changes: is item N on for this team (util/PerfOptions.h)
+	r = engine->RegisterGlobalFunction("bool AiPerfItem(int)", asMETHOD(CInitScript, PerfItem), asCALL_THISCALL_ASGLOBAL, this); ASSERT(r >= 0);
 	r = engine->RegisterGlobalFunction("void AiPerfBegin(int)", asMETHOD(CInitScript, PerfBegin), asCALL_THISCALL_ASGLOBAL, this); ASSERT(r >= 0);
 	r = engine->RegisterGlobalFunction("void AiPerfEnd(int)", asMETHOD(CInitScript, PerfEnd), asCALL_THISCALL_ASGLOBAL, this); ASSERT(r >= 0);
 	r = engine->RegisterGlobalFunction("void AiPerfBeginLabel(const string &in)", asMETHOD(CInitScript, PerfBeginLabel), asCALL_THISCALL_ASGLOBAL, this); ASSERT(r >= 0);
@@ -1862,6 +1865,8 @@ void CInitScript::RegisterMgr()
     r = engine->RegisterObjectMethod("CBattleAnalysis", "int GetGroundContactDefId(int) const", asMETHOD(CBattleAnalysis, GetGroundContactDefId), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "AIFloat3 GetGroundContactPos(int) const", asMETHOD(CBattleAnalysis, GetGroundContactPos), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "float GetGroundContactCost(int) const", asMETHOD(CBattleAnalysis, GetGroundContactCost), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CBattleAnalysis", "float GetGroundContactHealth(int) const", asMETHOD(CBattleAnalysis, GetGroundContactHealth), asCALL_THISCALL); ASSERT(r >= 0);
+    r = engine->RegisterObjectMethod("CBattleAnalysis", "float BombLoad(const CCircuitDef@)", asMETHOD(CBattleAnalysis, BombLoad), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "bool IsGroundContactEconomy(int) const", asMETHOD(CBattleAnalysis, IsGroundContactEconomy), asCALL_THISCALL); ASSERT(r >= 0);
     r = engine->RegisterObjectMethod("CBattleAnalysis", "bool IsGroundContactInLos(int) const", asMETHOD(CBattleAnalysis, IsGroundContactInLos), asCALL_THISCALL); ASSERT(r >= 0);
     // D-296 scout raids: economy kind flags, observed ground hazard, raid route.
@@ -2373,6 +2378,7 @@ CMaskHandler::TypeMask CInitScript::AddRole(const std::string& name, int actAsRo
 void CInitScript::PerfBegin(int phase) const { performance::Begin(circuit, phase); }
 void CInitScript::PerfEnd(int phase) const { performance::End(circuit, phase); }
 void CInitScript::PerfBeginLabel(const std::string& label) const { performance::BeginLabel(circuit, label); }
+bool CInitScript::PerfItem(int item) const { return perfopt::On(circuit->GetTeamId(), item); }
 void CInitScript::PerfEndLabel() const { performance::EndLabel(circuit); }
 
 float CInitScript::TrueReach(CCircuitUnit* unit, const AIFloat3& to) const

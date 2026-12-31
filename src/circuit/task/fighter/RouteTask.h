@@ -32,9 +32,15 @@ public:
 	virtual bool CanAssignTo(CCircuitUnit* unit) const override;
 	virtual void AssignTo(CCircuitUnit* unit) override;
 	virtual void RemoveAssignee(CCircuitUnit* unit) override;
+	virtual bool ForgetUnit(CCircuitUnit* unit) override;
 
 	virtual void Start(CCircuitUnit* unit) override;
 	virtual void Update() override;
+	// Late-game load: a changed air target or route is sent to the group a few units per frame
+	// (nearest to the new target first) instead of to all of it in one frame, and never to a unit
+	// that already has that attack order. CMilitaryManager::UpdateAirOrders calls this once a frame
+	// while it returns true.
+	bool SendAirOrders();
 
 	virtual void OnUnitIdle(CCircuitUnit* unit) override;
 	virtual void OnUnitDamaged(CCircuitUnit* unit, CEnemyInfo* attacker) override;
@@ -227,6 +233,10 @@ private:
     void TraceIssue(CCircuitUnit* unit, unsigned int fromIndex, bool direct);
     bool ManagedControl() const { return airControl || seaControl; }
     bool hadAssignee = false;
+    void QueueAirOrders();
+    std::vector<CCircuitUnit*> airPending;    // still to be sent the present order, last one first
+    size_t airPerFrame = 0;
+    std::map<CCircuitUnit*, int> airIssued;   // unit -> target of the attack order it was last sent
     int airTarget = -1;
     int seaTarget = -1;
     bool navalTarget = false;

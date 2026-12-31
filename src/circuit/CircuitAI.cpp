@@ -39,6 +39,7 @@
 #include "unit/CircuitUnit.h"
 #include "unit/enemy/EnemyUnit.h"
 #include "util/GameAttribute.h"
+#include "util/PerfOptions.h"
 #include "util/Utils.h"
 #include "util/Performance.h"
 #include "angelscript/include/angelscript.h"
@@ -980,7 +981,7 @@ int CCircuitAI::Update(int frame)
 	}
 
 	scheduler->ProcessJobs(frame);
-	if (frame % TEAM_SLOWUPDATE_RATE == skirmishAIId) {
+	if (frame % TEAM_SLOWUPDATE_RATE == perfopt::SecondSlot(teamId, skirmishAIId, TEAM_SLOWUPDATE_RATE)) {
 		// NOTE: Probably should be last in ProcessJobs queue, after all income updates if it was in the same frame.
 		//       Hence it is not:
 		// scheduler->RunJobEvery(CScheduler::GameJob(&CInitScript::Update, script), TEAM_SLOWUPDATE_RATE, skirmishAIId);

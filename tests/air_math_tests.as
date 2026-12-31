@@ -3,6 +3,19 @@ void test_bomber_support_base_precedes_expensive_front_target() { Check(AirMath:
 void test_bomber_support_front_cannot_preempt_base() { Check(!AirMath::PreferBomberSupport(false,6000,true,100)); }
 void test_bomber_support_higher_cost_preempts_incumbent() { Check(AirMath::PreferBomberSupport(false,101,false,100)); }
 void test_bomber_support_equal_cost_retains_order() { Check(!AirMath::PreferBomberSupport(true,100,true,100)); }
+void test_bomber_support_keeps_target_for_slightly_better_one() { Check(AirMath::KeepBomberSupport(false,400,false,700,2)); }
+void test_bomber_support_switches_for_much_better_target() { Check(!AirMath::KeepBomberSupport(false,400,false,800,2)); }
+void test_bomber_support_base_intruder_takes_bombers_off_the_front() { Check(!AirMath::KeepBomberSupport(false,6000,true,200,2)); }
+void test_bomber_support_base_target_kept_over_front_target() { Check(AirMath::KeepBomberSupport(true,200,false,6000,2)); }
+void test_bomber_support_factor_below_one_still_needs_more_cost() { Check(AirMath::KeepBomberSupport(false,400,false,399,0)); }
+void test_bomber_support_damage_covers_misses() { Check(AirMath::BomberSupportDamage(1000,2,.4f)==5000); }
+void test_bomber_support_damage_unknown_health() { Check(AirMath::BomberSupportDamage(0,2,.4f)==0 && AirMath::BomberSupportDamage(1000,2,0)==0); }
+void test_bomber_support_enough_needs_damage_and_minimum() {
+    Check(AirMath::BomberSupportEnough(4,5000,5000,4));
+    Check(!AirMath::BomberSupportEnough(3,5000,5000,4));
+    Check(!AirMath::BomberSupportEnough(9,4999,5000,4));
+}
+void test_bomber_support_unknown_need_never_limits() { Check(!AirMath::BomberSupportEnough(100,1.0e9f,0,4)); }
 void test_t1_opening_waits_for_completed_crew() { Check(!AirMath::T1OpeningReady(2,3,2,2,false)); }
 void test_t1_opening_waits_for_completed_support() { Check(!AirMath::T1OpeningReady(3,3,1,2,false)); }
 void test_t1_opening_defers_energy_recovery() { Check(!AirMath::T1OpeningReady(3,3,2,2,true)); }

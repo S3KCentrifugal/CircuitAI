@@ -54,6 +54,21 @@ namespace AirMath {
     bool PreferBomberSupport(bool inBase, float cost, bool selectedBase, float selectedCost) {
         return inBase != selectedBase ? inBase : cost > selectedCost;
     }
+    // The bombers stay on the target they have. Only an enemy in the base (while theirs is
+    // not) or one worth `factor` times as much takes them off it.
+    bool KeepBomberSupport(bool targetBase, float targetCost, bool candidateBase, float candidateCost, float factor) {
+        if (targetBase != candidateBase) return targetBase;
+        return !Valid(candidateCost) || candidateCost < targetCost * (factor > UnitValue ? factor : UnitValue);
+    }
+    // Bomb damage to send: the target's health with a margin, over the share of a load that hits.
+    float BomberSupportDamage(float health, float margin, float hitShare) {
+        if (!Valid(health) || health <= Zero || !Valid(hitShare) || hitShare <= Zero) return Zero;
+        return health * (Valid(margin) && margin > UnitValue ? margin : UnitValue) / hitShare;
+    }
+    // Enough bombers are on the target. An unknown need never limits them.
+    bool BomberSupportEnough(int count, float damage, float need, int minimum) {
+        return need > Zero && count >= minimum && damage >= need;
+    }
     // Dedicated AA avoids promoting every tank whose ground weapon can shoot up.
     // Mobile AA includes advanced AA bots regardless of tier; the configurable
     // metal ceiling applies only to static AA. Disable priority without changing

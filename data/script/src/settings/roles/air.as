@@ -594,6 +594,15 @@ int FusionsBeforeAfus = 2;
             bool BomberSupportEnabled = true;
             array<string> BomberSupportDefinitions = {"armthund", "armsb", "armpnix", "corshad", "corsb", "corhurc", "legspbomber", "legphoenix"};
             float BomberSupportMaxThreat = 1500.0f; // existing strike threat scale
+            // Late-game load (12-30): 100-145 bombers changed target every second, down to single
+            // 43-metal units. They keep a target until it is gone or a much better one shows up.
+            float BomberSupportMinMetal = 200.0f;     // a target, with the enemies around it, is worth at least this
+            float BomberSupportGroupRadius = 250.0f;  // how far "around it" reaches
+            float BomberSupportSwitchFactor = 2.0f;   // a new target must cost this many times the present one
+            int BomberSupportHoldSeconds = 2;         // out of sight or no target this long before the group is let go
+            float BomberSupportDamageMargin = 2.0f;   // bombs sent per health point (losses and misses on top of StrikePassFraction)
+            int BomberSupportMinBombers = 4;
+            float BomberSupportReleaseFactor = 1.5f;  // on a new target, bombers beyond this many times its need go home
             array<string> BomberSupportSpotters = {"armkam", "armsaber", "armbrawl", "armblade", "armdfly",
                 "corbw", "corcut", "corape", "corcrwh", "legmos", "legspsurfacegunship", "legspcarrier", "legfort", "legstronghold"};
 

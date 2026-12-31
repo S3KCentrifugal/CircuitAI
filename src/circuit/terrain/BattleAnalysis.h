@@ -269,6 +269,8 @@ public:
     int GetGroundContactDefId(int index) const;
     springai::AIFloat3 GetGroundContactPos(int index) const;
     float GetGroundContactCost(int index) const;
+    float GetGroundContactHealth(int index) const;  // last seen health, full health when unknown
+    float BombLoad(const CCircuitDef* aircraft);    // damage of one loaded run, cached per def
     bool IsGroundContactEconomy(int index) const;
     bool IsGroundContactInLos(int index) const;
     // D-296: economy kind flags of a ground contact (static only), O(1).
@@ -473,8 +475,9 @@ private:
 	};
 	std::vector<AirContact> airContacts;
     struct GroundContact { springai::AIFloat3 pos; float cost; bool economy; int id; int defId;
-        int kind = 0; float hazardRange = 0.f; bool inLos = false; }; // D-296: ContactKind flags; LAND reach when armed
+        int kind = 0; float hazardRange = 0.f; bool inLos = false; float health = 0.f; }; // D-296: ContactKind flags; LAND reach when armed
     std::vector<GroundContact> groundContacts;
+    std::unordered_map<int, float> bombLoads;
     struct Ghost { springai::AIFloat3 pos; int defId; };
     std::vector<Ghost> ghosts;
     std::unordered_map<int, float> airSpotterSight;

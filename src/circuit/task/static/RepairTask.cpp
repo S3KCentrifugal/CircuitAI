@@ -11,11 +11,14 @@
 #include "module/FactoryManager.h"
 #include "unit/action/DGunAction.h"
 #include "CircuitAI.h"
+#include "util/PerfOptions.h"
 #include "util/Utils.h"
 
 #include "spring/SpringCallback.h"
+#include "spring/SpringUnit.h"
 
 #include "AISCommands.h"
+#include "Sim/Units/CommandAI/Command.h"
 #include "Log.h"
 #include "Feature.h"
 
@@ -222,7 +225,13 @@ bool CSRepairTask::ReleaseOutOfReach()
 void CSRepairTask::Finish()
 {
 	CCircuitAI* circuit = manager->GetCircuit();
+	const bool isSkipRepeat = perfopt::On(circuit->GetTeamId(), perfopt::TURRET_PATROL);
 	for (CCircuitUnit* unit : units) {
+		// A repair order replaces the queue, so the patrol of the last job is normally gone
+		// by now; while one is still queued, another at the same spot adds nothing.
+		if (isSkipRepeat && circuit->GetUnitAPI()->HasQueuedCommand(unit->GetId(), CMD_PATROL)) {
+			continue;
+		}
 		TRY_UNIT(circuit, unit,
 			unit->CmdPriority(0);
 			unit->CmdPatrolTo(position, UNIT_COMMAND_OPTION_SHIFT_KEY);

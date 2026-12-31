@@ -61,10 +61,17 @@ struct Team {
     std::map<std::string, Stat> labels;
     std::map<std::pair<const char*, int>, OrderStat> orders;
     std::unordered_map<int64_t, LastOrder> last;  // unit and topic
+    std::array<double, 30> slots{};               // time by frame of the second
+};
+// Time of all AIs of one ally team, by frame of the present minute: how even the frames are.
+struct Side {
+    std::array<float, 1800> frames{};
+    int flushed = -1;
 };
 // Diagnostics can observe script execution on a worker without sharing mutable
 // profiler state. Only the owning thread's AI Update calls Flush.
 thread_local std::map<int, Team> teams;
+thread_local std::map<int, Side> sides;
 
 int (CALLING_CONV *engineCommand)(int, int, int, int, void*) = nullptr;
 int (CALLING_CONV *engineFrame)(int) = nullptr;
@@ -142,7 +149,13 @@ void End(CCircuitAI* ai, int phase) {
     stat.inclusive += ms;
     stat.exclusive += std::max<double>(0, ms - open.children);
     stat.maximum = std::max(stat.maximum, ms);
-    if (!team.stack.empty()) team.stack.back().children += ms;
+    if (!team.stack.empty()) {
+        team.stack.back().children += ms;
+    } else {
+        const int frame = std::max(0, ai->GetLastFrame());
+        team.slots[frame % 30] += ms;
+        sides[ai->GetAllyTeamId()].frames[frame % 1800] += float(ms);
+    }
 }
 void BeginLabel(CCircuitAI* ai, const std::string& label) {
     if (!enabled) return;
@@ -158,8 +171,10 @@ void UnwindScript(CCircuitAI* ai) {
     // interrupted invocation's children; the native SCRIPT scope still owns it.
     while (!stack.empty() && stack.back().phase != SCRIPT) End(ai, stack.back().phase);
 }
+void FlushFrames(CCircuitAI* ai);
 void Flush(CCircuitAI* ai) {
     if (!enabled) return;
+    FlushFrames(ai);
     const auto it = teams.find(ai->GetSkirmishAIId());
     if (it == teams.end()) return;
     for (int phase = 0; phase < PHASE_COUNT; ++phase) {
@@ -184,6 +199,26 @@ void Flush(CCircuitAI* ai) {
             static_cast<unsigned long long>(stat.calls), static_cast<unsigned long long>(stat.repeats), stat.ms);
         stat = {};
     }
+}
+void FlushFrames(CCircuitAI* ai) {
+    if (!enabled) return;
+    auto& team = teams[ai->GetSkirmishAIId()];
+    std::string text;
+    for (double& ms : team.slots) {
+        text += (text.empty() ? "" : ",") + std::to_string(int(ms + 0.5));
+        ms = 0;
+    }
+    ai->LOG("[PerfSlot] team=%i frame=%i ms=%s", ai->GetTeamId(), ai->GetLastFrame(), text.c_str());
+    auto& side = sides[ai->GetAllyTeamId()];
+    if (side.flushed == ai->GetLastFrame()) return;
+    side.flushed = ai->GetLastFrame();
+    auto sorted = side.frames;
+    std::sort(sorted.begin(), sorted.end());
+    double sum = 0;
+    for (float ms : sorted) sum += ms;
+    ai->LOG("[PerfFrame] ally=%i frame=%i mean=%.3f p50=%.3f p95=%.3f p99=%.3f max=%.3f", ai->GetAllyTeamId(), ai->GetLastFrame(),
+        sum / sorted.size(), sorted[sorted.size() / 2], sorted[sorted.size() * 95 / 100], sorted[sorted.size() * 99 / 100], sorted.back());
+    side.frames = {};
 }
 void Release(CCircuitAI* ai) {
     if (enabled) teams.erase(ai->GetSkirmishAIId());

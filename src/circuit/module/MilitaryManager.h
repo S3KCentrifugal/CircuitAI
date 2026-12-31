@@ -39,6 +39,7 @@ class CRangedWorld;
 class CAssaultMicro;
 class CEngageMicro;
 class CBattleSquads;
+class CRouteTask;
 class CLeaseTask;
 class IUnitController;
 class ISquadTask;
@@ -624,6 +625,8 @@ public:
 	};
 	int NewSyncVolley() { return ++syncVolleySerial; }
 	void AddSyncOrder(const SSyncOrder& o) { syncOrders.push_back(o); }
+	// The task has orders for its group to send over the next frames (CRouteTask::SendAirOrders).
+	void AddAirOrders(CRouteTask* task);
 	// The volley's first shot left: its impact frame is now known, so the
 	// orders still waiting are re-timed to it.
 	void SyncAnchorLaunched(int volley, int impactFrame);
@@ -1236,6 +1239,8 @@ private:
 	int syncVolleySerial = 0;
 	std::unordered_map<CCircuitDef::Id, float> syncDelayBias;
 	void UpdateSyncOrders();
+	void UpdateAirOrders();
+	std::vector<CRouteTask*> airOrderTasks;  // air groups with orders still to send, one reference each
 	SArtySnipeInfo artySnipeInfo;
 	SFortInfo fortInfo;
 	std::unordered_map<int, SFortDuty> fortDuties;  // unit id -> duty, at most a few per AI

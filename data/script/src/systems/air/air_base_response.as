@@ -14,6 +14,74 @@ namespace AirBaseResponse {
     float groundCost = 0, aaCost = 0;
     int updated = -100000, lastSeen = -100000;
     bool contact = false, bomberContact = false, spottersReady = false;
+    // Late-game load, item 1 of util/PerfOptions.h
+    int bomberCount = 0;                  // bombers on the support target
+    float bomberDamage = 0, bomberNeed = 0;
+    int bomberSeen = -100000, bomberLast = -100000;  // target last in sight; a target last chosen
+    bool Steady() { return Global::RoleSettings::Air::BomberSupportEnabled && AiPerfItem(1); }
+    bool BombersEnough() {
+        return Steady() && AirMath::BomberSupportEnough(bomberCount, bomberDamage, bomberNeed,
+            Global::RoleSettings::Air::BomberSupportMinBombers);
+    }
+    bool WorthBombing(float cost, const AIFloat3 &in p) {
+        const float minimum = Global::RoleSettings::Air::BomberSupportMinMetal;
+        if (cost >= minimum) return true;
+        const float radius = Global::RoleSettings::Air::BomberSupportGroupRadius;
+        float sum = 0;
+        for (int i = 0; i < aiBattle.GetGroundContactCount() && sum < minimum; ++i)
+            if (MapHelpers::SqDist(p, aiBattle.GetGroundContactPos(i)) <= radius*radius) sum += aiBattle.GetGroundContactCost(i);
+        return sum >= minimum;
+    }
+    int JoinNearestBombers(array<Id>@ ids) {
+        if (BombersEnough()) return 0;
+        array<CCircuitUnit@> bombers;
+        array<float> distances;
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (u is null || members.exists("" + ids[i]) || !Free(u) || Kind(u.circuitDef) != 1) continue;
+            bombers.insertLast(u); distances.insertLast(MapHelpers::SqDist(u.GetPos(ai.frame), aims[1]));
+        }
+        int joined = 0;
+        while (bombers.length() > 0 && !BombersEnough()) {
+            uint near = 0;
+            for (uint i = 1; i < bombers.length(); ++i) if (distances[i] < distances[near]) near = i;
+            CCircuitUnit@ u = bombers[near];
+            bombers.removeAt(near); distances.removeAt(near);
+            IUnitTask@ task = TaskFor(u);
+            if (task is null) continue;
+            if (aiMilitaryMgr.TransferUnit(u, task)) ++joined;
+            else { members.delete("" + u.id); Invariants::Violation("INV-140", "" + u.id, "base response transfer failed"); }
+        }
+        return joined;
+    }
+    // The support target changed to a smaller one: the bombers farthest from it go home.
+    void ReleaseSurplusBombers() {
+        CRouteTask@ group = groups[1];
+        const float limit = bomberNeed * Global::RoleSettings::Air::BomberSupportReleaseFactor;
+        if (group is null || group.IsDead() || bomberNeed <= 0 || bomberDamage <= limit) return;
+        array<string>@ keys = members.getKeys();
+        array<CCircuitUnit@> bombers;
+        array<float> distances;
+        for (uint i = 0; i < keys.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(parseInt(keys[i]));
+            if (u is null || u.task !is group) continue;
+            bombers.insertLast(u); distances.insertLast(MapHelpers::SqDist(u.GetPos(ai.frame), aims[1]));
+        }
+        int released = 0;
+        while (bombers.length() > 0) {
+            uint far = 0;
+            for (uint i = 1; i < bombers.length(); ++i) if (distances[i] > distances[far]) far = i;
+            CCircuitUnit@ u = bombers[far];
+            bombers.removeAt(far); distances.removeAt(far);
+            const float load = aiBattle.BombLoad(u.circuitDef);
+            if (bomberCount <= Global::RoleSettings::Air::BomberSupportMinBombers || bomberDamage - load < limit) break;
+            members.delete("" + u.id);
+            IUnitTask@ home = AirWaves::MakeTask(u);
+            if (home is null || !aiMilitaryMgr.TransferUnit(u, home)) { members.set("" + u.id, 1); break; }
+            --bomberCount; bomberDamage -= load; ++released;
+        }
+        if (released > 0) GenericHelpers::LogUtil("[AIR][BomberSupport] released=" + released + " kept=" + bomberCount, 1);
+    }
     bool Active() { return AirEconomy::Active() && Global::RoleSettings::Air::BaseResponseEnabled; }
     bool Emergency() { return Active() && contact; }
     bool InBase(const AIFloat3 &in p) {
@@ -69,6 +137,7 @@ namespace AirBaseResponse {
         const int kind = Kind(u.circuitDef);
         if (kind == 1 ? !bomberContact : !contact) return null;
         if (kind < 0 || groups[kind] is null || groups[kind].IsDead()) return null;
+        if (kind == 1 && !members.exists("" + u.id) && BombersEnough()) return null;
         // Let the existing interceptor controller answer simultaneous aircraft.
         if (kind == 2 && AirScreen::IntrusionCost() > 0) return null;
         if (kind == 0 && !members.exists("" + u.id)) {
@@ -97,6 +166,7 @@ namespace AirBaseResponse {
             return reserve;
         }
         u.SetIdleMode(0); u.SetFireState(2);
+        if (kind == 1 && !members.exists("" + u.id)) { ++bomberCount; bomberDamage += aiBattle.BombLoad(u.circuitDef); }
         members.set("" + u.id, kind);
         Forget(u.id);
         return groups[kind];
@@ -104,6 +174,7 @@ namespace AirBaseResponse {
     void ClearGroup(int kind) {
         CRouteTask@ old = groups[kind];
         @groups[kind] = null; targets[kind] = -1;
+        if (kind == 1) { bomberCount = 0; bomberDamage = 0; bomberNeed = 0; }
         if (old !is null && !old.IsDead()) old.Abort();
     }
     void Reset() {
@@ -187,6 +258,8 @@ namespace AirBaseResponse {
         array<float> scores(3, -1.0f);
         bool selectedGunshipPriority = false;
         bool sawGunshipPriority = false;
+        const bool steady = Steady();
+        int held = -1; bool heldBase = false; float heldCost = 0;
         const int contacts = aiBattle.GetGroundContactCount();
         for (int i = 0; i < contacts; ++i) {
             const AIFloat3 p = aiBattle.GetGroundContactPos(i);
@@ -194,11 +267,16 @@ namespace AirBaseResponse {
             const CCircuitDef@ d = ai.GetCircuitDef(aiBattle.GetGroundContactDefId(i));
             if (d is null) continue;
             const int id = aiBattle.GetGroundContactId(i);
+            if (steady && id == targets[1]) {
+                held = i; heldBase = inBase; heldCost = d.costM;
+                if (aiBattle.IsGroundContactInLos(i)) bomberSeen = ai.frame;
+            }
             // Base defense wins over front support. Within that tier, cost is
             // authoritative (no incumbent bonus). One contact pass per second,
             // only improving candidates need the bounded spotter/threat query.
             if (Global::RoleSettings::Air::BomberSupportEnabled && aiBattle.IsGroundContactInLos(i)
                 && AirMath::PreferBomberSupport(inBase, d.costM, bomberBase, scores[1])
+                && (!steady || WorthBombing(d.costM, p))
                 && (inBase || aiBattle.InAirSpotterSight(p))
                 && aiBattle.AirThreatAlong(Global::Map::StartPos, p, Global::RoleSettings::Air::StrikeCorridorPadding)
                     <= Global::RoleSettings::Air::BomberSupportMaxThreat) {
@@ -239,8 +317,19 @@ namespace AirBaseResponse {
             Invariants::Violation("INV-192", "gunship-defense", "observed priority AA lost to a lower target tier");
         const bool previous = contact;
         contact = selected[0] >= 0;
-        if (Global::RoleSettings::Air::BomberSupportEnabled && contact && !bomberBase) selected[1] = -1;
+        const int hold = Global::RoleSettings::Air::BomberSupportHoldSeconds*SECOND;
+        if (steady) {
+            if (held >= 0 && groups[1] !is null && !groups[1].IsDead() && ai.frame - bomberSeen <= hold
+                && (selected[1] < 0 || AirMath::KeepBomberSupport(heldBase, heldCost, bomberBase, scores[1],
+                    Global::RoleSettings::Air::BomberSupportSwitchFactor))
+                && aiBattle.AirThreatAlong(Global::Map::StartPos, aiBattle.GetGroundContactPos(held),
+                    Global::RoleSettings::Air::StrikeCorridorPadding) <= Global::RoleSettings::Air::BomberSupportMaxThreat) {
+                selected[1] = held; scores[1] = heldCost; bomberBase = heldBase;
+            }
+            if (selected[1] >= 0) bomberLast = ai.frame;
+        } else if (Global::RoleSettings::Air::BomberSupportEnabled && contact && !bomberBase) selected[1] = -1;
         bomberContact = selected[1] >= 0;
+        const bool bombersWait = steady && !bomberContact && groups[1] !is null && ai.frame - bomberLast <= hold;
         if (contact) lastSeen = ai.frame;
         // owner 2026-11-12: the nearest FRONTs send fast defense to the same spot
         AirEmergencyDefense::Announce(contact, contact ? aiBattle.GetGroundContactPos(selected[0]) : AIFloat3(-1.0f, 0.0f, -1.0f));
@@ -249,7 +338,7 @@ namespace AirBaseResponse {
             // owner 2026-11-03: the due scout package flies what is built now, owes the rest
             if (contact) AirScoutSweep::EmergencyStarted(); else AirScoutSweep::EmergencyEnded();
         }
-        if (!contact && !bomberContact && ai.frame-lastSeen >= AiMax(1, Global::RoleSettings::Air::BaseResponseSearchSeconds)*SECOND) {
+        if (!contact && !bomberContact && !bombersWait && ai.frame-lastSeen >= AiMax(1, Global::RoleSettings::Air::BaseResponseSearchSeconds)*SECOND) {
             for (int k = 0; k < 4; ++k) ClearGroup(k);
             members.deleteAll(); ClearReserve(); return;
         }
@@ -286,13 +375,16 @@ namespace AirBaseResponse {
                 if (MapHelpers::SqDist(incident, aiBattle.GetNavalForcePos(i)) <= reach*reach) aaCost += d.costM;
             }
         }
+        bool bomberChanged = false;
         for (int k = 0; k < 4; ++k) {
             if (k == 2) { ClearGroup(k); continue; } // legacy ground-escort slot
             if (k != 1 && searchExpired) continue;
             const int index = selected[k == 2 ? 0 : (k == 3 ? 2 : k)];
             const int next = index < 0 ? -1 : aiBattle.GetGroundContactId(index);
             if (index >= 0) aims[k] = aiBattle.GetGroundContactPos(index);
-            if (k == 1 && index < 0) { ClearGroup(k); continue; }
+            if (k == 1 && index < 0) { if (!bombersWait) ClearGroup(k); continue; }
+            if (k == 1 && steady) bomberNeed = AirMath::BomberSupportDamage(aiBattle.GetGroundContactHealth(index),
+                Global::RoleSettings::Air::BomberSupportDamageMargin, Global::RoleSettings::Air::StrikePassFraction);
             if (groups[k] is null || groups[k].IsDead()) {
                 if (index < 0) continue;
                 @groups[k] = cast<CRouteTask>(aiMilitaryMgr.Enqueue(TaskF::Route()));
@@ -303,6 +395,7 @@ namespace AirBaseResponse {
                 targets[k] = -2;
             }
             if (next != targets[k]) {
+                if (k == 1) bomberChanged = true;
                 // Two points preserve lateral spacing while searching after
                 // contact loss. Visible targets use native direct attack;
                 // the staging cohort prevents single-file reinforcements.
@@ -312,19 +405,24 @@ namespace AirBaseResponse {
                 targets[k] = next;
                 GenericHelpers::LogUtil("[AIR][BaseResponse] group=" + k + " target=" + next, 1);
                 if (k == 1) GenericHelpers::LogUtil("[AIR][BomberSupport] target=" + next
-                    + " metal=" + scores[1] + " reason=" + (bomberBase ? "base" : "gunship-sight"), 1);
+                    + " metal=" + scores[1] + " bombers=" + bomberCount + " need=" + int(bomberNeed) + " reason=" + (bomberBase ? "base" : "gunship-sight"), 1);
             }
         }
         array<string>@ enrolled = members.getKeys();
+        bomberCount = 0; bomberDamage = 0;
         for (uint i = 0; i < enrolled.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(parseInt(enrolled[i])); int k = -1;
             if (!members.get(enrolled[i], k) || k < 0 || k >= 4 || u is null || u.task !is groups[k]) members.delete(enrolled[i]);
             else if (!Free(u)) Invariants::Violation("INV-140", enrolled[i], "protected aircraft acquired by base response");
             else if (Kind(u.circuitDef) != k) Invariants::Violation("INV-156", enrolled[i], "base defense target policy differs from aircraft group");
+            if (k == 1 && members.exists(enrolled[i])) { ++bomberCount; bomberDamage += aiBattle.BombLoad(u.circuitDef); }
         }
+        if (steady && bomberContact && bomberChanged) ReleaseSurplusBombers();
         if (!contact && !bomberContact) return;
         array<Id>@ ids = ai.GetOwnedUnitIds();
         int joined = 0;
+        // A limited number of bombers goes: the nearest ones.
+        if (steady && bomberContact) joined += JoinNearestBombers(ids);
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
             if (members.exists("" + ids[i]) || waiting.exists("" + ids[i]) || !Free(u)) continue;
