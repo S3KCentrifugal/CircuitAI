@@ -43,6 +43,7 @@ namespace BlockShields {
         array<int> res, misses;
         array<AIFloat3> bad;
         int nextGround = 0, searchStep = -1;
+        bool loose = false;       // no ground reached every cannon of the LRPC block: spots that cover half of them will do
         array<int> freeAt;        // per lattice shift, its free spots as (row * 64 + column)
         array<int> freeShift;
         string Name() { return (lol ? "lolcannon" : "LRPC block") + " (" + int(site.x) + ", " + int(site.z) + ")"; }
@@ -264,7 +265,9 @@ namespace BlockShields {
     {
         if (q.x < 64.0f || q.z < 64.0f || q.x > float(AiTerrainWidth()) - 64.0f || q.z > float(AiTerrainHeight()) - 64.0f) return false;
         const float r = Global::BlockShields::Reach;
-        for (uint k = 0; k < b.guns.length(); ++k) if (MapHelpers::SqDist(q, b.guns[k]) > r * r) return false;
+        uint near = 0;
+        for (uint k = 0; k < b.guns.length(); ++k) if (MapHelpers::SqDist(q, b.guns[k]) <= r * r) ++near;
+        if (near < (b.loose ? (b.guns.length() + 1) / 2 : b.guns.length())) return false;
         for (uint k = 0; k < b.bad.length(); ++k) if (MapHelpers::SqDist(q, b.bad[k]) < 48.0f * 48.0f) return false;
         return !aiTerrainMgr.IsAllyLayoutBlocked(d, q, b.facing) && aiTerrainMgr.CanReserveBuilding(d, q, b.facing);
     }
@@ -316,7 +319,10 @@ namespace BlockShields {
         if (b.searchStep >= 4) {
             b.searchStep = -1;
             laid = Lay(b, d, pA, pL, half);
-            if (!laid) {
+            if (!laid && !b.loose && b.guns.length() > 1) { b.loose = true; b.nextGround = 0; }
+            else if (laid) b.loose = false;
+            else {
+                b.loose = false;
                 b.nextGround = ai.frame + Global::BlockShields::GroundRetrySeconds * SECOND;
                 Log(b.Name() + ": no free ground for another shield within " + int(Global::BlockShields::Reach) + " of the cannons; tried again in "
                     + Global::BlockShields::GroundRetrySeconds + " s; spots held by: " + Held(b, d, pA, pL, half));
@@ -372,7 +378,7 @@ namespace BlockShields {
         }
         if (b.spots.length() == 0) return false;
         Log("REPORT grid at " + b.Name() + ": " + cols[bestSize] + " x " + rows[bestSize] + " with no gaps, " + int(pA) + " apart, " + b.spots.length()
-            + " spots for " + want + " more shields:" + where);
+            + " spots for " + want + " more shields" + (b.loose ? ", each over half the cannons or more" : "") + ":" + where);
         return true;
     }
     int OpenSpot(Block@ b, CCircuitDef@ d)
