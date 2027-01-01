@@ -26,9 +26,8 @@ namespace BlockShields {
     float StarvedBelow = 0.95f;
     // Ground: one rectangle of touching footprints, as the construction turret rows, every shield within Reach of each
     // of the block's cannons (a shield covers 550). None free: tried again after GroundRetrySeconds.
-    float Reach = 420.0f;
-    float GunReach = 480.0f;          // the same for the cannons of an LRPC block, which stand up to 200 from its middle
-    int GroundRetrySeconds = 60;
+    float Reach = 480.0f;
+    int GroundRetrySeconds = 30;
     int SlotMisses = 3;               // orders that ended with no frame before a spot is given up
     int StartSeconds = 60;            // an order with no frame this long after its first constructor could be there is dropped
     int Crew = 3;                     // T2 constructors on one shield; the block's construction turrets join by themselves

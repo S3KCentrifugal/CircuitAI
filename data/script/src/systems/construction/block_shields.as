@@ -132,7 +132,6 @@ namespace BlockShields {
     }
     int BaseShields(Block@ b) { return b.lol ? Global::LolCannon::ExtraShields : Global::LrpcBlock::Shields; }
     int Count(Block@ b) { return int(b.ids.length()) + b.frames; }
-    float Reach(Block@ b) { return b.lol ? Global::BlockShields::Reach : Global::BlockShields::GunReach; }
 
     // The block's cannons and shields; a finished shield missing from the new list was destroyed
     void Lists(Block@ b, CCircuitDef@ d)
@@ -264,10 +263,39 @@ namespace BlockShields {
     bool Usable(Block@ b, CCircuitDef@ d, const AIFloat3 &in q)
     {
         if (q.x < 64.0f || q.z < 64.0f || q.x > float(AiTerrainWidth()) - 64.0f || q.z > float(AiTerrainHeight()) - 64.0f) return false;
-        const float r = Reach(b);
+        const float r = Global::BlockShields::Reach;
         for (uint k = 0; k < b.guns.length(); ++k) if (MapHelpers::SqDist(q, b.guns[k]) > r * r) return false;
         for (uint k = 0; k < b.bad.length(); ++k) if (MapHelpers::SqDist(q, b.bad[k]) < 48.0f * 48.0f) return false;
         return !aiTerrainMgr.IsAllyLayoutBlocked(d, q, b.facing) && aiTerrainMgr.CanReserveBuilding(d, q, b.facing);
+    }
+    // What holds the ground within reach, most common first (one lattice, only when a search found nothing)
+    string Held(Block@ b, CCircuitDef@ d, float pA, float pL, int half)
+    {
+        array<string> why;
+        array<int> n;
+        const array<Id> none;
+        const int side = 2 * half + 1;
+        for (int row = 0; row < side; ++row) for (int col = 0; col < side; ++col) {
+            const AIFloat3 q = Spot(b, pA, pL, row, col, half, 0);
+            bool far = false;
+            for (uint k = 0; k < b.guns.length() && !far; ++k) far = MapHelpers::SqDist(q, b.guns[k]) > Global::BlockShields::Reach * Global::BlockShields::Reach;
+            if (far) continue;
+            string ad, w = aiTerrainMgr.ClearedReserveBlock(d, q, b.facing, none, false, ad);
+            if (w.length() == 0) w = Usable(b, d, q) ? "free" : "ground the engine refuses";
+            const int cut = w.findFirst(" (");
+            if (cut > 0) w = w.substr(0, cut);
+            const int k = why.find(w);
+            if (k >= 0) ++n[k]; else { why.insertLast(w); n.insertLast(1); }
+        }
+        string all;
+        for (uint j = 0; j < 6 && j < why.length(); ++j) {
+            uint m = 0;
+            for (uint k = 1; k < n.length(); ++k) if (n[k] > n[m]) m = k;
+            if (n[m] <= 0) break;
+            all += (j > 0 ? ", " : "") + why[m] + " " + n[m];
+            n[m] = -1;
+        }
+        return all;
     }
     // One lattice shift a second; after the fourth the best rectangle is reserved. True: a grid was laid.
     bool Search(Block@ b, CCircuitDef@ d)
@@ -277,7 +305,7 @@ namespace BlockShields {
             b.searchStep = 0; b.freeAt.resize(0); b.freeShift.resize(0);
         }
         const float pA = LolCannonMath::Pitch(Layout::Across(d, b.facing)), pL = LolCannonMath::Pitch(Layout::Along(d, b.facing));
-        const int half = int(Reach(b) / AiMin(pA, pL)) + 1, side = 2 * half + 1;
+        const int half = int(Global::BlockShields::Reach / AiMin(pA, pL)) + 1, side = 2 * half + 1;
         const bool layoutOn = aiTerrainMgr.IsLayoutEnabled();
         if (!layoutOn && !aiTerrainMgr.SetLayoutEnabled(true)) return false;
         const int shift = b.searchStep;
@@ -290,8 +318,8 @@ namespace BlockShields {
             laid = Lay(b, d, pA, pL, half);
             if (!laid) {
                 b.nextGround = ai.frame + Global::BlockShields::GroundRetrySeconds * SECOND;
-                Log(b.Name() + ": no free ground for another shield within " + int(Reach(b)) + " of the cannons; tried again in "
-                    + Global::BlockShields::GroundRetrySeconds + " s");
+                Log(b.Name() + ": no free ground for another shield within " + int(Global::BlockShields::Reach) + " of the cannons; tried again in "
+                    + Global::BlockShields::GroundRetrySeconds + " s; spots held by: " + Held(b, d, pA, pL, half));
             }
         }
         if (!layoutOn) aiTerrainMgr.SetLayoutEnabled(false);
