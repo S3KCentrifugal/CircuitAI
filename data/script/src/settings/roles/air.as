@@ -218,6 +218,7 @@ int FusionsBeforeAfus = 2;
             float AntiNukeMetalIncome = 35.0f;
             float AntiNukeEnergyIncome = 700.0f;
             int AntiNukeAfterSeconds = 9 * 60;
+            int AntiNukeRetrySeconds = 30;         // owner 2027-01-01: after an order that ended unbuilt
             int EnergyParallel = 6;
             float AdvancedSolarMinimumBankEnergy = 500.0f; // Keep solar growth reachable on low-wind maps.
             float SmallProjectSeconds = 12.0f;

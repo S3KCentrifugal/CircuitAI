@@ -4,6 +4,44 @@
 // owns allied reservation exclusion and stockpile behavior is unchanged.
 namespace AirDefence {
     dictionary retry;
+    // Owner 2027-01-01 (Hellas Basin: 546 and 1,311 antinuke orders on one pad, AIR builders ~90% idle
+    // for 20-28 minutes): native's unlogged safe-reach check aborts an unframed order on the builder's next
+    // update when any enemy threat touches the pad, and an unarmed constructor tolerates none. This rule
+    // runs ahead of the economy, so each T2 constructor spent every ask on an order that died at once.
+    // The pad sits in the home base: its order ignores threat, as the eco pad's do (air_eco_layout.as
+    // PlaceBlocks). Whatever else ends an order unbuilt costs AntiNukeRetrySeconds, never the next ask.
+    IUnitTask@ antiOrder;
+    int antiOrderFrame = 0;
+    int antiRetryAfter = 0;
+    int antiDrops = 0;
+    // The unframed order nobody works on (native keeps it after its builder retreats or dies). O(1).
+    IUnitTask@ ResumeAntiNuke(CCircuitUnit@ u, CCircuitDef@ d)
+    {
+        IBuilderTask@ t = cast<IBuilderTask>(antiOrder);
+        if (t is null || t.IsDead()) return null;
+        // Framed: the order did its work. Losing the antinuke later is no failed order and costs no wait.
+        if (t.target !is null) { @antiOrder = null; return null; }
+        if (t.buildDef !is d || u.task is antiOrder) return null;
+        array<CCircuitUnit@>@ workers = t.GetUnits();
+        if (workers !is null && workers.length() > 0) return null;
+        return aiTerrainMgr.CanReachAt(u, t.GetBuildPos(), u.circuitDef.GetBuildDistance()) ? antiOrder : null;
+    }
+    // True while the last order's unbuilt end is still being waited out.
+    bool AntiNukeHeld(CCircuitUnit@ u, int pad)
+    {
+        if (antiOrder !is null && antiOrder.IsDead()) {
+            @antiOrder = null;
+            if (aiTerrainMgr.GetReservationState(pad) == 0) {
+                ++antiDrops;
+                antiRetryAfter = ai.frame + Global::RoleSettings::Air::AntiNukeRetrySeconds * SECOND;
+                GenericHelpers::LogUtil("[AIR][AntiNuke] order ended unbuilt after " + ((ai.frame - antiOrderFrame) / SECOND)
+                    + " s slot=" + pad + " drops=" + antiDrops + " safe="
+                    + aiTerrainMgr.CanReachAtSafe(u, aiTerrainMgr.GetReservationPos(pad), u.circuitDef.GetBuildDistance())
+                    + "; next try in " + Global::RoleSettings::Air::AntiNukeRetrySeconds + " s", 1);
+            }
+        }
+        return ai.frame < antiRetryAfter;
+    }
     string Name(const string &in side, uint kind)
     {
         return kind == 0 ? UnitHelpers::GetAntiNukeNameForSide(side)
@@ -23,11 +61,18 @@ namespace AirDefence {
         if (retry.get(d.GetName(), after) && ai.frame < after) return null;
         if (anti) {
             const int pad = AirLayout::ReserveAntiNuke();
-            if (pad < 0) return null;
+            if (pad < 0 || AntiNukeHeld(u, pad)) return null;
             const AIFloat3 p = aiTerrainMgr.GetReservationPos(pad);
             if (!aiTerrainMgr.CanReachAt(u, p, u.circuitDef.GetBuildDistance())) return null;
             IUnitTask@ t = AirLayout::Pinned(Task::BuildType::DEFENCE, Task::Priority::HIGH, d, pad);
-            if (t !is null) GenericHelpers::LogUtil("[AIR][AntiNuke] ordered income=" + AirEconomy::metal + "/" + AirEconomy::energy + " slot=" + pad, 1);
+            IBuilderTask@ order = cast<IBuilderTask>(t);
+            if (order is null) return t;
+            order.siteIgnoreThreat = true;
+            order.canAutoAbort = false;
+            @antiOrder = t;
+            antiOrderFrame = ai.frame;
+            GenericHelpers::LogUtil("[AIR][AntiNuke] ordered income=" + AirEconomy::metal + "/" + AirEconomy::energy + " slot=" + pad
+                + " safe=" + aiTerrainMgr.CanReachAtSafe(u, p, u.circuitDef.GetBuildDistance()) + " by=" + u.circuitDef.GetName() + " " + u.id, 1);
             return t;
         }
         const AIFloat3 home = Global::Map::StartPos;
@@ -115,7 +160,12 @@ namespace AirDefence {
             // may assist it, but cannot claim it for another faction's unit.
             CCircuitDef@ d = ai.GetCircuitDef(Name(anti ? Global::AISettings::Side : side, i));
             const int cap = i == 1 ? AiMin(4, 1 + AirEconomy::t2) : 1;
-            if (!AirBuild::Can(u, d) || Planned(i) >= cap) continue;
+            if (!AirBuild::Can(u, d)) continue;
+            if (anti) {
+                IUnitTask@ open = ResumeAntiNuke(u, d);
+                if (open !is null) return open;
+            }
+            if (Planned(i) >= cap) continue;
             // owner 2026-12-29 (Kolmogorov: two flak ordered together under two Dragons, neither finished): the next
             // flak waits for the last one to stand, and in an air alarm heavy_air_flak.as builds them
             if (i == 1 && (HeavyAirFlak::Alarm() || HeavyAirFlak::Busy() || Planned(i) > Finished(d.GetName()))) continue;
