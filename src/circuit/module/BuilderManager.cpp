@@ -1358,6 +1358,8 @@ CCircuitUnit* CBuilderManager::FindUnfinishedFor(CCircuitUnit* builder, const CC
 		return nullptr;
 	}
 	const int frame = circuit->GetLastFrame();
+	CEconomyManager* economyMgr = circuit->GetEconomyManager();
+	const bool isTurret = !builder->GetCircuitDef()->IsMobile();
 	CCircuitUnit* best = nullptr;
 	float bestSq = std::numeric_limits<float>::max();
 	for (const auto& kv : circuit->GetTeamUnits()) {  // D-108 crash: never the map's keys
@@ -1366,6 +1368,9 @@ CCircuitUnit* CBuilderManager::FindUnfinishedFor(CCircuitUnit* builder, const CC
 			|| (unfinishedUnits.find(unit) == unfinishedUnits.end()) || !unit->GetUnit()->IsBeingBuilt() || !InReachOf(builder, unit, frame))
 		{
 			continue;
+		}
+		if (isTurret && economyMgr->IsTurretFramePaused(def, unit->GetPos(frame))) {
+			continue;  // a turret leaves it until the enemy gun is gone; another of its kind may do
 		}
 		const float sq = builder->GetPos(frame).SqDistance2D(unit->GetPos(frame));
 		if (sq < bestSq) {

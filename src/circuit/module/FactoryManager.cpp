@@ -35,6 +35,7 @@
 
 #include "AIFloat3.h"
 #include "AISCommands.h"
+#include "Sim/Units/CommandAI/Command.h"
 #include "Game.h"
 #include "Feature.h"
 #include "Log.h"
@@ -2206,6 +2207,60 @@ void CFactoryManager::RecoverFactory()
 	}
 }
 
+// A script policy may name a frame that construction turrets leave alone
+// (EconomyManager::IsTurretFramePaused): one gate here instead of one in every
+// role's turret picker. The turret then takes the native choice, which skips it.
+IUnitTask* CFactoryManager::MakeTask(CCircuitUnit* unit)
+{
+	IUnitTask* task = ITaskModule::MakeTask(unit);
+	if ((unit == nullptr) || unit->IsDead() || !unit->GetCircuitDef()->IsAssist() || unit->GetCircuitDef()->IsMobile()) {
+		return task;
+	}
+	// The patrol left from its last job would go on building the frame.
+	if ((task != unit->GetTask()) && circuit->GetUnitAPI()->HasQueuedCommand(unit->GetId(), CMD_PATROL)
+		&& HasPausedFrameNear(unit))
+	{
+		TRY_UNIT(circuit, unit,
+			unit->CmdStop();
+		)
+	}
+	if ((task == nullptr) || task->IsDead() || (task->GetManager() != this) || (task->GetType() != IUnitTask::Type::FACTORY))
+	{
+		return task;
+	}
+	CSRepairTask* repair = dynamic_cast<CSRepairTask*>(task);
+	if ((repair == nullptr) || !repair->IsTargetPaused(unit)) {
+		return task;
+	}
+	if (repair->GetAssignees().empty()) {
+		AbortTask(repair);
+	}
+	return CreateAssistTask(unit);
+}
+
+bool CFactoryManager::HasPausedFrameNear(CCircuitUnit* turret)
+{
+	CEconomyManager* economyMgr = circuit->GetEconomyManager();
+	const int frame = circuit->GetLastFrame();
+	const AIFloat3& pos = turret->GetPos(frame);
+	const float radius = turret->GetCircuitDef()->GetBuildDistance();
+	// O(known enemy porc) first: no gun reaches this turret's area on most asks
+	if (economyMgr->EnemyPorcClearance(pos) >= radius + SQUARE_SIZE * 16) {
+		return false;
+	}
+	circuit->UpdateFriendlyUnits();
+	for (int id : circuit->GetCallback()->GetFriendlyUnitIdsIn(pos, radius)) {
+		const bool isTeam = circuit->GetCallback()->Unit_Team(id) == circuit->GetTeamId();
+		CAllyUnit* cand = isTeam ? circuit->GetTeamUnit(id) : circuit->GetFriendlyUnit(id);
+		if ((cand != nullptr) && economyMgr->IsTurretFramePaused(cand->GetCircuitDef(), cand->GetPos(frame))
+			&& cand->GetUnit()->IsBeingBuilt())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 IUnitTask* CFactoryManager::DefaultMakeTask(CCircuitUnit* unit)
 {
 	return MakeFactoryTask(unit, false);
@@ -2320,6 +2375,11 @@ IUnitTask* CFactoryManager::CreateAssistTask(CCircuitUnit* unit)
 		Unit* u = cand->GetUnit();
 		if (u->IsBeingBuilt()) {
 			CCircuitDef* cdef = cand->GetCircuitDef();
+			const AIFloat3& candPos = cand->GetPos(circuit->GetLastFrame());
+			if (economyMgr->IsTurretFramePaused(cdef, candPos)) {
+				economyMgr->LogTurretPaused(unit->GetId(), candidateId, cdef, candPos);
+				continue;
+			}
 			const float maxHealth = u->GetMaxHealth();
 			const float buildTime = cdef->GetBuildTime() * (maxHealth - u->GetHealth()) / maxHealth;
 			if (buildTime >= curCost) {

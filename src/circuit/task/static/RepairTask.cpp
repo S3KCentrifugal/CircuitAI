@@ -65,7 +65,7 @@ void CSRepairTask::Update()
 	CEconomyManager* economyMgr = circuit->GetEconomyManager();
 
 	// D-468: before the energy-empty return, which used to skip every check.
-	if (ReleaseOutOfReach()) {
+	if (ReleaseOutOfReach() || ReleasePaused()) {
 		return;
 	}
 
@@ -142,6 +142,9 @@ void CSRepairTask::Update()
 					|| builderMgr->IsReclaimUnit(cand)
 					|| (isTeam ? static_cast<CCircuitUnit*>(cand)->IsAttrNoRepair() : cand->GetCircuitDef()->IsAttrNoRepair()))
 				{
+					continue;
+				}
+				if (u->IsBeingBuilt() && economyMgr->IsTurretFramePaused(cand->GetCircuitDef(), cand->GetPos(circuit->GetLastFrame()))) {
 					continue;
 				}
 				bool isHighPrio = factoryMgr->IsHighPriority(cand);
@@ -222,11 +225,50 @@ bool CSRepairTask::ReleaseOutOfReach()
 	return false;
 }
 
+bool CSRepairTask::IsTargetPaused(CCircuitUnit* turret) const
+{
+	CCircuitAI* circuit = manager->GetCircuit();
+	CAllyUnit* repTarget = circuit->GetFriendlyUnit(targetId);
+	if ((repTarget == nullptr) || (turret == nullptr) || turret->GetCircuitDef()->IsMobile()) {
+		return false;
+	}
+	const AIFloat3& pos = repTarget->GetPos(circuit->GetLastFrame());
+	CEconomyManager* economyMgr = circuit->GetEconomyManager();
+	// the cheap test first; IsBeingBuilt is an engine call
+	if (!economyMgr->IsTurretFramePaused(repTarget->GetCircuitDef(), pos) || !repTarget->GetUnit()->IsBeingBuilt()) {
+		return false;
+	}
+	economyMgr->LogTurretPaused(turret->GetId(), targetId, repTarget->GetCircuitDef(), pos);
+	return true;
+}
+
+// A gun was seen after the turret began: it stops, the frame stays for later.
+bool CSRepairTask::ReleasePaused()
+{
+	if (units.empty() || !IsTargetPaused(*units.begin())) {
+		return false;
+	}
+	CCircuitAI* circuit = manager->GetCircuit();
+	for (CCircuitUnit* unit : units) {
+		TRY_UNIT(circuit, unit,
+			unit->CmdStop();
+		)
+	}
+	manager->AbortTask(this);
+	return true;
+}
+
 void CSRepairTask::Finish()
 {
 	CCircuitAI* circuit = manager->GetCircuit();
 	const bool isSkipRepeat = perfopt::On(circuit->GetTeamId(), perfopt::TURRET_PATROL);
 	for (CCircuitUnit* unit : units) {
+		if (!unit->GetCircuitDef()->IsMobile() && static_cast<CFactoryManager*>(manager)->HasPausedFrameNear(unit)) {
+			TRY_UNIT(circuit, unit,
+				unit->CmdPriority(0);
+			)
+			continue;
+		}
 		// A repair order replaces the queue, so the patrol of the last job is normally gone
 		// by now; while one is still queued, another at the same spot adds nothing.
 		if (isSkipRepeat && circuit->GetUnitAPI()->HasQueuedCommand(unit->GetId(), CMD_PATROL)) {

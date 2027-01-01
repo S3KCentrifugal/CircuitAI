@@ -449,6 +449,7 @@ void CEconomyManager::ReadConfig(float& outMinEInc)
 	{	// Construction vehicle porc safety (owner 2026-11-04): economy.con_porc_safety {enabled, units}
 		const Json::Value& cs = econ["con_porc_safety"];
 		conPorcSafety.enabled = cs.get("enabled", true).asBool();
+		conPorcSafety.turrets = cs.get("turrets", true).asBool();
 		const Json::Value& units = cs["units"];
 		if (units.isArray()) {
 			for (const Json::Value& name : units) {
