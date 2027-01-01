@@ -3,7 +3,6 @@
 #include "../../global.as"
 #include "../../settings/shared/mobile_antinuke.as"
 #include "../../settings/shared/mobile_antinuke_sites.as"
-#include "../../settings/shared/scout_raid.as"
 #include "../../helpers/spatial/map_helpers.as"
 #include "../../helpers/units/unit_helpers.as"
 #include "../../helpers/units/unitdef_helpers.as"
@@ -35,7 +34,7 @@
 //
 // Cost: every MobileAntiNuke::UpdateSeconds and only while we own a mobile antinuke: six unit-index reads and
 // O(cannons^2) grouping (tens); a spot search (at most 12 x 7 cheap tests) on a new site, or when the
-// RecheckSeconds check finds the spot unsafe or taken. No search while every spot holds.
+// RecheckSeconds check finds the spot built over or reserved. No search while every spot holds.
 namespace MobileAntiNukeSites {
     class Site {
         AIFloat3 pos;                // centre of its cannons
@@ -213,11 +212,6 @@ namespace MobileAntiNukeSites {
     }
 
     // ---------------- parking ----------------
-    bool Safe(CCircuitUnit@ u, const AIFloat3 &in p)
-    {
-        // the scout raids' margin: one hazard grid serves both
-        return aiTerrainMgr.CanMoveTo(u, p) && aiBattle.GroundHazard(p, Global::ScoutRaid::HazardMargin) <= 0.0f;
-    }
     bool Free(const AIFloat3 &in p)
     {
         return aiTerrainMgr.CanReserveArea(p, 0, Global::MobileAntiNukeSites::PadHalf, Global::MobileAntiNukeSites::PadHalf);
@@ -232,8 +226,10 @@ namespace MobileAntiNukeSites {
         return true;
     }
 
-    // The nearest ring spot, the side away from the enemy first; free ground first, else any safe ground.
-    bool Spot(CCircuitUnit@ u, MobileAntiNuke::Anti@ a, AIFloat3 &out spot)
+    // The nearest ring spot it can walk to, the side away from the enemy first; clear ground, else (free = false) any.
+    // No threat test: a known silo's range covers the map, and enemy LRPCs cover most of what is left (played 12-31:
+    // every spot was refused).
+    bool Spot(CCircuitUnit@ u, MobileAntiNuke::Anti@ a, AIFloat3 &out spot, bool &out free)
     {
         const AIFloat3 c = a.site is null ? Global::Map::StartPos : a.site.pos;
         const float keep = MobileAntiNuke::Coverage(u.circuitDef) * Global::MobileAntiNuke::CoverShare;
@@ -243,6 +239,7 @@ namespace MobileAntiNukeSites {
         const AIFloat3 to = SiloAntiNukes::EnemyAxis(c, enemy);
         const float rear = atan2(-to.z, -to.x);
         bool have = false;
+        free = false;
         for (int k = 0; k < 12; ++k) {
             const float t = rear + ((k % 2 == 0) ? 1.0f : -1.0f) * float((k + 1) / 2) * 0.5236f;   // 30 degrees
             for (float r = lo; r <= hi; r += Global::MobileAntiNukeSites::RingStep) {
@@ -252,9 +249,9 @@ namespace MobileAntiNukeSites {
                 const bool open = Free(p);
                 if (!open && have) continue;
                 p.y = aiBattle.Height(p);
-                if (!Safe(u, p)) continue;
+                if (!aiTerrainMgr.CanMoveTo(u, p)) continue;
                 spot = p; have = true;
-                if (open) return true;
+                if (open) { free = true; return true; }
             }
         }
         return have;
@@ -264,13 +261,14 @@ namespace MobileAntiNukeSites {
     {
         if (ai.frame < a.checkAt) return;
         a.checkAt = ai.frame + Global::MobileAntiNukeSites::RecheckSeconds * SECOND;
-        if (a.hasPost && Safe(u, a.post) && Free(a.post)) return;
+        if (a.hasPost && Free(a.post)) return;
         AIFloat3 p;
-        if (!Spot(u, a, p)) {
+        bool free = false;
+        if (!Spot(u, a, p, free)) {
             if (!a.hasPost) MobileAntiNuke::Log("antinuke " + a.id + ": no parking spot at " + Name(a.site) + "; it holds where it is");
             return;
         }
-        if (a.hasPost && MapHelpers::SqDist(p, a.post) < 1.0f) return;
+        if (a.hasPost && !free) return;   // no better than where it stands
         array<AIFloat3> route = {p};
         a.task.SetRoute(route);
         a.post = p; a.hasPost = true; a.lastOrder = ai.frame;

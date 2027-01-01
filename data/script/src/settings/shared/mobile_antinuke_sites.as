@@ -25,5 +25,5 @@ namespace Global { namespace MobileAntiNukeSites {
         float HomeRingMax = 1160.0f;
         float PadHalf = 40.0f;           // clear ground wanted round the parking spot
         float Spacing = 180.0f;          // from the other mobile antinukes' spots
-        int RecheckSeconds = 30;         // is the spot still safe and free?
+        int RecheckSeconds = 30;         // is the spot still free?
 } }
