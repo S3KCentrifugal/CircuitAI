@@ -26,9 +26,10 @@
 // escort has died, if a group is still at its count on that heavy, AIR tops the
 // escort back up to EscortFighters from the wall, survivors included. They do
 // not wait for, or restart, the once-per-minute clock, which stays for calls
-// from other heavies. With an empty wall it tries again every second. An escort
-// that died to the last fighter keeps its entry (task null) until then, or
-// until the call ends or goes stale.
+// from other heavies. With fewer than ReplaceMinFighters on the wall it tries
+// again every second, so new fighters are not fed in one by one. An escort that
+// died to the last fighter keeps its entry (task null) until then, or until the
+// call ends or goes stale, or the caller's next ask can go to another AIR.
 //
 // Attack facts come from the DLL ledger (CMilitaryManager::AirAttackWatch /
 // AirAttackers / AirAttackLast, fed by UnitDamaged with a visible attacker).
@@ -52,7 +53,8 @@ namespace HeavyAirEscort {
     int CooldownSeconds = 60;        // AIR: one detachment per minute
     int CallerCooldownSeconds = 60;  // caller: a new call (not a refresh) at most once per minute
     int EscortFighters = 20;
-    int ReplaceSeconds = 20;         // AIR: replacements this long after more than half of an escort has died
+    int ReplaceSeconds = 20;         // AIR: replacements this long after more than half of an escort has died...
+    int ReplaceMinFighters = 5;      // ...once this many are free
     float PatrolRadius = 450.0f;
     float EngageRadius = 1300.0f;
     float RerouteDistance = 250.0f;
@@ -266,7 +268,7 @@ namespace HeavyAirEscort {
 
     // Move wall fighters, nearest to the heavy first, into the escort until it holds
     // EscortFighters. Makes the task when there is none. "" = some joined, else why not.
-    string Fill(Escort@ e, const AIFloat3 &in at, const string &in verb)
+    string Fill(Escort@ e, const AIFloat3 &in at, const string &in verb, int atLeast)
     {
         array<int> ids; array<float> dist;
         array<string>@ wall = AirScreen::routes.getKeys();
@@ -278,6 +280,7 @@ namespace HeavyAirEscort {
             ids.insertAt(p, u.id); dist.insertAt(p, d);
         }
         if (ids.length() == 0) return "no wall fighters";
+        if (int(ids.length()) < atLeast) return "only " + ids.length() + " wall fighters";
         const bool fresh = e.task is null;
         if (fresh) {
             @e.task = cast<CRouteTask>(aiMilitaryMgr.Enqueue(TaskF::Route()));
@@ -314,10 +317,11 @@ namespace HeavyAirEscort {
         if (escorts.get(key, @e) && e !is null) {
             e.lastCall = ai.frame; e.lastAttack = ai.frame;
             if (e.task !is null || !ReplaceDue(e)) return;   // standing, or AirTick sends the replacements when due
-            // All dead and overdue: fill it now, or say no so the caller can ask the next AIR.
+            // All dead and overdue: AirTick keeps trying, unless there is another AIR the caller can ask.
             const AIFloat3 pos = ai.GetFriendlyUnitPosition(heavyId, heavyTeam);
-            if (pos.x < 0.0f) return;
-            const string none = Fill(e, pos, "replace");
+            array<int> self = { ai.teamId };
+            if (pos.x < 0.0f || PickAir(pos, self) < 0) return;
+            const string none = Fill(e, pos, "replace", ReplaceMinFighters);
             if (none != "") { escorts.delete(key); Decline(heavyId, heavyTeam, none); }
             return;
         }
@@ -328,7 +332,7 @@ namespace HeavyAirEscort {
         if (at.x < 0.0f) return;   // heavy already gone: nothing to protect
         @e = Escort(); e.heavyId = heavyId; e.heavyTeam = heavyTeam;
         e.startFrame = ai.frame; e.lastCall = ai.frame; e.lastAttack = ai.frame;
-        const string no = Fill(e, at, "detach");
+        const string no = Fill(e, at, "detach", 1);
         if (no != "") { Decline(heavyId, heavyTeam, no); return; }
         escorts.set(key, @e);
         lastDetach = ai.frame;
@@ -392,7 +396,7 @@ namespace HeavyAirEscort {
                 @e.task = null;
             } else if (e.task.IsDead()) { Return(e, "task ended"); escorts.delete(keys[i]); continue; }
             if (ReplaceDue(e) && ai.frame - e.lastAttack <= (KeepSeconds + 2) * SECOND) {
-                const string no = Fill(e, at, "replace");
+                const string no = Fill(e, at, "replace", ReplaceMinFighters);
                 if (no != "" && !e.emptyWall) {
                     e.emptyWall = true;
                     GenericHelpers::LogUtil("[AIR][T3Escort] no replacements yet for heavy " + e.heavyId + ": " + no, 1);
