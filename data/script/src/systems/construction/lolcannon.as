@@ -879,6 +879,23 @@ namespace LolCannon {
         return n;
     }
 
+    // TechCapitalRush: T2 stand-ins for the air crew ordered before the rush owed ships; no plant has them yet
+    void DropAirStandIns()
+    {
+        int n = 0;
+        for (int i = Alive(recruitsAir) - 1; i >= 0; --i) {
+            IBuilderTask@ b = cast<IBuilderTask>(recruitsAir[i]);
+            if (b is null || b.buildDef is null || !IsT2Air(b.buildDef.GetName())) continue;
+            array<CCircuitUnit@>@ on = recruitsAir[i].GetUnits();
+            if (on !is null && on.length() > 0) continue;
+            IUnitTask@ t = recruitsAir[i];
+            recruitsAir.removeAt(i);
+            aiFactoryMgr.AbortTask(t);
+            ++n;
+        }
+        if (n > 0) GenericHelpers::LogUtil("[LolCannon] " + n + " T2 air constructor orders for the air crew dropped: the plant owes capital ships", 1);
+    }
+
     int Queue(CCircuitDef@ d, array<CCircuitUnit@>@ labs, int count, array<IUnitTask@>@ into, bool standIn)
     {
         if (d is null || labs.length() == 0 || count <= 0) return 0;
@@ -942,7 +959,9 @@ namespace LolCannon {
         if (needAir > 0 && budget > 0) {
             int q = 0;
             if (t1Labs.length() > 0) q = Queue(t1Air, t1Labs, AiMin(needAir, budget), recruitsAir, false);
-            else if (t2Labs.length() > 0) q = Queue(t2Air, t2Labs, AiMin(needAir, budget), recruitsAir, false);
+            // owner 2026-12-31: a T2 air plant that owes capital ships makes the T2 crew only, not up to
+            // AirCrew stand-ins for T1 air constructors (played: no ship for 20 minutes)
+            else if (t2Labs.length() > 0 && !TechCapitalRush::Owing()) q = Queue(t2Air, t2Labs, AiMin(needAir, budget), recruitsAir, false);
             if (q > 0) how += (how == "" ? "" : ", ") + q + " for the air crew";
             queued += q;
         }

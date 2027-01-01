@@ -94,6 +94,12 @@ namespace TechCapitalRush {
         return Global::RoleSettings::Tech::CapitalRushFirstBatch + Global::RoleSettings::Tech::CapitalRushNextBatch * (k - 1);
     }
     int Owed() { return BatchEnd(steps); }
+    // Ships or their fighters are owed and waiting T2 air constructors go first: others order only what needs a T2 one.
+    bool Owing()
+    {
+        return Global::RoleSettings::Tech::CapitalRushConstructorsFirst && Selected()
+            && (built < Owed() || fighters < PerShip() * Owed());
+    }
 
     void UpdateSteps()
     {
@@ -135,6 +141,7 @@ namespace TechCapitalRush {
         if (recruit !is null && !recruit.IsDead()
             && (ship is null || aiFactoryMgr.GetPendingRecruitCount(ship) == 0)
             && (fighter is null || aiFactoryMgr.GetPendingRecruitCount(fighter) == 0)) return null;
+        LolCannon::DropAirStandIns();   // up to 50 T2 constructors for work T1 ones do would end the rush
         IUnitTask@ con = aiFactoryMgr.MakeConstructorTask(factory, true);   // waiting orders only, never a new one
         if (con !is null)
             GenericHelpers::LogUtil("[TECH][Capital] a waiting T2 air constructor order goes first at " + factory.circuitDef.GetName() + " "
