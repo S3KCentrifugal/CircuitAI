@@ -108,8 +108,12 @@ namespace LrpcBlock {
     float CrewShare = 0.75f;
     int CrewMinGunners = 2;          // owner 2026-12-27: of them at least this many T2 constructors (only they build the cannons), over the share if need be
     // owner 2026-12-27 (Cells: 60 T1 air constructors parked round the finished turrets, no T2 constructor in the crew)
-    int GunnerWalkSeconds = 60;      // the crew's nearest T2 constructor further than this: the plant makes a T2 air constructor for the block
-    int GunnerRecruits = 2;          // at most this many per block, one at a time; 0: off
+    // owner 2026-12-31: the cannons are started primarily by T2 air constructors ("usually safest and quickest"), this
+    // many assigned to each block: our free ones first, the T2 air plant makes the rest right after TECH's two eco
+    // roles (D-108). T2 land constructors are the backup. 0: off (the quickest T2 constructor of either kind).
+    int AirGunners = 2;
+    int AirGunnerOrders = 8;         // at most this many made per block, replacements for the lost included
+    int AirGunnerLateSeconds = 90;   // an order that ended this long ago with no constructor out of the plant is asked again
     int CrewLendEta = 40;            // turrets up, no cannon begun and no T2 constructor within this many seconds (or the site held as unsafe): the T1 crew works elsewhere till then; 0: off
     bool RouseCrew = true;           // crew members waiting at the block get new work the same second instead of at native's next ask
     int TakeOverSeconds = 15;        // a T2 constructor whose own cannon frame stands starts a cannon whose builder is this much farther off; 0: off
