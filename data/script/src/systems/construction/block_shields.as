@@ -43,6 +43,8 @@ namespace BlockShields {
         array<int> res, misses;
         array<AIFloat3> bad;
         int nextGround = 0, searchStep = -1;
+        string seen;              // the last search for constructors: how many there were to ask
+        int workers = 0;
         bool loose = false;       // no ground reached every cannon of the LRPC block: spots that cover half of them will do
         array<int> freeAt;        // per lattice shift, its free spots as (row * 64 + column)
         array<int> freeShift;
@@ -391,14 +393,17 @@ namespace BlockShields {
     }
 
     // ------------------------------------------------------------ the crew
-    bool Free(CCircuitUnit@ u, CCircuitDef@ d)
+    // crews: also one the lolcannon's or the LRPC block's program holds for what it builds next
+    bool Free(CCircuitUnit@ u, CCircuitDef@ d, bool crews)
     {
         if (u is null || u.circuitDef is null || u.GetBuildProgress() < 1.0f || !u.circuitDef.CanBuild(d)) return false;
         const string name = u.circuitDef.GetName();
         if (!LolCannon::IsT2Air(name) && LolCannon::T2_GROUND.find(name) < 0) return false;
-        if (LolCannon::IsCrew(u.id) || LrpcBlock::IsCrew(u.id) || EcoShields::builderId == u.id) return false;
+        if (EcoShields::builderId == u.id || IsCrew(u.id) || LolCannon::IsEvacuating(u.id)) return false;
+        const bool held = LolCannon::IsCrew(u.id) || LrpcBlock::IsCrew(u.id);
+        if (held && !crews) return false;
         if (Team::Ferry::IsGift(u.id) || Team::Recovery::IsGift(u.id)) return false;
-        if (Global::AISettings::Role == AiRole::TECH && (!TechGrowth::Available(u) || TechGrowth::Exclusive(u))) return false;
+        if (!held && Global::AISettings::Role == AiRole::TECH && (!TechGrowth::Available(u) || TechGrowth::Exclusive(u))) return false;
         if (u.task is null) return true;
         const int type = u.task.GetType();
         return type != int(Task::Type::PLAYER) && type != int(Task::Type::RETREAT) && !u.task.IsExternalControlled();
@@ -411,11 +416,19 @@ namespace BlockShields {
         if (int(b.crew.length()) >= Global::BlockShields::Crew || ai.frame < b.nextClaim) return;
         b.nextClaim = ai.frame + 5 * SECOND;
         array<Id>@ ids = OwnedEconomy::Workers(d);
+        b.seen = ""; b.workers = int(ids.length());
+        // free ones by a safe way; none: up to CrewBorrowed of a crew that waits to build something else (a standing
+        // block comes first); none: any that reach it at all (the guns that shell a block make all of it unsafe)
+        if (b.crew.length() > 0) Pick(b, d, p, ids, 0);
+        else for (int pass = 0; pass < 3 && b.crew.length() == 0; ++pass) Pick(b, d, p, ids, pass);
+    }
+    void Pick(Block@ b, CCircuitDef@ d, const AIFloat3 &in p, array<Id>@ ids, int pass)
+    {
         array<CCircuitUnit@> found;
         array<float> far;
         for (uint i = 0; i < ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (!Free(u, d)) continue;
+            if (!Free(u, d, pass > 0)) continue;
             float dist = sqrt(MapHelpers::SqDist(u.GetPos(ai.frame), p));
             if (dist > Global::BlockShields::CrewDistance) continue;
             dist = AiMax(0.0f, dist - u.circuitDef.GetBuildDistance()) / AiMax(1.0f, u.circuitDef.GetSpeed());   // seconds
@@ -425,14 +438,20 @@ namespace BlockShields {
             while (k < far.length() && far[k] <= dist) ++k;
             far.insertAt(k, dist); found.insertAt(k, u);
         }
-        int probes = 0;
-        for (uint i = 0; i < found.length() && int(b.crew.length()) < Global::BlockShields::Crew && probes < 8; ++i) {
+        const int most = pass == 0 ? Global::BlockShields::Crew : AiMin(Global::BlockShields::Crew, Global::BlockShields::CrewBorrowed);
+        int probes = 0, taken = 0;
+        for (uint i = 0; i < found.length() && int(b.crew.length()) < most && probes < 8; ++i) {
             ++probes;
-            if (aiTerrainMgr.CanReachAtSafe(found[i], p, found[i].circuitDef.GetBuildDistance())) {
-                if (b.crew.length() == 0) b.trip = int(far[i]);
-                b.crew.insertLast(found[i].id);
-            }
+            CCircuitUnit@ u = found[i];
+            const float range = u.circuitDef.GetBuildDistance();
+            if (pass < 2 ? !aiTerrainMgr.CanReachAtSafe(u, p, range) : !aiTerrainMgr.CanReachAt(u, p, range)) continue;
+            if (LrpcBlock::IsCrew(u.id) || LolCannon::IsCrew(u.id)) { LrpcBlock::UnitRemoved(u); LolCannon::UnitRemoved(u); ++taken; }
+            if (b.crew.length() == 0) b.trip = int(far[i]);
+            b.crew.insertLast(u.id);
         }
+        b.seen += (pass == 0 ? "" : ", ") + found.length() + (pass == 0 ? " free" : (pass == 1 ? " with the crews" : " by any way"));
+        if (taken > 0 || (pass == 2 && b.crew.length() > 0))
+            Log(b.Name() + ": " + b.crew.length() + " constructors, " + taken + " of them from a crew" + (pass == 2 ? ", no safe way" : ""));
     }
     void Assign(Block@ b)
     {
@@ -531,7 +550,7 @@ namespace BlockShields {
         const int n = OpenSpot(b, d);
         if (n < 0) { Search(b, d); return; }
         Claim(b, d, b.spots[n]);
-        if (b.crew.length() == 0) { Hold(b, "no T2 constructor of ours is free and reaches (" + int(b.spots[n].x) + ", " + int(b.spots[n].z) + ") safely"); return; }
+        if (b.crew.length() == 0) { Hold(b, "no T2 constructor of ours reaches (" + int(b.spots[n].x) + ", " + int(b.spots[n].z) + "): " + b.seen + ", of " + b.workers); return; }
         Order(b, d, n);
     }
     void Order(Block@ b, CCircuitDef@ d, int n)

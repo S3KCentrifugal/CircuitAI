@@ -31,6 +31,7 @@ namespace BlockShields {
     int SlotMisses = 3;               // orders that ended with no frame before a spot is given up
     int StartSeconds = 60;            // an order with no frame this long after its first constructor could be there is dropped
     int Crew = 3;                     // T2 constructors on one shield; the block's construction turrets join by themselves
+    int CrewBorrowed = 2;             // none free: so many from the crew of the next lolcannon or LRPC block
     float CrewDistance = 6000.0f;
     int CrewLosses = 3;               // this many of them killed within CrewLossSeconds: no further crew for as long
     int CrewLossSeconds = 90;
