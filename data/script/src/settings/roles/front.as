@@ -711,7 +711,7 @@ namespace Front {
             // the t3rush gantry's cluster), and FRONT requisitions up to GantryCaretakerCons of its T1
             // constructors at high priority to build them (busy ones too, except on a factory frame, a
             // retreat or a player order). They go back to the idle pool when the complement stands.
-            // Played: on Tartarus Steppes (GreenParrots, 2026-11-11) FRONT gantries stood with few turrets,
+            // Played: on Tartarus Steppes (the laptop, 2026-11-11) FRONT gantries stood with few turrets,
             // the seated T1 constructors never asked anything but their seat. 0: off (experimental_balanced: 10-14).
             int GantryCaretakersMin = 0;
             int GantryCaretakersMax = 0;

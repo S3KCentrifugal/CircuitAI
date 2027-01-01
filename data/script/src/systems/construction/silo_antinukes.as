@@ -13,7 +13,7 @@
 
 // Antinukes against scouted enemy nuclear silos (owner, 2026-11-15; Global::SiloAntiNukes).
 //
-// Why (owner report, All That Simmers on GreenParrots: a FRONT with no antinuke in 30 min):
+// Why (owner report, All That Simmers on the laptop: a FRONT with no antinuke in 30 min):
 // before this, FRONT's only antinuke came from the commander group's defence planner
 // (defense_planner.as slot 7, CommanderDefense.cpp). That rule is centred on the commander
 // (+-192 elmos), needs a free seat of the group that can build it, +50 metal / +1000 energy and

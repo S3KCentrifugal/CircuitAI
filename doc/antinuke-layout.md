@@ -36,7 +36,7 @@ Source base: 40f68820. Existing 14b802dd DLL, SHA-256 prefix 1db81b038dfd16c7.
 Engine recoil_2026.07.04, BAR test-31740-57a02af, experimental_balanced,
 both AIs +50, ai_incomemultiplier=1, dynamiccheats=0, requested speed 20x.
 
-Evidence and full limitations: `C:\Users\artib\BAR\antinuke-timing\report.md`.
+Evidence and full limitations: `antinuke-timing/report.md` (kept locally, not in this repo).
 The repeatable runner is `tools/playtest/run_antinuke_timing.py`.
 
 | Defender | Start | Complete | First interceptor | Enemy launch | Interceptor launched |

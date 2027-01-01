@@ -14,7 +14,7 @@
 
 GANTRY FRONT CLEAR
 
-Played (VENGEANCE 11-27, live game): AI 8 TECH reserved its gantry cluster 7 at
+Played (the PC, 11-27, live game): AI 8 TECH reserved its gantry cluster 7 at
 (3072, 6112) at frame 40051 with the exit zone of TechFactories::PlanAhead in
 front of it. AI 13 (FRONT) had a porc cluster with a Chimera (legapopupdef) there
 and added an Eviscerator at (3096, 6055) at frame 54875. The gantry (28896)

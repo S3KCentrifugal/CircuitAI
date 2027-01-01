@@ -14,7 +14,7 @@
 
 FRONT GANTRY CLEAR
 
-Played (11-15, 11-18 VENGEANCE infologs): a FRONT whose base had filled up
+Played (infologs of 11-15 and 11-18 on the PC): a FRONT whose base had filled up
 found no reservable gantry footprint within 2048 of its gantry anchors, so
 every order was engine-sited and died with "CBFactoryTask: no site for
 <gantry> at all"; one FRONT reached try 40 without a gantry.

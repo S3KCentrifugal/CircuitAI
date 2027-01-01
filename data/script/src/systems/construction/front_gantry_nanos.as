@@ -1,7 +1,7 @@
 #include "../../helpers/construction/support_site_helpers.as"
 
 // FRONT gantry caretakers (owner, 2026-11-12; Front::GantryCaretakers*). Played (Tartarus Steppes on
-// GreenParrots, 2026-11-11): FRONT T3 gantries finished with few construction turrets and added the
+// the laptop, 2026-11-11): FRONT T3 gantries finished with few construction turrets and added the
 // rest slowly. FRONT's T1 constructors are seated (FrontConstructors) and answer only their seat's work,
 // so no turret provider ever reached them; the native assist and Front_TryBuildNano added one now and
 // then. Now, as TECH's t3rush gantry cluster does (tech_gantry.as T3RushTurret / SupportOrder):

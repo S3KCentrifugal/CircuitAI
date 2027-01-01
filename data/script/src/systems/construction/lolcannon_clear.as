@@ -16,7 +16,7 @@
 
 LOLCANNON CLEAR
 
-Played (VENGEANCE infolog 11-18, team 8 legstarfall): every candidate within
+Played (infolog of 11-18 on the PC, team 8 legstarfall): every candidate within
 reach was "on ally layouts, reservations or structures" (45 of 384) or scored
 below SiteMinScore (21 scored, 0 tried) because our own base stood on it; after
 six failed searches the site went 8769 from home, two back levels out.
