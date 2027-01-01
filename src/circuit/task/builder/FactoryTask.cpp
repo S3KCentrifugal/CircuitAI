@@ -137,15 +137,21 @@ void CBFactoryTask::FindBuildSite(CCircuitUnit* builder, const AIFloat3& pos, fl
 	if (preferredFacing >= 0) facing = preferredFacing;
 	else FindFacing(pos);
 
+	// 2027-01-01: siteIgnoreThreat counts here as for every other construction (IBuilderTask::FindBuildSite).
+	// Headless Proving Grounds and Carrot Mountains: enemy air over TECH's base refused each T2 air plant site.
+	auto reach = [this, terrainMgr, builder](const AIFloat3& p) {
+		const float range = builder->GetCircuitDef()->GetBuildDistance();
+		return siteIgnoreThreat ? terrainMgr->CanReachAt(builder, p, range) : terrainMgr->CanReachAtSafe(builder, p, range);
+	};
 	CTerrainManager::TerrainPredicate predicate;
 	if (reprDef == nullptr) {
-		predicate = [terrainMgr, builder](const AIFloat3& p) {
-			return terrainMgr->CanReachAtSafe(builder, p, builder->GetCircuitDef()->GetBuildDistance());
+		predicate = [reach](const AIFloat3& p) {
+			return reach(p);
 		};
 	} else {
 		CCircuitDef* reprDef = this->reprDef;
-		predicate = [terrainMgr, builder, reprDef](const AIFloat3& p) {
-			return terrainMgr->CanReachAtSafe(builder, p, builder->GetCircuitDef()->GetBuildDistance())
+		predicate = [terrainMgr, reach, reprDef](const AIFloat3& p) {
+			return reach(p)
 					&& terrainMgr->CanBeBuiltAt(reprDef, p);
 		};
 	}
@@ -309,8 +315,8 @@ void CBFactoryTask::FindBuildSite(CCircuitUnit* builder, const AIFloat3& pos, fl
 	// the map's own buildability of the footprint.
 	circuit->LOG("CBFactoryTask: no site for %s in a usable %s area near (%.0f, %.0f); retrying without the area check",
 			buildDef->GetDef()->GetName(), reprDef->GetDef()->GetName(), pos.x, pos.z);
-	predicate = [terrainMgr, builder](const AIFloat3& p) {
-		return terrainMgr->CanReachAtSafe(builder, p, builder->GetCircuitDef()->GetBuildDistance());
+	predicate = [reach](const AIFloat3& p) {
+		return reach(p);
 	};
 	if (preferredFacing >= 0) facing = preferredFacing;
 	else FindFacing(pos);

@@ -1467,6 +1467,7 @@ namespace LrpcBlock {
     // The T2 air plant the block's constructors come from (Global::LrpcBlock::AirPlantMetalIncome).
     IUnitTask@ plantTask = null;
     int plantCon = -1;
+    int plantSlot = -1;   // the site this order reserved, given back when the order dies unbuilt
     int nextPlant = 0;
 
     // manager/builder.as AiMakeTask: the plant's constructor stays on its order; null for everyone else. O(1).
@@ -1501,7 +1502,16 @@ namespace LrpcBlock {
         CCircuitDef@ plant = ai.GetCircuitDef(UnitHelpers::GetT2AirPlantForSide(side));
         CCircuitDef@ con = ai.GetCircuitDef(UnitHelpers::GetT1AirConstructorNameForSide(side));
         if (plant is null || con is null) return;
-        if (plantTask !is null && plantTask.IsDead()) { @plantTask = null; plantCon = -1; nextPlant = ai.frame + 5 * SECOND; }
+        if (plantTask !is null && plantTask.IsDead()) {
+            @plantTask = null; plantCon = -1; nextPlant = ai.frame + 5 * SECOND;
+            // Headless 01-01 (Proving Grounds): 64 dead orders held 64 sites, then the base had none left
+            if (plantSlot >= 0 && plant.count == 0) {
+                GenericHelpers::LogUtil("[LrpcBlock] the T2 air plant order died unbuilt: its site is free again, air threat there "
+                    + formatFloat(aiBattle.AirThreat(aiTerrainMgr.GetReservationPos(plantSlot)), "", 0, 1), 1);
+                aiTerrainMgr.ReleaseReservation(plantSlot);
+            }
+            plantSlot = -1;
+        }
         if (plantTask !is null) {
             CCircuitUnit@ u = ai.GetTeamUnit(plantCon);
             if (u !is null && u.task is plantTask) return;
@@ -1522,9 +1532,10 @@ namespace LrpcBlock {
         IUnitTask@ t = aiBuilderMgr.FindQueuedTask(u, int(Task::BuildType::FACTORY));
         IBuilderTask@ b = (t is null) ? null : cast<IBuilderTask>(t);
         const bool taken = (b !is null && b.buildDef is plant);
+        plantSlot = -1;
         if (!taken) {
             @t = CompactEco::Active() ? CompactEco::OrderFactory(plant, u, 300 * SECOND) : null;
-            if (t is null) @t = Layout::OrderFactory(plant, 300 * SECOND);
+            if (t is null) { @t = Layout::OrderFactory(plant, 300 * SECOND); if (t !is null) plantSlot = Layout::lastFactorySlot; }
             if (t is null) @t = Builder::EnqueueT2AirPlant(side, Layout::BaseCentre(), SQUARE_SIZE * 32, 300 * SECOND);
         }
         if (t is null || t.IsDead()) {
@@ -1532,6 +1543,10 @@ namespace LrpcBlock {
             nextPlant = ai.frame + 30 * SECOND;
             return;
         }
+        // At home: enemy aircraft near the base make native drop such an order without a word (canAutoAbort) or refuse
+        // its site (siteIgnoreThreat). Headless 01-01: 5 of 12 TECHs ordered the plant every 6 s for up to 6 minutes.
+        @b = cast<IBuilderTask>(t);
+        if (b !is null) { b.canAutoAbort = false; b.siteIgnoreThreat = true; }
         @plantTask = t; plantCon = u.id;
         aiBuilderMgr.AssignTask(u, t);
         GenericHelpers::LogUtil("[LrpcBlock] " + u.circuitDef.GetName() + " " + u.id + (taken ? " takes the waiting order of" : " orders")

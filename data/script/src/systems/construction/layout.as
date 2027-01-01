@@ -1987,8 +1987,10 @@ namespace Layout {
     // D-103: a factory ordered on a layout site (ReserveFactorySite), pinned;
     // null when the layout has no site for it
     // atHome: never sent to a front cluster (reactor_recovery.as)
+    int lastFactorySlot = -1;   // the slot OrderFactory reserved last: a caller whose order dies unbuilt gives it back
     IUnitTask@ OrderFactory(CCircuitDef@ def, int timeout, bool atHome = false)
     {
+        lastFactorySlot = -1;
         // D-114: a land factory from +200 metal goes to a front factory cluster
         if (def !is null && !atHome) {
             bool routed;
@@ -1996,6 +1998,7 @@ namespace Layout {
             if (routed) return ft;
         }
         const int id = ReserveFactorySite(def);
+        lastFactorySlot = id;
         if (id < 0) return null;
         const AIFloat3 p = aiTerrainMgr.GetReservationPos(id);
         IUnitTask@ t = aiBuilderMgr.Enqueue(TaskB::Factory(Task::Priority::NOW, def, p, null, 0.0f, false, true, timeout));
