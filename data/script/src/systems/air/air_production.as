@@ -189,13 +189,16 @@ namespace AirProduction {
         const bool emergency = AirBaseResponse::Emergency() || airEmergency;
         if (emergency) emergencyFrame = ai.frame;
         // owner 2026-12-31: the plant's bomber share comes before the standing fighters, the pickets and the
-        // growth holds; an air emergency, an energy stall and an empty home screen still come first
+        // growth holds; an energy stall and an empty home screen still come first
         const bool steady = advanced && AirSteady::Enabled();
         if (steady) {
             AirSteady::SetShare(AirEconomy::StrikeOrders(homeValue));
-            if (affordable && !AirEconomy::recovery && !airEmergency && fighterDef !is null && homeValue + futureValue
+            // The due batch goes on through an air emergency: a raided seat sat on 2 bombers for 4 minutes (Isthmus).
+            const bool due = AirSteady::BatchDue() || (AirSteady::paced && aiTerrainMgr.GetLayoutInt("air.batch.left." + u.id, 0) > 0
+                && aiTerrainMgr.GetLayoutInt("air.batch.kind." + u.id, 0) == 2);
+            if (affordable && !AirEconomy::recovery && (!airEmergency || due) && fighterDef !is null && homeValue + futureValue
                 >= float(Global::RoleSettings::Air::HomeFighterFloor) * fighterDef.costM) {
-                @t = SteadyBomber(u, side);
+                @t = SteadyBomber(u, side, airEmergency);
                 if (t !is null) return t;
             }
         }
@@ -419,7 +422,7 @@ namespace AirProduction {
     // The bomber (or Liche) a T2 plant owes its share, or the rest of a bomber batch it has open. A fighter
     // batch finishes first. The bank or the production share covers it, or the
     // seat's batch is due (AirSteady::BatchDue); the growth reserve does not wait.
-    IUnitTask@ SteadyBomber(CCircuitUnit@ plant, const string &in side)
+    IUnitTask@ SteadyBomber(CCircuitUnit@ plant, const string &in side, bool airEmergency)
     {
         if (!AirSteady::Income()) return null;
         // A radar plane batch waits behind the standing fighters, for minutes on a young plant; bombers cut in on it.
@@ -442,7 +445,7 @@ namespace AirProduction {
         }
         if (!wanted) return null;
         if (open != 0) EndBatch(plant, "bombers first");
-        AirSteady::Opening(!funded);
+        AirSteady::Opening(!funded || airEmergency);
         @t = Recruit(plant, bomber, Projected(d) + 1, "wave.steady", Task::Priority::NORMAL);
         if (t !is null) AirLiches::Ordered(false);
         return t;
