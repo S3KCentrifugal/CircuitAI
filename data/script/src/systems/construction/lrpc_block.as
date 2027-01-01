@@ -1439,7 +1439,10 @@ namespace LrpcBlock {
             IBuilderTask@ b = cast<IBuilderTask>(f.task);
             if (busy.isEmpty() && b !is null && !b.IsDead() && b.buildDef !is null) busy = b.buildDef.GetName();
         }
-        if (plants == 0) return frames > 0 ? "the T2 air plant is not finished" : "no T2 air plant";
+        if (plants == 0) {
+            CCircuitDef@ p = ai.GetCircuitDef(UnitHelpers::GetT2AirPlantForSide(Global::AISettings::Side));
+            return (frames > 0 || (p !is null && p.count > 0)) ? "the T2 air plant is not finished" : "no T2 air plant";
+        }
         if (airOrders.length() > 0) return "in the plant";
         if (TechBuild::AirRoleVacant()) return "an eco role comes first";
         if (airOrdered >= Global::LrpcBlock::AirGunnerOrders) return "order limit reached";
@@ -1600,10 +1603,14 @@ namespace LrpcBlock {
             ours = true;
         }
         if (phase != BUILD || crew.exists(Key(u.id)) || AirHave(gun) >= Global::LrpcBlock::AirGunners || !GunsLeft()) return;
-        if (!Free(u)) {
+        // One made for the block is the block's. A gantry that waits for its constructor counts every new one of that
+        // name as its own (TechGantryCrew::Holds), and its own order is ahead of ours in the plant (staged 01-01: two
+        // made for the block went there, both assigned 347 s into the program).
+        const bool energy = TechBuild::AirRoleVacant() || TechBuild::IsDedicatedAirCon(u) || TechGrowth::Dedicated(u);
+        if (!Free(u) && (!ours || energy || !TechGantryCrew::Holds(u))) {
             if (ours && airOrdered > 0) --airOrdered;   // another one is made
             GenericHelpers::LogUtil("[LrpcBlock] new " + u.circuitDef.GetName() + " " + u.id + " goes elsewhere first ("
-                + (LolCannon::TechEnergyBuilder(u) ? "TECH's energy" : "another crew") + ")", 1);
+                + (energy ? "TECH's energy" : (TechGantryCrew::Holds(u) ? "the gantry" : "another crew")) + ")", 1);
             return;
         }
         crew.set(Key(u.id), true);
