@@ -192,6 +192,17 @@ namespace AirProduction {
         // growth holds; an energy stall and an empty home screen still come first
         const bool steady = advanced && AirSteady::Enabled();
         if (steady) {
+            // Between two batches a missing, funded constructor goes first, on the crew rules below: bomber batches and
+            // the refill of the fighters the waves take are never done, so the crew stood at 1 of 2 for 12 minutes.
+            if (aiTerrainMgr.GetLayoutInt("air.batch.left." + u.id, 0) <= 0
+                && ProductionMath::ConstructorTurn(aiTerrainMgr.GetLayoutInt("air.crew.streak." + u.id, 0), Global::RoleSettings::Air::ConstructorsPerFighter)) {
+                CCircuitDef@ crew = ai.GetCircuitDef(cons);
+                const int crewTarget = AirEconomy::ConstructorTarget(crew, true);
+                if (WorkforceDue(u, crew, crewTarget, emergency)) {
+                    @t = Recruit(u, cons, crewTarget, "constructor.expand", Task::Priority::HIGH, true);
+                    if (t !is null) return t;
+                }
+            }
             AirSteady::SetShare(AirEconomy::StrikeOrders(homeValue));
             // The due batch goes on through an air emergency: a raided seat sat on 2 bombers for 4 minutes (Isthmus).
             const bool due = AirSteady::BatchDue() || (AirSteady::paced && aiTerrainMgr.GetLayoutInt("air.batch.left." + u.id, 0) > 0
@@ -264,13 +275,7 @@ namespace AirProduction {
         const bool openingReady = basic && AirRaids::OpeningPending() && AirMath::T1OpeningReady(AirEconomy::CompletedConstructors(),
             Global::RoleSettings::Air::OpeningAirConstructors, AirEconomy::OpeningNanoCompleted(), AirEconomy::OpeningNanoTarget(), AirEconomy::recovery);
         const string openingBomber = side == "cortex" ? "corshad" : side == "legion" ? "legmos" : "armthund";
-        float producerPower = u.circuitDef.GetBuildSpeed();
-        for (uint b = 0; b < AirLayout::bays.length() && b < AirEconomy::power.length(); ++b)
-            if (AirLayout::bays[b].factoryId == u.id) producerPower = AiMax(producerPower, AirEconomy::power[b]);
-        const bool workforceTurn = AirMath::WorkforceTurn(Projected(builder) < constructors,
-            AirEconomy::FundConstructor(builder, producerPower), emergency,
-            aiTerrainMgr.GetLayoutInt("air.combat.streak." + u.id, 0),
-            Global::RoleSettings::Air::CombatOrdersPerEconomyConstructor);
+        const bool workforceTurn = WorkforceDue(u, builder, constructors, emergency);
         if (workforceTurn) {
             if (ProductionMath::ConstructorTurn(aiTerrainMgr.GetLayoutInt("air.crew.streak." + u.id, 0), Global::RoleSettings::Air::ConstructorsPerFighter)) {
                 @t = Recruit(u, cons, constructors, "constructor.expand", Task::Priority::HIGH, true);
@@ -418,6 +423,15 @@ namespace AirProduction {
         if (fundedProduction && t is null && fd !is null && fd.IsAvailable(ai.frame) && u.circuitDef.CanBuild(fd))
             Invariants::Violation("INV-187", "" + u.id, "funded T2 AIR factory failed to queue its available fallback fighter");
         return t is null ? Hold(advanced, "fallbackFailed") : t;
+    }
+    // A constructor is missing, both resources cover it, and an emergency has had its combat orders.
+    bool WorkforceDue(CCircuitUnit@ plant, CCircuitDef@ builder, int target, bool emergency)
+    {
+        float producerPower = plant.circuitDef.GetBuildSpeed();
+        for (uint b = 0; b < AirLayout::bays.length() && b < AirEconomy::power.length(); ++b)
+            if (AirLayout::bays[b].factoryId == plant.id) producerPower = AiMax(producerPower, AirEconomy::power[b]);
+        return AirMath::WorkforceTurn(Projected(builder) < target, AirEconomy::FundConstructor(builder, producerPower), emergency,
+            aiTerrainMgr.GetLayoutInt("air.combat.streak." + plant.id, 0), Global::RoleSettings::Air::CombatOrdersPerEconomyConstructor);
     }
     // The bomber (or Liche) a T2 plant owes its share, or the rest of a bomber batch it has open. A fighter
     // batch finishes first. The bank or the production share covers it, or the
