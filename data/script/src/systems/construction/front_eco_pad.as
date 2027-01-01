@@ -73,6 +73,7 @@ namespace FrontEcoPad {
     int overflowRetry = 0;
     array<IUnitTask@> natives;  // native fusion / AFUS orders noted on TaskAdded
     array<int> nativeSeen;
+    array<IUnitTask@> fusionOrders;   // live fusion orders of ours, whoever gave them (TaskRemoved takes them off)
 
     string Side() { return Global::AISettings::Side; }
     CCircuitDef@ NanoDef() { return ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Side())); }
@@ -548,6 +549,37 @@ namespace FrontEcoPad {
     }
     // Front_BuilderAiTaskAdded: native fusion / AFUS orders reach builders without our AiMakeTask too (build
     // chain, native economy); noted here and moved on the next tick while nobody has framed them
+    // From Builder::AiTaskAdded itself: the roles' BuilderAiTaskAddedHandler is not called (builder.as), NoteNative neither
+    void NoteFusion(IUnitTask@ task)
+    {
+        IBuilderTask@ b = cast<IBuilderTask>(task);
+        if (b is null || b.IsDead() || b.buildDef is null) return;
+        // any faction's, as Builder::FusionQueuedCount counts them: TECH gives its allies T2 constructors of its own faction
+        if (UnitHelpers::GetAllFusionReactors().find(b.buildDef.GetName()) < 0) return;
+        fusionOrders.insertLast(task);
+    }
+    // Unframed fusion orders nobody works on (beyond > 0: only those further than that from our start), cancelled; returns how many. staffed = unframed orders with a builder.
+    int ReleaseFusionOrders(const string &in why, int &out staffed, float beyond = 0.0f)
+    {
+        staffed = 0;
+        array<IUnitTask@> idle;   // AbortTask calls TaskRemoved, which edits fusionOrders
+        for (uint i = 0; i < fusionOrders.length(); ++i) {
+            IBuilderTask@ b = cast<IBuilderTask>(fusionOrders[i]);
+            if (b is null || b.IsDead() || b.target !is null) continue;
+            if (fusionOrders[i].GetUnits().length() > 0) { ++staffed; continue; }
+            if (beyond > 0.0f && MapHelpers::SqDist(b.GetBuildPos(), Global::Map::StartPos) <= beyond * beyond) continue;
+            idle.insertLast(fusionOrders[i]);
+        }
+        int n = 0;
+        for (uint i = 0; i < idle.length(); ++i) {
+            if (idle[i].IsDead()) continue;
+            const AIFloat3 at = cast<IBuilderTask>(idle[i]).GetBuildPos();
+            GenericHelpers::LogUtil("[FRONT][Pad] idle fusion order at (" + int(at.x) + "," + int(at.z) + ") cancelled: " + why, 1);
+            aiBuilderMgr.AbortTask(idle[i]);
+            ++n;
+        }
+        return n;
+    }
     void NoteNative(IUnitTask@ task)
     {
         if (ordering || task is null || !InUse()) return;
@@ -695,6 +727,33 @@ namespace FrontEcoPad {
     // u builds (or walks to) the first fusion: no other rung takes it off (manager/builder.as, FrontFactoryNanos::Takeable)
     bool OnFirstFusion(CCircuitUnit@ u) { return Builder::IsOnFusion(u) && FusionPending(); }
     int claimLog = -100000;
+    // Inside the range (plus FirstFusionPorcMargin) of a known enemy ground defence, half-built ones and long-range
+    // cannons left out: native ends such a constructor's job in the frame it gets it and walks it out (CON SAFETY)
+    array<float>@ porcRows = null;
+    int porcAt = -100000;
+    int unsafeLog = -100000;
+    bool InEnemyReach(CCircuitUnit@ u)
+    {
+        const float margin = Global::RoleSettings::Front::FirstFusionPorcMargin;
+        if (margin < 0.0f) return false;
+        if (ai.frame - porcAt >= 2 * SECOND) { porcAt = ai.frame; @porcRows = aiMilitaryMgr.EnemyLandPorc(1600.0f); }
+        if (porcRows is null) return false;
+        const AIFloat3 at = u.GetPos(ai.frame);
+        for (uint i = 0; i + 5 < porcRows.length(); i += 6) {
+            if (porcRows[i + 5] < 0.5f) continue;
+            CCircuitDef@ d = ai.GetCircuitDef(int(porcRows[i + 1]));
+            if (d is null) continue;
+            const float r = d.GetMaxRange() + margin;
+            if (MapHelpers::SqDist(AIFloat3(porcRows[i + 2], 0.0f, porcRows[i + 3]), at) >= r * r) continue;
+            if (ai.frame - unsafeLog >= 60 * SECOND) {
+                unsafeLog = ai.frame;
+                GenericHelpers::LogUtil("[FRONT][Pad] first fusion not given to " + u.circuitDef.GetName() + " " + u.id + " at ("
+                    + int(at.x) + "," + int(at.z) + "): in reach of enemy " + d.GetName(), 1);
+            }
+            return true;
+        }
+        return false;
+    }
     // manager/builder.as, ahead of the local mex upgrade, edge porc, forward radar and the role handler: a T2
     // constructor that is free, or walking to a build not framed yet, takes the first fusion. The pad's bay first;
     // with no pad or no bay in its reach, a queued fusion nobody builds, else an ordinary site near our start.
@@ -711,22 +770,30 @@ namespace FrontEcoPad {
         }
         if (!FrontFactoryNanos::Free(u) && !FrontFactoryNanos::Takeable(u)) return null;
         if (Builder::FusionBuildTask !is null && !Builder::FusionBuildTask.IsDead() && Builder::FusionBuildTask.GetUnits().length() > 0) return null;
+        if (InEnemyReach(u)) return null;
         IUnitTask@ t = Drive(u, true, true);
         string how = "pad";
         if (t is null) {
             if (afusTasks.length() > 0) return null;   // the pad's order has its builder
+            int walking = 0;
+            if (Global::RoleSettings::Front::FirstFusionBaseRadius > 0.0f)
+                ReleaseFusionOrders("too far forward for the first fusion", walking, Global::RoleSettings::Front::FirstFusionBaseRadius);
             @t = Builder::UnstaffedFusionTask(u);
             if (t !is null && t.GetUnits().length() > 0) return null;
             how = "queued order with nobody on it";
         }
+        int staffed = 0;
         if (t is null) {
+            if (Global::RoleSettings::Front::ReleaseIdleFusionOrders)
+                ReleaseFusionOrders("nobody on it and " + u.circuitDef.GetName() + " " + u.id + " cannot take it", staffed);
             @t = Builder::EnqueueFUS(UnitHelpers::GetSideForUnitName(u.circuitDef.GetName()), Global::Map::StartPos, SQUARE_SIZE * 32, 300 * SECOND, Task::Priority::HIGH);
             how = "no pad bay in reach, near our start";
         }
         if (t !is null || ai.frame - claimLog >= 60 * SECOND) {
             claimLog = ai.frame;
             GenericHelpers::LogUtil("[FRONT][Pad] first fusion " + (t is null ? "refused" : "taken") + " by " + u.circuitDef.GetName() + " " + u.id
-                + (t is null ? "" : " (" + how + ")") + " | M +" + int(Economy::GetMinMetalIncomeLast10s()) + " bank " + int(aiEconomyMgr.metal.current), 1);
+                + (t is null ? " (fusion orders " + fusionOrders.length() + ", with a builder " + staffed + ", counted "
+                    + Builder::FusionQueuedCount + ")" : " (" + how + ")") + " | M +" + int(Economy::GetMinMetalIncomeLast10s()) + " bank " + int(aiEconomyMgr.metal.current), 1);
         }
         return t;
     }
@@ -734,6 +801,7 @@ namespace FrontEcoPad {
     {
         if (!Global::RoleSettings::Front::EcoPadDrive || !Active() || u is null || u.circuitDef is null
             || !Team::IsT2Constructor(u.circuitDef) || !(FrontFactoryNanos::Free(u) || (takeWalking && FrontFactoryNanos::Takeable(u)))) return null;
+        if (FusionPending() && InEnemyReach(u)) return null;
         Prune(afusTasks, afusSlots);
         if (afusTasks.length() > 0) {
             for (uint i = 0; i < afusTasks.length(); ++i) {
@@ -1009,7 +1077,22 @@ namespace FrontEcoPad {
         // reservations (native placement matches a reserved slot of its def) before the 10 s return below, and the
         // bays held fusions again. In the fusions' reclaim era an emptied fusion bay goes back to AFUS at once.
         if (ReclaimFusions() && Total(3, 0) > 0) restoreAfter = 0;
-        if (ai.frame >= restoreAfter && FinishedFusions() >= 1) {
+        const bool fusionStands = FinishedFusions() >= 1;
+        if (!fusionStands && Global::RoleSettings::Front::FusionBayFreedAtOnce && Total(3, 0) > 0) {
+            // no fusion yet: only the emptied fusion bays are laid back, the T1 eco still stands on the rest
+            const int freed = ReturnFusionBays();
+            bool wasOpen;
+            if (freed > 0 && LayoutOpen(wasOpen)) {
+                int laid = 0;
+                for (uint i = 0; i < pads.length(); ++i)
+                    laid += aiTerrainMgr.RestoreEconomyPad(pads[i].key, NanoDef(), AfusDef(), ConvDef(), 32);
+                if (!wasOpen) aiTerrainMgr.SetLayoutEnabled(false);
+                restoredTotal += laid;
+                GenericHelpers::LogUtil("[FRONT][Pad] " + freed + " fusion bay(s) freed before the first fusion, " + laid
+                    + " bays laid back | AFUS bays " + Total(1, -1) + " free " + Total(1, 0) + " at " + FrontEcoLadder::Clock(ai.frame), 1);
+            }
+        }
+        if (ai.frame >= restoreAfter && fusionStands) {
             restoreAfter = ai.frame + Global::RoleSettings::Front::EcoPadRestoreSeconds * SECOND;
             const int returned = ReturnFusionBays();
             bool wasOn;
@@ -1062,7 +1145,9 @@ namespace FrontEcoPad {
     // Front_BuilderAiTaskRemoved: how a pad order ended; an overflow site whose order died unframed is freed
     void TaskRemoved(IUnitTask@ task, bool done)
     {
-        if (task is null || !InUse()) return;
+        if (task is null) return;
+        for (int i = int(fusionOrders.length()) - 1; i >= 0; --i) if (fusionOrders[i] is task) fusionOrders.removeAt(uint(i));
+        if (!InUse()) return;
         string what = "";
         int slot = -1;
         for (uint i = 0; i < afusTasks.length() && slot < 0; ++i) if (afusTasks[i] is task) { what = "reactor"; slot = afusSlots[i]; }

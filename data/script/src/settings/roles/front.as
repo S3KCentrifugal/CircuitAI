@@ -163,6 +163,12 @@ namespace Front {
             // Start Caps
             int StartCapRezBots = 10;
             int StartCapT1AircraftPlants = 0;
+            // All That Glitters 2026-12-31, AI 12: two Legion T2 air constructors traded by the AIR AI for a turret gave native's
+            // factory switch a T2 air plant to order; it built two (2900 metal each) with no fusion and left them idle
+            int StartCapT2AircraftPlants = 0;
+            // Native's factory switch: no air plant ever, and until the first fusion stands nothing but a missing T1 or T2
+            // ground factory (front.as Front_ExtraFactoryHeld). false = the caps only
+            bool HoldExtraFactories = true;
             int StartCapNukeSilos = 0;
 
             // T3 gantries (owner, 2026-11-01; systems/production/front_gantry.as): build TECH's late heavies
@@ -387,6 +393,22 @@ namespace Front {
             // Owner 2026-12-28: the first fusion (none stands yet) starts a little earlier than the later reactors
             float FirstFusionBankShare = 0.25f;
             float FirstFusionMetalIncome = 35.0f;
+            // All That Glitters 2026-12-31, AI 12: the first fusion orders went to a T2 constructor beside the forward plant, in
+            // enemy defence reach, and ended the frame they were given; the one that got a frame stood 809 from the start,
+            // toward the front, and was lost. A T2 constructor within a known enemy ground defence's range plus this margin
+            // does not take the first fusion (< 0 = off), and a queued order further than FirstFusionBaseRadius from our
+            // start is replaced by one at the base (0 = off) (front_eco_pad.as ClaimFirst)
+            float FirstFusionPorcMargin = 100.0f;
+            float FirstFusionBaseRadius = 700.0f;
+            // All That Glitters 2026-12-31, AI 12: one native fusion order from before the pad was planned lay unstaffed for
+            // most of the game; EnqueueFUS allows one queued fusion, so every claim was refused (22:21-50:15, 2-8k metal
+            // banked). Unframed fusion orders with nobody on them are cancelled when a T2 constructor asks for the first
+            // fusion and cannot take one, and it gets a new order (front_eco_pad.as ReleaseFusionOrders)
+            bool ReleaseIdleFusionOrders = true;
+            // All That Glitters 2026-12-31, AI 12: two pad fusion orders died unframed at 21:10 and 21:17 and kept both fusion
+            // bays reserved until a fusion stood elsewhere (55:38). A bay whose order ended unframed is free again at once,
+            // also while no fusion stands (front_eco_pad.as Tick). false = only after the first fusion
+            bool FusionBayFreedAtOnce = true;
             // Owner 2026-12-02: overflow AFUS sites once no bay is free (half the pad's turrets must reach), and extra pads
             int EcoPadMaxPads = 1;                 // pads per FRONT, the first included
             int EcoPadExtraFreeBays = 0;           // the next pad is reserved once the pads' free AFUS bays drop to this
