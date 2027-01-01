@@ -192,9 +192,10 @@ namespace AirProduction {
         // growth holds; an energy stall and an empty home screen still come first
         const bool steady = advanced && AirSteady::Enabled();
         if (steady) {
-            // Between two batches a missing, funded constructor goes first, on the crew rules below: bomber batches and
-            // the refill of the fighters the waves take are never done, so the crew stood at 1 of 2 for 12 minutes.
-            if (aiTerrainMgr.GetLayoutInt("air.batch.left." + u.id, 0) <= 0
+            // A missing, funded constructor goes first, on the crew rules below: bomber batches and the refill of the
+            // fighters the waves take are never done, so the crew stood at 1 of 2 for 12 minutes. Inside a bomber batch
+            // too: the shortage comes and goes within seconds and is missed at the batch's end (Scylla: crew 5, not 16).
+            if ((aiTerrainMgr.GetLayoutInt("air.batch.left." + u.id, 0) <= 0 || aiTerrainMgr.GetLayoutInt("air.batch.kind." + u.id, 0) == 2)
                 && ProductionMath::ConstructorTurn(aiTerrainMgr.GetLayoutInt("air.crew.streak." + u.id, 0), Global::RoleSettings::Air::ConstructorsPerFighter)) {
                 CCircuitDef@ crew = ai.GetCircuitDef(cons);
                 const int crewTarget = AirEconomy::ConstructorTarget(crew, true);
