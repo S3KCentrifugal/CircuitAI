@@ -392,7 +392,83 @@ namespace LolCannon {
         const string s = Side();
         return ai.GetCircuitDef(s == "legion" ? "legadvestore" : (s == "cortex" ? "coruwadves" : "armuwadves"));
     }
-    int StoresNeeded() { return (Side() == "legion") ? Global::LolCannon::LegionStorages : Global::LolCannon::Storages; }
+    // One cannon's full set of storages
+    int StoresFull() { return (Side() == "legion") ? Global::LolCannon::LegionStorages : Global::LolCannon::Storages; }
+
+    // The shared storages (owner 2026-12-31: cannons 2, 3, 4 omit new storages while the first one's still stand).
+    // Energy storage is one pool per AI, so once a cannon of ours has been finished every later program (a rebuild
+    // too) lays out only the storages missing from one full set, counted round every site a program of ours had.
+    bool everBuilt = false;          // a cannon was finished once: later programs share
+    array<AIFloat3> storeSites;      // every site a program had (kept when the site or its cannon is lost)
+    array<float> storeSiteReach;     // ... how far round it its storages are looked for
+    bool sharedStores = false;       // the running project shares (set with its slots)
+    dictionary sharedIds;            // the storages that stood or were framed when its slots were set: not its own
+    int poolFrame = -1, poolDone = 0, poolAll = 0;
+    bool Sharing() { return Global::LolCannon::ShareStorages && everBuilt; }
+    bool InPool(const AIFloat3 &in p)
+    {
+        for (uint i = 0; i < storeSites.length(); ++i)
+            if (MapHelpers::SqDist(storeSites[i], p) <= storeSiteReach[i] * storeSiteReach[i]) return true;
+        return false;
+    }
+    // Finished / all (frames too) shared storages of ours. One owned-unit pass per frame asked: planning asks per
+    // candidate site. O(our units + storages x sites).
+    void CountPool()
+    {
+        if (poolFrame == ai.frame) return;
+        poolFrame = ai.frame; poolDone = 0; poolAll = 0;
+        CCircuitDef@ st = Store();
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        for (uint i = 0; st !is null && i < ids.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (u is null || u.circuitDef !is st || !InPool(u.GetPos(ai.frame))) continue;
+            ++poolAll;
+            if (u.GetBuildProgress() >= 1.0f) ++poolDone;
+        }
+    }
+    void AddStoreSite(const AIFloat3 &in p, float reach)
+    {
+        for (uint i = 0; i < storeSites.length(); ++i)
+            if (MapHelpers::SqDist(storeSites[i], p) < 100.0f * 100.0f) { storeSiteReach[i] = AiMax(storeSiteReach[i], reach); poolFrame = -1; return; }
+        storeSites.insertLast(p); storeSiteReach.insertLast(reach);
+        poolFrame = -1;
+    }
+    // Storages the next site is to be laid out with
+    int StoresNeeded()
+    {
+        if (!Sharing()) return StoresFull();
+        CountPool();
+        return AiMax(0, StoresFull() - poolAll);
+    }
+    // ... and those of the running project (its slots are fixed when it begins)
+    int ProjectStores() { return sharedStores ? int(storePos.length()) : StoresFull(); }
+    // The first `n` of these slots with no storage of ours on them (a rebuild, a started site taken up again)
+    array<AIFloat3> OpenSlots(const array<AIFloat3> &in at, int n)
+    {
+        array<AIFloat3> r;
+        for (uint k = 0; k < at.length() && int(r.length()) < n; ++k)
+            if (aiBuilderMgr.FindOwnNear(at[k], 24.0f, Store()) is null) r.insertLast(at[k]);
+        return r;
+    }
+    // From ResetSlots: the project's storages are fixed; what stands now belongs to the pool, not to it
+    void NoteStores()
+    {
+        sharedStores = Sharing();
+        sharedIds.deleteAll();
+        if (site.x < 0.0f) return;
+        if (sharedStores) {
+            CCircuitDef@ st = Store();
+            CountPool();
+            array<Id>@ ids = ai.GetOwnedUnitIds();
+            for (uint i = 0; st !is null && i < ids.length(); ++i) {
+                CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+                if (u !is null && u.circuitDef is st) sharedIds.set("" + u.id, true);
+            }
+            GenericHelpers::LogUtil("[LolCannon] shared storages: " + poolDone + " of " + StoresFull() + " " + (st is null ? "storages" : st.GetName())
+                + " stand (" + (poolAll - poolDone) + " framed) from our earlier cannons; this one lays out " + storePos.length(), 1);
+        }
+        AddStoreSite(site, Global::LolCannon::StoreCountRadius);
+    }
     CCircuitDef@ Nano() { return ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Side())); }
     // The cover's defs: 0 the shield, 1 the heavy porc, 2 the T2 flak.
     CCircuitDef@ ExtraDef(int g)
@@ -1077,6 +1153,7 @@ namespace LolCannon {
         const float sA = LolCannonMath::Pitch(Layout::Across(st, f)), sL = LolCannonMath::Pitch(Layout::Along(st, f));
         strip = At(gp, side, -hand * (gunHalf + BlockGap() + float(sc) * sA * 0.5f), fwd, 0.0f);
         stores.resize(0);
+        if (StoresNeeded() <= 0) { strip = gp; return; }   // every storage stands with an earlier cannon: no strip
         for (int i = 0; i < sr; ++i) {
             const int r = LolCannonMath::CentreOut(i, sr);
             for (int c = 0; c < sc; ++c)
@@ -1242,6 +1319,7 @@ namespace LolCannon {
         strip = gp;
         if (gun is null || nano is null || st is null) return 0;
         const int want = StoresNeeded();
+        if (want <= 0) return 0;   // shared with an earlier cannon: no strip
         const int rowsN = LolCannonMath::Rows(want, 2) + AiMax(0, Global::LolCannon::AltStorageSpareRows);
         const float sA = LolCannonMath::Pitch(Layout::Across(st, f)), sL = LolCannonMath::Pitch(Layout::Along(st, f));
         const float gL = LolCannonMath::Pitch(Layout::Along(gun, f)) * 0.5f;
@@ -2400,7 +2478,7 @@ namespace LolCannon {
         LolCannonClear::Tick(crewCount[STARTER] + crewCount[AIR] + crewCount[STORE] + crewCount[GROUND]);
         const int porc = PorcOver(LolCannonClear::site);
         if (porc < 0 && LolCannonClear::Busy()) return;
-        LolCannonClear::End(porc >= 0 ? "enemy porc reaches it: " + aiBattle.DescribeEnemy(porc) : "blockers gone or time up");
+        LolCannonClear::End(porc >= 0 ? "enemy porc reaches it: " + aiBattle.DescribeEnemy(porc) : LolCannonClear::Over());
         lastRoundEnd = ai.frame;
         // End aborts reclaim tasks while the lease still protects against idle
         // builder callbacks. Transfer to exact gun/support slots synchronously;
@@ -2544,6 +2622,8 @@ namespace LolCannon {
             if (SiteSafety::Unsafe(l.site, Home(), Global::SiteSafety::CannonAirRouteThreat).length() > 0) continue;
             site = l.site; facing = l.facing; blockCentre = l.block; stripCentre = l.strip; siteTarget = l.target;
             turretPos = l.turrets; storePos = l.stores;
+            // owner 2026-12-31: planned with a full set before an earlier cannon stood: only the missing ones now
+            if (Sharing()) { const array<AIFloat3> open = OpenSlots(l.stores, StoresNeeded()); storePos = open; }
             if (LayoutPorc() >= 0) continue;
             SetBlock(l.alt, turretPos);
             const bool layoutOn = aiTerrainMgr.IsLayoutEnabled();
@@ -2642,6 +2722,7 @@ namespace LolCannon {
         stageWait.deleteAll(); stageMoved.deleteAll();
         for (uint i = 0; i < storePos.length(); ++i) { storeTask.insertLast(null); storeMiss.insertLast(0); storeDead.insertLast(false); }
         nextStoreFix = 0;
+        NoteStores();
     }
 
     // **Invariant.** A program-owned cannon frame remains the same project when
@@ -2853,6 +2934,18 @@ namespace LolCannon {
         // spot was taken goes up wherever native finds room (c18e812e test: 1-6 extra)
         const float storeR = (stripCentre.x < 0.0f) ? 0.0f : StoreReach() + sqrt(MapHelpers::SqDist(site, stripCentre));
         CountNear(Store(), site, AiMax(Global::LolCannon::StoreCountRadius, storeR), storesNear, storesNearAll);
+        if (!sharedStores) return;
+        // the earlier cannons' storages may stand within that ring: only this project's own fill its slots
+        CCircuitDef@ st = Store();
+        array<string>@ keys = sharedIds.getKeys();
+        for (uint i = 0; keys !is null && i < keys.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(parseInt(keys[i]));
+            const float r = AiMax(Global::LolCannon::StoreCountRadius, storeR);
+            if (u is null || u.circuitDef !is st || MapHelpers::SqDist(u.GetPos(ai.frame), site) > r * r) continue;
+            --storesNearAll;
+            if (u.GetBuildProgress() >= 1.0f) --storesNear;
+        }
+        storesNear = AiMax(0, storesNear); storesNearAll = AiMax(0, storesNearAll);
     }
 
     // Turret slots neither standing nor given up (three orders came to nothing);
@@ -3236,18 +3329,28 @@ namespace LolCannon {
     // storage before its frame (StoreWork: unpinned, one lands in the cannon's yard) and is not held here.
     int nextStoreWaitLog = 0;
     // the frame still waits for storages (no log); O(storage slots)
+    // Sharing (2026-12-31): the storages that count for the frame are all of the pool, not only the project's own few
+    // slots. A test game's cannon 2 had one storage of its own to build, 6 of 7 stood with cannon 1, and the frame
+    // waited minutes for that one.
+    int FrameStoresWanted() { return AiMin(Global::LolCannon::FrameStores, StoresFull()); }
+    int FrameStoresStanding()
+    {
+        if (!sharedStores) return AiMax(storesNear, CountStanding(Store(), storePos, 24.0f));
+        if (storePos.length() == 0) return FrameStoresWanted();   // none of its own to wait for
+        CountPool();
+        return poolDone;
+    }
     bool StoresShort()
     {
         if (Global::LolCannon::FrameStores <= 0 || !aiTerrainMgr.IsLayoutEnabled()) return false;
-        const int want = AiMin(Global::LolCannon::FrameStores, StoresNeeded());
-        if (AiMax(storesNear, CountStanding(Store(), storePos, 24.0f)) >= want) return false;
+        if (FrameStoresStanding() >= FrameStoresWanted()) return false;
         return (ai.frame - started) / SECOND < Global::LolCannon::FrameStoreMaxWaitSeconds;
     }
     bool StoresReady()
     {
         if (Global::LolCannon::FrameStores <= 0 || !aiTerrainMgr.IsLayoutEnabled()) return true;
-        const int want = AiMin(Global::LolCannon::FrameStores, StoresNeeded());
-        const int standing = AiMax(storesNear, CountStanding(Store(), storePos, 24.0f));
+        const int want = FrameStoresWanted();
+        const int standing = FrameStoresStanding();
         if (standing >= want) return true;
         const int waited = (ai.frame - started) / SECOND;
         const bool timeUp = waited >= Global::LolCannon::FrameStoreMaxWaitSeconds;
@@ -4010,6 +4113,7 @@ namespace LolCannon {
             doneBlocks.insertLast(blockCentre);
             topReach.insertLast(Global::LolCannon::TopUpFirstReach);
         }
+        everBuilt = true;                // the next program shares this cannon's storages
         rebuild = false;
         fails = 0; siteLevel = 0; moveBack = false; failedSites.resize(0);
         stepCap = -1.0f; hold.End();
@@ -4082,6 +4186,8 @@ namespace LolCannon {
     // TopUpPackBonus pitches per storage already beside it (a tidy block). The reach
     // grows TopUpReachStep (to TopUpMaxReach) whenever no spot reserves within it or
     // an order there came to nothing (that spot is then never chosen again).
+    // Owner 2026-12-31 (ShareStorages): the cannons share one full set, so what is missing is counted over all of
+    // them (CountPool), less the running program's own open slots, and goes up at the first standing cannon.
     // Cost: one owned-unit scan per check while a site is short (the count and the
     // crew pick); a search only when an order is placed: candidates ~ (2 reach /
     // pitch)^2 scored once, at most TopUpProbes reservation tests.
@@ -4099,6 +4205,7 @@ namespace LolCannon {
         topReach[i] = AiMin(Global::LolCannon::TopUpMaxReach, topReach[i] + Global::LolCannon::TopUpReachStep);
         if (topReach[i] > old)
             GenericHelpers::LogUtil("[LolCannon] storage top-up: " + why + "; the search reaches " + int(topReach[i]) + " round the cannon now", 1);
+        if (i < doneSites.length()) AddStoreSite(doneSites[i], topReach[i] + 200.0f);   // its storages count that far out
     }
 
     bool TopSpotTaken(const AIFloat3 &in q, float step)
@@ -4214,19 +4321,26 @@ namespace LolCannon {
             IBuilderTask@ bt = cast<IBuilderTask>(topTask[k]);
             if (bt is null || bt.target is null) ++unframed;
         }
+        const bool share = Sharing();
+        int shareLack = 0;
+        if (share) {
+            CountPool();
+            shareLack = StoresFull() - poolAll - ((phase == BUILD || phase == STORES) ? OpenStores() : 0);
+        }
         for (uint i = 0; i < doneSites.length() && i < topReach.length() && pick < 0; ++i) {
             if ((phase == BUILD || phase == STORES) && MapHelpers::SqDist(doneSites[i], site) < 1.0f) continue;
             if (aiBuilderMgr.FindOwnNear(doneSites[i], 96.0f, gun) is null) continue;   // lost: CheckLost rebuilds it
             int done, all;
             CountNear(st, doneSites[i], TopCountRadius(i, step), done, all);
-            const int lack = StoresNeeded() - all - ((topSite == int(i)) ? unframed : 0);
+            const int lack = (share ? shareLack : StoresFull() - all) - ((topSite == int(i)) ? unframed : 0);
             // kept while a storage frame near it is unfinished (its order may have died) or our orders fly
             if (lack <= 0 && all - done <= 0 && !(topSite == int(i) && topTask.length() > 0)) continue;
             pick = int(i); missing = AiMax(0, lack);
             if (ai.frame >= nextTopLog) {
                 nextTopLog = ai.frame + 60 * SECOND;
                 GenericHelpers::LogUtil("[LolCannon] storage top-up: cannon at (" + int(doneSites[i].x) + ", " + int(doneSites[i].z) + ") has "
-                    + done + " of " + StoresNeeded() + " " + st.GetName() + " (" + (all - done) + " framed), " + topTask.length()
+                    + (share ? poolDone : done) + " of " + StoresFull() + " " + st.GetName() + (share ? " shared" : "") + " ("
+                    + (share ? poolAll - poolDone : all - done) + " framed), " + topTask.length()
                     + " order(s) in flight, " + topCrew.length() + " constructor(s) on it, reach " + int(topReach[i]), 1);
             }
         }
@@ -4241,7 +4355,7 @@ namespace LolCannon {
         }
         if (pick < 0) {
             if (topCrew.length() > 0) {
-                GenericHelpers::LogUtil("[LolCannon] storage top-up: every cannon has its " + StoresNeeded() + " " + st.GetName() + "; "
+                GenericHelpers::LogUtil("[LolCannon] storage top-up: every cannon has its " + StoresFull() + " " + st.GetName() + "; "
                     + topCrew.length() + " constructor(s) released", 1);
                 topCrew.resize(0);
             }
@@ -4504,8 +4618,8 @@ namespace LolCannon {
         const float gunHalfL = LolCannonMath::Pitch(Layout::Along(gun, f)) * 0.5f;
         const int rows = Global::LolCannon::TurretRows + AiMax(0, Global::LolCannon::TurretSpareRows);
         const float blockHalfL = (nano is null) ? 0.0f : float(rows) * LolCannonMath::Pitch(Layout::Along(nano, f)) * 0.5f;
-        const int sr = LolCannonMath::Rows(StoresNeeded(), Global::LolCannon::StorageCols) + AiMax(0, Global::LolCannon::StorageSpareRows);
-        const float stripHalfL = (st is null) ? 0.0f : float(sr) * LolCannonMath::Pitch(Layout::Along(st, f)) * 0.5f;
+        const int sr = LolCannonMath::Rows(ProjectStores(), Global::LolCannon::StorageCols) + AiMax(0, Global::LolCannon::StorageSpareRows);
+        const float stripHalfL = (st is null || ProjectStores() <= 0) ? 0.0f : float(sr) * LolCannonMath::Pitch(Layout::Along(st, f)) * 0.5f;
         const float front = AiMax(gunHalfL, AiMax(blockHalfL, stripHalfL)) + 32.0f;
         const AIFloat3 side = Layout::Side(f), fwd = Layout::Fwd(f);
         // the shields and the heavy porc go out along the true line to the enemy start,
@@ -4875,7 +4989,7 @@ namespace LolCannon {
             siteTarget = doneTargets[i];   // the cover faces the start this cannon was sited against
             array<AIFloat3> tc, sc;
             Slots(gun, nano, st, site, facing, 1.0f, tc, sc, blockCentre, stripCentre);
-            const array<AIFloat3> tp = First(tc, TurretsWanted()), sp = First(sc, StoresNeeded());
+            const array<AIFloat3> tp = First(tc, TurretsWanted()), sp = Sharing() ? OpenSlots(sc, StoresNeeded()) : First(sc, StoresNeeded());
             turretPos = tp; storePos = sp;
             SetBlock(false, tp);   // a rebuild is laid out as the 4 x 6 block (known gap: a split-block site's own layout is not kept)
             gunRes = -1; turretRes.resize(0); storeRes.resize(0);

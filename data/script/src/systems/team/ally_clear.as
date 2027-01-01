@@ -129,7 +129,7 @@ namespace AllyClear {
         // An offer can arrive before UnitGiven. Admit only an eligible blocker,
         // and remember the first owned identity for the lifetime of this request.
         const string name = u.circuitDef.GetName();
-        if (IsLolKey(r.key) ? !LolCannonClear::KeyKind(r.key, name)
+        if (IsLolKey(r.key) ? !LolCannonClear::GiftKind(r.key, name)
             : IsGantryKey(r.key) ? !FrontGantryClear::Kind(name)
             : IsFrontKey(r.key) ? !GantryFrontKind(name) : !(Allowed(name) || T3Eligible(r.key, name))) return null;
         r.received.set("" + id, @u);
@@ -162,6 +162,7 @@ namespace AllyClear {
         r.key = key; r.centre = centre; r.sent = ai.frame;
         r.replyUntil = ai.frame + int(Global::Team::AllyClearReplySeconds) * SECOND;
         r.reclaimUntil = r.replyUntil + int(Global::Team::AllyClearReclaimSeconds) * SECOND;
+        if (IsLolKey(key)) r.reclaimUntil = AiMax(r.reclaimUntil, ai.frame + Global::LolCannon::ClearAllySeconds * SECOND);
         reqs.set(key, @r);
         AiSendMessage(Prefix + "request|" + key + "|" + int(centre.x) + "|" + int(centre.z) + "|" + int(halfX) + "|" + int(halfZ));
         GenericHelpers::LogUtil("[AllyClear] asked the allied SMRTBARbs to clear " + key + " at (" + int(centre.x) + "," + int(centre.z)
@@ -298,6 +299,8 @@ namespace AllyClear {
             const bool gf = IsFrontKey(f[2]);    // TECH gantry front: GantryFrontKind
             if (who is null || (!t3 && !lc && !fg && !gf && who.role != AiRole::TECH && who.role != AiRole::AIR)) return true;
             if (fg) FrontGantryClear::PrepareJudge();
+            if (!t3) LolCannonClear::SetKeepAround();
+            int keptTurrets = 0;
             if (f[2].length() == 0 || f[2].findFirst(",") >= 0) return true;   // a malformed key could not be granted back
             const float x = float(parseInt(f[3])), z = float(parseInt(f[4]));
             const float hx = float(parseInt(f[5])), hz = float(parseInt(f[6]));
@@ -321,6 +324,8 @@ namespace AllyClear {
                 // a gantry front takes only real overlaps: a footprint touching its edge stays (headless 11-27: 7 edge
                 // touchers given, none inside)
                 if (gf && (abs(p.x - x) >= hx + rx || abs(p.z - z) >= hz + rz)) continue;
+                // 2026-12-31: the turrets round our own lolcannons and LRPC blocks are never given away
+                if (!t3 && LolCannonClear::KeepsTurret(u)) { ++keptTurrets; continue; }
                 if (fg) {
                     // never our front porc, a factory's porc cluster or a critical structure (same rules as the asker's)
                     string why;
@@ -333,6 +338,8 @@ namespace AllyClear {
                     + ") to team " + sender + ": it stands in front of that team's gantry (" + f[2] + ")", 1);
                 give.insertLast(u); ids.insertLast(u.id);
             }
+            if (keptTurrets > 0) GenericHelpers::LogUtil("[AllyClear] kept " + keptTurrets + " turret(s) round our own lolcannon or LRPC block: not given to team "
+                + sender + " in " + f[2], 1);
             if (give.length() == 0) return true;
             if (t3) {
                 // Owner 2026-12-16: a stuck allied T3's blockers are reclaimed here, by our own construction

@@ -255,6 +255,9 @@ namespace LolCannon {
     // other side of the cannon (armuwadves / coruwadves; legadvestore for the Starfall)
     int Storages = 7;               // owner 2026-10-27: + 1 for a margin of error
     int LegionStorages = 9;
+    // owner 2026-12-31: this AI's 2nd, 3rd, ... lolcannon builds no advanced energy storages of its own while
+    // those of its earlier cannons stand (energy storage is one pool per AI); only the missing number goes up
+    bool ShareStorages = true;
     int StorageCols = 2;
     // spare rows round the strip; the storages never gate the site: the ones
     // that do not reserve are ordered at their spots unpinned
@@ -505,7 +508,13 @@ namespace LolCannon {
     bool ClearPreferOpen = true;    // owner 2026-12-16: an open site that passes is always preferred (ClearPreferElmos off)
     int ClearMaxBlockers = 40;      // structures of ours a site may be cleared of (owner 2026-12-16: 16 -> 40, walls and mexes)
     float ClearMaxMetal = 6000.0f;  // ... and their metal at most (4000 -> 6000)
+    // 2026-12-31: an ally's clearing request never gets the T1 construction turrets within 900 of a lolcannon or LRPC
+    // block of ours, standing or going up (three live-size games gave away 42 of them)
+    bool KeepBlockTurrets = true;
     int ClearRoundSeconds = 120;    // a round's reclaims are given up after this
+    // 2026-12-31: a site is not clear while a building an ally gave us for it still stands: the round goes on past
+    // ClearRoundSeconds as long as one of them went within the last ClearRoundSeconds, up to this (120: as before)
+    int ClearAllySeconds = 300;
     int ClearMaxRounds = 4;         // rounds per cannon
     int ClearCrewPerBlocker = 3;    // crew members on one blocker's reclaim
     // Position rule (where, not what; owner 2026-11-18): T2 pop-up porc (Pit Bull, Scorpion, Chimera)

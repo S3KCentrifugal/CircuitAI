@@ -142,6 +142,13 @@ namespace LolCannonClear {
     }
     // What an "lc." request may hand over (ally_clear.as, requester side: the kinds only)
     bool KeyKind(const string &in key, const string &in n) { return T3Unstick::Clearable(n, KeyRound(key)); }
+    // What an ally may have given us for `key`: the list AllyGive uses. 2026-12-31: in round 1 KeyKind is narrower, so
+    // T2 pop-up porc and artillery given then were never reclaimed and stood on the site.
+    bool GiftKind(const string &in key, const string &in n)
+    {
+        const bool f = key.length() > 2 && key.substr(key.length() - 2) == ".f";
+        return T3Unstick::Clearable(n, f ? Global::T3Unstick::FusionRound : Global::T3Unstick::PopupRound);
+    }
 
     // Owner, 2026-11-18: "leave alive all porc on the front line, the furthest forward that defensive buildings
     // are alive and have been alive more than 2 minutes; only reclaim the left-behind porc 500+ behind that".
@@ -401,6 +408,20 @@ namespace LolCannonClear {
     {
         keepAround = LolCannon::doneSites;
         for (uint i = 0; i < LrpcBlock::doneSites.length(); ++i) keepAround.insertLast(LrpcBlock::doneSites[i]);
+        // 2026-12-31: the ones going up, and the started cannon sites left for later, too (Proving Grounds: 6 turrets
+        // of an LRPC block under construction were given to an ally's clearing round)
+        if (LolCannon::phase != LolCannon::IDLE && LolCannon::phase != LolCannon::CLEAR && LolCannon::site.x >= 0.0f) keepAround.insertLast(LolCannon::site);
+        if ((LrpcBlock::phase == LrpcBlock::BUILD || LrpcBlock::phase == LrpcBlock::COVER) && LrpcBlock::site.x >= 0.0f) keepAround.insertLast(LrpcBlock::site);
+        for (uint i = 0; i < LolCannon::leftSites.length(); ++i) if (LolCannon::leftSites[i] !is null) keepAround.insertLast(LolCannon::leftSites[i].site);
+    }
+    // Owner side of an ally's clearing request (ally_clear.as, 2026-12-31): u is a T1 construction turret in the block
+    // of a lolcannon or LRPC block of ours, so it is not given away. Needs SetKeepAround. O(sites).
+    bool KeepsTurret(CCircuitUnit@ u)
+    {
+        if (!Global::LolCannon::KeepBlockTurrets || !ai.IsOwnedUnit(u) || !UnitHelpers::IsT1Nano(u.circuitDef.GetName())) return false;
+        const AIFloat3 p = u.GetPos(ai.frame);
+        for (uint g = 0; g < keepAround.length(); ++g) if (p.SqDistance2D(keepAround[g]) < 900.0f * 900.0f) return true;
+        return false;
     }
     // Our structures overlapping the rectangle (each once). O(structures in its cells).
     void Blockers(const AIFloat3 &in c, float hx, float hz, array<int>@ res)
@@ -525,6 +546,7 @@ namespace LolCannonClear {
         }
         active = true;
         roundStart = ai.frame;
+        giftsLeft = 0; lastGiftGone = ai.frame;
         lastPull = -100000;
         nextLog = ai.frame + 30 * SECOND;
         Log("round " + roundsThisCannon + " of " + Global::LolCannon::ClearMaxRounds + " at " + At(site) + " facing " + facing
@@ -554,13 +576,54 @@ namespace LolCannonClear {
 
     // ------------------------------------------------------------------ the round
 
-    // True while the round still has work (live blockers, or the allies' answer / gifts), within ClearRoundSeconds
+    int giftsLeft = 0, lastGiftGone = 0;   // the blockers and the allies' buildings still standing, and when one last went
+
+    // True while the round still has work: live blockers within ClearRoundSeconds, the allies' answer, or a building
+    // they gave us still standing (2026-12-31: up to ClearAllySeconds while they keep going; five of 24 rounds
+    // closed at 120 s with gifts on the site)
     bool Busy()
     {
         if (!active) return false;
-        if (ai.frame - roundStart >= Global::LolCannon::ClearRoundSeconds * SECOND) return false;
-        for (uint i = 0; i < blockers.length(); ++i) if (Live(blockers[i]) !is null) return true;
-        return Team::AllyClear::Busy(allyKey);
+        const int round = Global::LolCannon::ClearRoundSeconds * SECOND;
+        const bool late = ai.frame - roundStart >= round;
+        // counted from the first second, our own blockers standing or not: the last of them gone at 120 s ended a
+        // round with 10 gifts standing, because no gift had been counted until then
+        int own = 0;
+        for (uint i = 0; i < blockers.length(); ++i) if (Live(blockers[i]) !is null) ++own;
+        Team::AllyClear::ReceivedUnits(allyKey, gifts);
+        const int n = int(gifts.length());
+        if (own + n < giftsLeft) lastGiftGone = ai.frame;
+        giftsLeft = own + n;
+        if (!late && own > 0) return true;
+        if (!Team::AllyClear::Busy(allyKey)) return false;
+        if (!late) return true;
+        return ai.frame - roundStart < Global::LolCannon::ClearAllySeconds * SECOND && ai.frame - lastGiftGone < round;
+    }
+    // Why a round that is not Busy any more is over, by what still stands on the site (for the log). The allied
+    // structures come from a grid of turret footprints over the rectangle. O(cells), once per round.
+    string Over()
+    {
+        int own = 0;
+        for (uint i = 0; i < blockers.length(); ++i) if (Live(blockers[i]) !is null) ++own;
+        Team::AllyClear::ReceivedUnits(allyKey, gifts);
+        array<string> names;
+        CCircuitDef@ nano = ai.GetCircuitDef(UnitHelpers::GetT1NanoNameForSide(Global::AISettings::Side));
+        if (nano !is null) {
+            const array<int> none;
+            for (float x = rectCentre.x - rectHX + 24.0f; x < rectCentre.x + rectHX; x += 48.0f)
+                for (float z = rectCentre.z - rectHZ + 24.0f; z < rectCentre.z + rectHZ; z += 48.0f) {
+                    string list;
+                    aiTerrainMgr.ClearedReserveBlock(nano, AIFloat3(x, 0.0f, z), facing, none, false, list);
+                    if (list.length() == 0) continue;
+                    array<string>@ parts = list.split(",");
+                    for (uint i = 0; i < parts.length(); ++i) if (names.find(parts[i]) < 0) names.insertLast(parts[i]);
+                }
+        }
+        string held = "";
+        for (uint i = 0; i < names.length() && i < 8; ++i) held += " " + names[i];
+        if (own == 0 && gifts.length() == 0 && names.length() == 0) return "every structure is gone";
+        return "not clear: " + own + " of ours and " + gifts.length() + " given by allies still stand"
+            + (names.length() > 0 ? "; " + names.length() + " not handed over:" + held : "");
     }
 
     // Every second from LolCannon's CLEAR phase: turrets in reach onto the open reclaims every 10 s,
@@ -581,6 +644,11 @@ namespace LolCannonClear {
             lastPull = ai.frame;
             for (uint i = 0; i < blockers.length(); ++i)
                 if (Live(blockers[i]) !is null) aiBuilderMgr.TurretsOnReclaim(blockers[i], Global::T3Unstick::TurretMargin, true, false);
+            // 2026-12-31: ... and onto the allies' buildings, a few at a time (each call is a pass over our units)
+            Team::AllyClear::ReceivedUnits(allyKey, gifts);
+            array<int> pull;
+            for (uint i = 0; i < gifts.length() && i < 4; ++i) pull.insertLast(gifts[i].id);
+            for (uint i = 0; i < pull.length(); ++i) aiBuilderMgr.TurretsOnReclaim(pull[i], Global::T3Unstick::TurretMargin, true, false);
         }
         if (ai.frame < nextLog) return;
         nextLog = ai.frame + 30 * SECOND;
@@ -597,7 +665,7 @@ namespace LolCannonClear {
             if (reclaimTask.get("" + gifts[i].id, @t) && t !is null && !t.IsDead()) workers += int(t.GetUnits().length());
         }
         Log("round at " + At(site) + ": " + left + " of " + blockers.length() + " blockers left, " + workers + " unit(s) reclaiming, crew "
-            + crew + ", " + ((ai.frame - roundStart) / SECOND) + "/" + Global::LolCannon::ClearRoundSeconds + " s"
+            + crew + ", " + ((ai.frame - roundStart) / SECOND) + "/" + (gifts.length() > 0 ? Global::LolCannon::ClearAllySeconds : Global::LolCannon::ClearRoundSeconds) + " s"
             + (gifts.length() > 0 ? ", " + gifts.length() + " allied gift(s) still standing" : (Team::AllyClear::Busy(allyKey) ? ", allied answer pending" : "")));
     }
 
@@ -705,7 +773,7 @@ namespace LolCannonClear {
         if (reclaimTask.get("" + bid, @live) && Team::AllyClear::LiveReclaim(live, best)) return live;
         const bool gift = blockerUnit.exists("" + bid) == false;
         if (!gift && !Allowed(best.circuitDef.GetName())) return null;
-        if (gift && !KeyKind(allyKey, best.circuitDef.GetName())) return null;
+        if (gift && !GiftKind(allyKey, best.circuitDef.GetName())) return null;
         Attribute(best);
         IUnitTask@ t = gift ? aiBuilderMgr.Enqueue(TaskB::Reclaim(Task::Priority::HIGH, best, Global::LolCannon::ClearRoundSeconds * SECOND))
             : T3Unstick::EnqueueReclaim(best, Global::LolCannon::ClearRoundSeconds * SECOND, true);
