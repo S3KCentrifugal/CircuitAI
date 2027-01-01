@@ -1986,10 +1986,11 @@ namespace Layout {
 
     // D-103: a factory ordered on a layout site (ReserveFactorySite), pinned;
     // null when the layout has no site for it
-    IUnitTask@ OrderFactory(CCircuitDef@ def, int timeout)
+    // atHome: never sent to a front cluster (reactor_recovery.as)
+    IUnitTask@ OrderFactory(CCircuitDef@ def, int timeout, bool atHome = false)
     {
         // D-114: a land factory from +200 metal goes to a front factory cluster
-        if (def !is null) {
+        if (def !is null && !atHome) {
             bool routed;
             IUnitTask@ ft = TechFactories::Route(def.GetName(), null, routed);
             if (routed) return ft;
@@ -2091,6 +2092,7 @@ namespace Layout {
     IUnitTask@ ReplaceLost(Task::BuildType type, CCircuitDef@ def, CCircuitUnit@ builder)
     {
         if(!TechBuild::CanStartAfus(def)) return null;
+        if (type == Task::BuildType::NANO && ReactorRecovery::HoldsTurrets()) return null;
         if (!Global::RoleSettings::Tech::EconomyRecoveryEnabled || builder is null || def is null
             || !def.IsAvailable(ai.frame) || !builder.circuitDef.CanBuild(def)) return null;
         const int id = aiTerrainMgr.NextLostReservation(builder, def, Global::RoleSettings::Tech::RecoverySlotBudget);
@@ -2577,6 +2579,7 @@ namespace Layout {
 
     bool TurretsCapped()
     {
+        if (ReactorRecovery::HoldsTurrets()) return true;   // owner 2026-12-30: every reactor is lost
         string why;
         return TurretsInFlight() >= TurretsAllowed(why);
     }
@@ -2620,6 +2623,7 @@ namespace Layout {
     }
     IUnitTask@ NanoTask(CCircuitUnit@ unit, Task::Priority priority, int parallelBudget = -1, int preferredSlot = -1)
     {
+        if (ReactorRecovery::HoldsTurrets()) return null;   // owner 2026-12-30: the metal goes to the fusion
         const int previousBudget = activeTurretAdmissionBudget;
         string why;
         activeTurretAdmissionBudget = parallelBudget >= 0 ? parallelBudget : TurretsAllowed(why);

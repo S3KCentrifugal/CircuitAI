@@ -123,6 +123,11 @@ public:
 	int GetProductionFrame() const { return productionFrame; }
 	bool IsProductionEnabled() const { return productionEnabled; }
 	void SetProductionEnabled(bool value) { productionEnabled = value; }
+	// Owner, 2026-12-30: while TECH rebuilds its fusion this unit takes no metal or energy. A factory's
+	// production waits, a silo's stockpile queue is emptied (its progress stays), and no turret or builder of
+	// ours works on a frame that is paused or that a paused factory is building.
+	bool IsSpendingPaused() const { return spendingPaused; }
+	void SetSpendingPaused(bool value);
 	// Owner, 2026-10-26: T3 gantry lag fallback; the engine repeat flag holds the
 	// last product while the AI's next order is delayed (RecruitTask::ExecuteLagRepeat)
 	bool IsLagRepeat() const { return lagRepeat; }
@@ -325,6 +330,7 @@ public:
 private:
 	int producerId = -1; // creation event only; persistent policy membership is script-owned
 	int productionFrame = -1; // unknown on adopted units; never infer it from completion
+	bool spendingPaused = false; // see SetSpendingPaused
 	bool productionEnabled = true; // script-owned lifecycle admission; O(1) at command boundary
 	bool lagRepeat = false; // gantry lag fallback: engine repeat between AI orders
 	bool queueAhead = false; // look-ahead copies may stand in the factory's engine queue

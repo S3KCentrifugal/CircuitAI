@@ -2067,6 +2067,8 @@ namespace Builder {
 		{ IUnitTask@ aa = AirSightAA::Work(u); if (aa !is null) return aa; }
 		// owner 2026-12-29: the builder of an advanced fusion shield keeps its order (eco_shields.as)
 		{ IUnitTask@ es = EcoShields::Crew(u); if (es !is null) return es; }
+		// owner 2026-12-30: TECH lost every reactor: its T2 constructors build the fusion, then the turret block (reactor_recovery.as)
+		{ IUnitTask@ rr = ReactorRecovery::Work(u); if (rr !is null) return rr; }
 		// owner 2026-12-31: the builders of a lolcannon's or LRPC block's further shield keep its order (block_shields.as)
 		{ IUnitTask@ bs = BlockShields::Crew(u); if (bs !is null) return bs; }
 		// owner 2026-12-10: after a base wipe a small crew rebuilds the factory, mexes, then energy (eco_recovery.as)

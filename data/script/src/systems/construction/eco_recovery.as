@@ -178,7 +178,8 @@ namespace EcoRecovery {
     // ---- economy tier ------------------------------------------------------
     int T2Constructors() {
         return UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2BotConstructors())
-            + UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2VehicleConstructors());
+            + UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2VehicleConstructors())
+            + UnitDefHelpers::SumUnitDefCounts(UnitHelpers::GetAllT2AirConstructors());   // owner 2026-12-30 (Darkside): all it had left
     }
     bool T2Affordable() {
         if (!Global::EcoRecovery::Reset) return true;
@@ -455,7 +456,8 @@ namespace EcoRecovery {
             if (int(crew.getSize()) >= Global::EcoRecovery::Crew) break;
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
             if (u is null || u.circuitDef is null || !u.circuitDef.IsMobile() || u.circuitDef.GetBuildSpeed() <= 0.0f
-                || IsRez(u.circuitDef) || UnitHelpers::IsCommander(u.circuitDef) || CrewSite(u.id) >= 0) continue;
+                || IsRez(u.circuitDef) || UnitHelpers::IsCommander(u.circuitDef) || CrewSite(u.id) >= 0
+                || ReactorRecovery::HoldsOrder(u) || ReactorRecovery::WantsForSolar(u)) continue;
             ++tried;
             IUnitTask@ t = Work(u);
             if (t is null || t is u.task) continue;
@@ -516,6 +518,7 @@ namespace EcoRecovery {
     CCircuitDef@ SiteDef(Site@ s, CCircuitUnit@ u, bool t2ok) {
         CCircuitDef@ d = ai.GetCircuitDef(s.defId);
         if (d is null) return null;
+        if (ReactorRecovery::Owns(d)) return null;   // no solar on the ground the fusion comes back to
         if (s.tier >= 2 && !t2ok && s.kind != K_FACTORY) {
             if (s.kind == K_ENERGY) return EnergyFallback(u);
             if (s.kind == K_CONV) {

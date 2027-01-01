@@ -2879,6 +2879,7 @@ void CMilitaryManager::UpdateDefenceTasks()
 	 * Stockpile
 	 */
 	for (CCircuitUnit* unit : stockpilers) {
+		if (unit->IsSpendingPaused()) continue;
 		TRY_UNIT(circuit, unit,
 			unit->GetUnit()->Stockpile(UNIT_COMMAND_OPTION_SHIFT_KEY | UNIT_COMMAND_OPTION_CONTROL_KEY);
 		)

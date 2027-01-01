@@ -41,9 +41,8 @@ namespace TechT3Answer {
     bool Rushed() { return rushed; }
     bool AnySeen() { return anyFrame >= 0; }
     // Losing every reactor comes first: TECH's reactor recovery builds fusion, turrets, then an advanced fusion, and holds new
-    // gantries meanwhile, so this hold gives way to it (else each waits for the other). That change is not in this branch yet:
-    // when the two are merged, return ReactorRecovery::Active() here.
-    bool RecoveryFirst() { return false; }
+    // gantries meanwhile, so this hold gives way to it (else each waits for the other).
+    bool RecoveryFirst() { return ReactorRecovery::Active(); }
     // No new advanced fusion until the gantry stands. Lifted while a due gantry finds no site for
     // T3AnswerAfusReleaseSeconds, so a base with no room for one is not left without reactors.
     bool HoldsAfus() { return held; }

@@ -95,6 +95,26 @@ namespace Tech {
             // native slot queries. Production refill uses the existing event path.
             bool EconomyRecoveryEnabled = true;
             int RecoverySlotBudget = 8;
+            // Owner 2026-12-30 (reactor_recovery.as): every fusion and advanced fusion lost: the fusion first,
+            // then the turret block, then the advanced fusion.
+            bool ReactorRecovery = true;
+            float ReactorRecoveryPlantEnergyIncome = 200.0f;   // lowest energy income of 10 s a T2 plant is ordered at when no T2 constructor is left
+            float ReactorRecoverySolarEnergyIncome = 600.0f;   // solars are built up to this energy income while no fusion stands
+            float ReactorRecoveryDryEnergyIncome = 1500.0f;     // and up to this one while the energy bank is under 30 % and metal is banked
+            int ReactorRecoveryPlantForceSeconds = 10;   // no free constructor for this long: one leaves its frame for the T2 plant
+            float ReactorRecoveryDrainOffShare = 0.1f;   // energy bank under this share while no fusion stands: targeting facilities off, T2 extractors too with
+            float ReactorRecoveryMexOffMetal = 4000.0f;  // this much metal banked (a fusion takes about 3,600)
+            float ReactorRecoveryMexOnMetal = 2000.0f;   // the extractors go on again under this much metal
+            float ReactorRecoveryDrainOnShare = 0.6f;    // or everything above this share of the energy bank, or once the fusion stands
+            int ReactorRecoverySolars = 6;               // solars ordered or going up at once
+            int ReactorRecoveryTurrets = 16;             // owner 2026-12-30: turrets in reach of the advanced fusion's ground, no more and no others, before it starts
+            int ReactorRecoveryTurretSeconds = 120;      // the advanced fusion starts with fewer when none was finished for this long
+            int ReactorRecoverySlotSeconds = 20;         // or once there was no place for a turret for this long
+            int ReactorRecoveryTurretHands = 5;          // turrets of the block ordered or going up at once
+            int ReactorRecoveryAfusSeconds = 180;        // no advanced fusion frame for this long: left to the ordinary growth
+            int ReactorRecoveryStuckSeconds = 90;        // no fusion site for this long: the recovery is given up
+            float ReactorRecoveryKeepAfusShare = 0.5f;   // an advanced fusion frame this far along is finished instead
+            float ReactorRecoveryRadius = 4000.0f;       // T2 constructors this close to the start take part
             bool ContinuousGantryProduction = true;
             bool HeavyRushEnabled = true;
             // Inclusive one-time batch roll; an active rush retains its saved target.

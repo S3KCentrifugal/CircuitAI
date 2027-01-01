@@ -589,6 +589,10 @@ namespace BlockShields {
         }
         Sample(b, d);
         if (b.listFrame < 0) return;
+        if (ReactorRecovery::Active()) {   // TECH lost every reactor: its constructors and energy go to the fusion first (reactor_recovery.as)
+            if (b.owed.length() > 0) Settle(b, "every reactor is lost, the fusion comes first");
+            return;
+        }
         if (Global::BlockShields::TraceSeconds > 0 && ai.frame >= b.nextTrace) {
             b.nextTrace = ai.frame + Global::BlockShields::TraceSeconds * SECOND;
             string each;

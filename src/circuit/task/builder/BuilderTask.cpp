@@ -378,7 +378,7 @@ bool IBuilderTask::Execute(CCircuitUnit* unit)
 	// FIXME: Move to Reevaluate
 	circuit->GetThreatMap()->SetThreatType(unit);
 	// FIXME: Replace const 1000.f with build time?
-	if (circuit->IsAllyAware() && (cost.metal > 1000.f)) {
+	if (circuit->IsAllyAware() && (cost.metal > 1000.f) && !ownFrameOnly) {
 		circuit->UpdateFriendlyUnits();
 		const float dist = std::min(cost.metal, 1000.f);
 		auto& friendlies = circuit->GetCallback()->GetFriendlyUnitsIn(position, dist);

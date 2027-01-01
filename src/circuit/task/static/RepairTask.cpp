@@ -69,7 +69,37 @@ void CSRepairTask::Update()
 		return;
 	}
 
-	const bool isEnergyEmpty = economyMgr->IsEnergyEmpty();
+	// its frame, or the factory building it, was paused: the turret looks for other work
+	if (circuit->GetFactoryManager()->IsSpendingPaused(targetId)) {
+		for (CCircuitUnit* unit : units) {
+			TRY_UNIT(circuit, unit,
+				unit->CmdStop();
+			)
+		}
+		manager->AbortTask(this);
+		return;
+	}
+
+	bool isEnergyEmpty = economyMgr->IsEnergyEmpty();
+	if (isEnergyEmpty && circuit->GetFactoryManager()->IsFreeFrames() && !units.empty()) {
+		// a solar costs no energy: no reason to wait on it, and a reason to leave a frame that must wait
+		CFactoryManager* factoryMgr = circuit->GetFactoryManager();
+		CCircuitUnit* own = circuit->GetTeamUnit(targetId);
+		if ((own != nullptr) && !own->IsFinished() && (own->GetCircuitDef()->GetCostE() <= 0.f)) {
+			isEnergyEmpty = false;
+		} else {
+			CAllyUnit* frame = factoryMgr->FindFreeFrame(*units.begin());
+			if (frame != nullptr) {
+				IUnitTask* task = factoryMgr->Enqueue(TaskS::Repair(IBuilderTask::Priority::HIGH, frame));
+				decltype(units) tmpUnits = units;
+				for (CCircuitUnit* unit : tmpUnits) {
+					manager->AssignTask(unit, task);
+				}
+				manager->AbortTask(this);
+				return;
+			}
+		}
+	}
 	for (CCircuitUnit* unit : units) {
 		TRY_UNIT(circuit, unit,
 			unit->CmdWait(isEnergyEmpty);
@@ -148,7 +178,7 @@ void CSRepairTask::Update()
 					continue;
 				}
 				bool isHighPrio = factoryMgr->IsHighPriority(cand);
-				if (u->IsBeingBuilt() && ((cand->GetCircuitDef()->GetBuildTime() < maxCost) || isHighPrio)) {
+				if (u->IsBeingBuilt() && !factoryMgr->IsSpendingPaused(cand->GetId()) && ((cand->GetCircuitDef()->GetBuildTime() < maxCost) || isHighPrio)) {
 					IBuilderTask::Priority priority = isHighPrio ? IBuilderTask::Priority::HIGH : IBuilderTask::Priority::NORMAL;
 					task = factoryMgr->Enqueue(TaskS::Repair(priority, cand));
 					break;

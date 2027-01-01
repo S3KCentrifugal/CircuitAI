@@ -897,6 +897,23 @@ void CCircuitUnit::CmdSelfD(bool state)
 	}
 }
 
+void CCircuitUnit::SetSpendingPaused(bool value)
+{
+	if (value == spendingPaused) return;
+	spendingPaused = value;
+	CCircuitAI* circuit = (manager != nullptr) ? manager->GetCircuit() : nullptr;
+	if (circuit == nullptr) return;
+	TRY_UNIT(circuit, this,
+		if (circuitDef->IsAttrStock()) {
+			// One order of 100 is the whole queue: the game keeps the target between 0 and the def's limit
+			const short whole = UNIT_COMMAND_OPTION_SHIFT_KEY | UNIT_COMMAND_OPTION_CONTROL_KEY;
+			unit->Stockpile(value ? short(whole | UNIT_COMMAND_OPTION_RIGHT_MOUSE_KEY) : whole);
+		} else if (!value && !circuitDef->IsMobile() && (circuitDef->GetBuildSpeed() > 0.f) && isFinished) {
+			CmdWait(false);  // its next task may not be a recruit, whose update would do this
+		}
+	)
+}
+
 void CCircuitUnit::CmdWait(bool state)
 {
 	// WAIT is a toggle. The engine command echo can arrive after the next AI
