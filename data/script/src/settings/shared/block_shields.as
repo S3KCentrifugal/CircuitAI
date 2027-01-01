@@ -30,7 +30,7 @@ namespace BlockShields {
     float GunReach = 480.0f;          // the same for the cannons of an LRPC block, which stand up to 200 from its middle
     int GroundRetrySeconds = 60;
     int SlotMisses = 3;               // orders that ended with no frame before a spot is given up
-    int StartSeconds = 120;           // an order with no frame by then is dropped
+    int StartSeconds = 60;            // an order with no frame this long after its first constructor could be there is dropped
     int Crew = 3;                     // T2 constructors on one shield; the block's construction turrets join by themselves
     float CrewDistance = 6000.0f;
     int CrewLosses = 3;               // this many of them killed within CrewLossSeconds: no further crew for as long

@@ -29,7 +29,7 @@ namespace BlockShields {
         int frames = 0;
         // the last DropSeconds, one entry a second: the charge of all together, the hits taken
         array<float> pool, hits;
-        int listFrame = -100000, flatSince = -1, lastHit = -100000, settleUntil = 0;
+        int listFrame = -100000, flatSince = -1, lastHit = -100000, settleUntil = 0, trip = 0;
         int lostFrame = -100000;  // a shield of it was last found destroyed
         bool ready = false;       // its first shields stand, or their program is over
         // the shield owed
@@ -369,7 +369,8 @@ namespace BlockShields {
         const int type = u.task.GetType();
         return type != int(Task::Type::PLAYER) && type != int(Task::Type::RETREAT) && !u.task.IsExternalControlled();
     }
-    // The nearest free T2 constructors that reach the spot safely; one on a frame of its own counts as further away
+    // The free T2 constructors soonest at the spot (an aircraft well ahead of a walker), by a safe way; one on a frame
+    // of its own counts as later
     void Claim(Block@ b, CCircuitDef@ d, const AIFloat3 &in p)
     {
         for (int i = int(b.crew.length()) - 1; i >= 0; --i) if (ai.GetTeamUnit(b.crew[i]) is null) { b.crew.removeAt(i); b.crewLosses.insertLast(ai.frame); }
@@ -383,8 +384,9 @@ namespace BlockShields {
             if (!Free(u, d)) continue;
             float dist = sqrt(MapHelpers::SqDist(u.GetPos(ai.frame), p));
             if (dist > Global::BlockShields::CrewDistance) continue;
+            dist = AiMax(0.0f, dist - u.circuitDef.GetBuildDistance()) / AiMax(1.0f, u.circuitDef.GetSpeed());   // seconds
             IBuilderTask@ t = u.task is null ? null : cast<IBuilderTask>(u.task);
-            if (t !is null && t.target !is null && Task::BuildType(t.GetBuildType()) < Task::BuildType::REPAIR) dist += 2000.0f;
+            if (t !is null && t.target !is null && Task::BuildType(t.GetBuildType()) < Task::BuildType::REPAIR) dist += 60.0f;
             uint k = 0;
             while (k < far.length() && far[k] <= dist) ++k;
             far.insertAt(k, dist); found.insertAt(k, u);
@@ -392,7 +394,10 @@ namespace BlockShields {
         int probes = 0;
         for (uint i = 0; i < found.length() && int(b.crew.length()) < Global::BlockShields::Crew && probes < 8; ++i) {
             ++probes;
-            if (aiTerrainMgr.CanReachAtSafe(found[i], p, found[i].circuitDef.GetBuildDistance())) b.crew.insertLast(found[i].id);
+            if (aiTerrainMgr.CanReachAtSafe(found[i], p, found[i].circuitDef.GetBuildDistance())) {
+                if (b.crew.length() == 0) b.trip = int(far[i]);
+                b.crew.insertLast(found[i].id);
+            }
         }
     }
     void Assign(Block@ b)
@@ -432,11 +437,20 @@ namespace BlockShields {
     {
         // the frame, once it stands: finished whatever the shields do
         CCircuitUnit@ frame = b.slot >= 0 && b.slot < int(b.spots.length()) ? aiBuilderMgr.FindOwnNear(b.spots[b.slot], 30.0f, d) : null;
+        if (frame is null && b.task !is null) {   // the order took another spot of the grid: that one is the shield being built
+            for (uint i = 0; i < b.spots.length() && frame is null; ++i) {
+                CCircuitUnit@ u = aiBuilderMgr.FindOwnNear(b.spots[i], 30.0f, d);
+                if (u is null || b.ids.find(u.id) >= 0) continue;
+                @frame = u; b.slot = int(i);
+                if (!b.task.IsDead()) aiBuilderMgr.AbortTask(b.task);
+                @b.task = null;
+            }
+        }
         if (frame !is null && frame.GetBuildProgress() >= 1.0f) {
             ++b.added;
             b.res[b.slot] = -1;
             Log("REPORT added shield " + b.added + " at " + b.Name() + " unit " + frame.id + " at (" + int(b.spots[b.slot].x) + ", " + int(b.spots[b.slot].z)
-                + ") " + (ai.frame - b.owedFrame) / SECOND + " s after it was owed; " + (b.ids.length() + 1) + " standing, at=" + ai.frame / SECOND + "s");
+                + ") " + (ai.frame - b.owedFrame) / SECOND + " s after it was owed; " + (b.ids.length() + (b.ids.find(frame.id) < 0 ? 1 : 0)) + " standing, at=" + ai.frame / SECOND + "s");
             Settle(b, "watching the shields for " + Global::BlockShields::SettleSeconds + " s");
             return;
         }
@@ -452,7 +466,7 @@ namespace BlockShields {
             return;
         }
         if (b.task !is null && !b.task.IsDead()) {
-            if (ai.frame - b.orderFrame < Global::BlockShields::StartSeconds * SECOND) { Claim(b, d, b.spots[b.slot]); Assign(b); return; }
+            if (ai.frame - b.orderFrame < (Global::BlockShields::StartSeconds + b.trip) * SECOND) { Claim(b, d, b.spots[b.slot]); Assign(b); return; }
             aiBuilderMgr.AbortTask(b.task);
         }
         if (b.task !is null) {   // the order ended with nothing standing
@@ -492,6 +506,7 @@ namespace BlockShields {
         const bool pinned = aiTerrainMgr.IsLayoutEnabled();
         // FRONT runs without a layout: its order cannot be pinned, and its own reservation would refuse it
         if (!pinned && b.res[n] >= 0) { aiTerrainMgr.ReleaseReservation(b.res[n]); b.res[n] = -1; }
+        if (pinned && b.res[n] < 0) b.res[n] = aiTerrainMgr.ReserveBuilding(d, b.spots[n], b.facing);   // the last order here took it along
         const bool pin = pinned && b.res[n] >= 0 && aiTerrainMgr.GetReservationState(b.res[n]) == 0;
         IUnitTask@ t = aiBuilderMgr.Enqueue(TaskB::Common(Task::BuildType::DEFENCE, Task::Priority::HIGH, d, b.spots[n], 0.0f, true, 180 * SECOND));
         if (t !is null && pin && !AiPinReservation(t, b.res[n])) { aiBuilderMgr.AbortTask(t); @t = null; }
@@ -499,7 +514,7 @@ namespace BlockShields {
         if (pin) b.res[n] = -1;   // the order owns the spot now
         @b.task = t; b.slot = n; b.orderFrame = ai.frame;
         Log(b.Name() + ": shield " + (Count(b) + 1) + " of at most " + Global::BlockShields::Maximum + " ordered at (" + int(b.spots[n].x) + ", " + int(b.spots[n].z)
-            + ") by " + b.crew.length() + " T2 constructors");
+            + ") by " + b.crew.length() + " T2 constructors, the first " + b.trip + " s away");
         Assign(b);
     }
 
