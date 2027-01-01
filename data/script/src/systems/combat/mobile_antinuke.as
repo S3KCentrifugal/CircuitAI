@@ -8,6 +8,7 @@
 #include "../construction/silo_antinukes.as"
 #include "../world/lanes.as"
 #include "defensive_groups.as"
+#include "mobile_antinuke_sites.as"
 
 // FRONT mobile antinukes (owner, 2026-11-24; Global::MobileAntiNuke).
 //
@@ -58,6 +59,9 @@
 //
 // Cost: Update every UpdateSeconds: one pass over our units (artillery, porc, antinukes), O(antinukes x groups)
 // pairing and a few dozen point tests per antinuke; messages only per trade.
+//
+// TECH (owner 2026-12-31): the same units, orders and trade for its LRPC blocks and lolcannons; what differs (how
+// many, when, where they stand) is in mobile_antinuke_sites.as.
 namespace MobileAntiNuke {
     const string MSG = "barbmabm";
     const array<string> Names = {"armscab", "cormabm", "legavantinuke"};
@@ -70,6 +74,8 @@ namespace MobileAntiNuke {
         bool hasPost = false;
         int lastOrder = -100000;
         string mode;
+        MobileAntiNukeSites::Site@ site;   // TECH: the block or cannon it guards (null: our base)
+        int checkAt = 0;                   // TECH: the next look at its spot
     }
     array<Anti@> antis;
     int lastUpdate = -100000;
@@ -104,7 +110,7 @@ namespace MobileAntiNuke {
     }
 
     bool IsFront() { return Global::AISettings::Role == AiRole::FRONT; }
-    bool Active() { return Global::MobileAntiNuke::Enabled && IsFront(); }
+    bool Active() { return (Global::MobileAntiNuke::Enabled && IsFront()) || MobileAntiNukeSites::Active(); }
     void Log(const string &in t) { GenericHelpers::LogUtil("[MobileAntiNuke] " + t, 1); }
     string XY(const AIFloat3 &in p) { return "(" + int(p.x) + "," + int(p.z) + ")"; }
 
@@ -138,7 +144,7 @@ namespace MobileAntiNuke {
         int n = 0;
         // owner 2026-11-25: a launch, an interception or one scouted silo (armsilo / corsilo / legsilo, finished or a frame) starts it
         if (SiloAntiNukes::LaunchesEver() > 0 || silos > 0) n = AiMax(1, silos);
-        n = AiMin(Global::MobileAntiNuke::Max, n);
+        n = IsFront() ? AiMin(Global::MobileAntiNuke::Max, n) : MobileAntiNukeSites::Wanted(silos, SiloAntiNukes::LaunchesEver());
         if (n != wantLogged) {
             Log("wanted " + n + " (enemy launches seen " + SiloAntiNukes::LaunchesEver() + ", silos " + SiloAntiNukes::SiloNote() + "); own " + antis.length());
             wantLogged = n;
@@ -338,7 +344,7 @@ namespace MobileAntiNuke {
         return route;
     }
 
-    // Military::AiMakeTask: every mobile antinuke of a FRONT is ours
+    // Military::AiMakeTask: every mobile antinuke of a FRONT or TECH is ours
     IUnitTask@ MilitaryMakeTask(CCircuitUnit@ u)
     {
         if (!Active() || u is null || !IsMobileAnti(u.circuitDef)) return null;
@@ -347,7 +353,7 @@ namespace MobileAntiNuke {
         const int at = FindAnti(u.id);
         Anti@ a = null;
         if (at >= 0) @a = antis[at]; else @a = Anti();
-        a.id = u.id; @a.task = task; a.hasPost = false; a.lastOrder = -100000;
+        a.id = u.id; @a.task = task; a.hasPost = false; a.lastOrder = -100000; a.checkAt = 0;
         array<AIFloat3> hold = {u.GetPos(ai.frame)};
         task.SetRoute(hold);
         if (at < 0) {
@@ -367,6 +373,7 @@ namespace MobileAntiNuke {
             if (u is null || !ai.IsOwnedUnit(u)) { Log("antinuke " + antis[i].id + " gone; own " + (antis.length() - 1)); antis.removeAt(uint(i)); }
         }
         if (antis.length() == 0) return;
+        if (!IsFront()) { MobileAntiNukeSites::Control(); return; }
         Axis();
         Scan();
         Group();
@@ -467,9 +474,10 @@ namespace MobileAntiNuke {
 
     // Our first one and those promised to allies: ahead of fort launchers, Brush Guard and the artillery screen,
     // behind a Commander Intercept or a raid still short of chasers (2026-12-30; Factory::AiMakeTask).
+    // Not TECH: its lab's constructors come first (Factory::AiMakeTask asks FactoryMakeTask after them).
     IUnitTask@ UrgentTask(CCircuitUnit@ factory)
     {
-        if (!Active() || factory is null || factory.circuitDef is null) return null;
+        if (!Active() || !IsFront() || factory is null || factory.circuitDef is null) return null;
         bool due = false;
         for (uint i = 0; i < owed.length() && !due; ++i) due = owed[i].gift < 0;
         if (!due && (antis.length() > 0 || Shortfall() <= 0)) return null;
@@ -477,7 +485,19 @@ namespace MobileAntiNuke {
         return FactoryMakeTask(factory);
     }
 
-    // Factory::AiMakeTask (FRONT)
+    // The ally we owe one next: FRONTs before TECHs, then the oldest promise; -1 none.
+    int NextOwed()
+    {
+        int best = -1;
+        for (uint i = 0; i < owed.length(); ++i) {
+            if (owed[i].gift >= 0) continue;
+            if (!IsTech(owed[i].team)) return int(i);
+            if (best < 0) best = int(i);
+        }
+        return best;
+    }
+
+    // Factory::AiMakeTask (FRONT, TECH)
     IUnitTask@ FactoryMakeTask(CCircuitUnit@ factory)
     {
         if (!Active() || factory is null || factory.circuitDef is null) return null;
@@ -485,10 +505,10 @@ namespace MobileAntiNuke {
         if (order !is null) return null;   // one at a time
         CCircuitDef@ product = BuildableBy(factory.circuitDef);
         if (product is null || !product.IsBuildAllowed()) return null;
+        if (!IsFront() && !MobileAntiNukeSites::Ready()) return null;
         const int own = Shortfall();
         int forTeam = -2;
-        int owedAt = -1;
-        for (uint i = 0; i < owed.length() && owedAt < 0; ++i) if (owed[i].gift < 0) owedAt = int(i);
+        const int owedAt = NextOwed();
         if (own > 0 && (antis.length() == 0 || owedAt < 0)) forTeam = -1;   // our first one before any gift
         else if (owedAt >= 0) forTeam = owed[owedAt].team;
         else if (own > 0) forTeam = -1;
@@ -531,15 +551,23 @@ namespace MobileAntiNuke {
         return ai.frame < until;
     }
 
-    int FrontAllies()
+    bool IsTech(int team)
     {
-        array<Team::Roster::Entry@>@ fronts = Team::Roster::WithRole(AiRole::FRONT);
+        Team::Roster::Entry@ e = Team::Roster::Get(team);
+        return e !is null && e.role == AiRole::TECH;
+    }
+
+    // Allies that answer a request of ours: FRONTs, and for a TECH the other TECHs.
+    int CountAllies(AiRole role)
+    {
+        array<Team::Roster::Entry@>@ list = Team::Roster::WithRole(role);
         int n = 0;
-        if (fronts is null) return 0;
-        for (uint i = 0; i < fronts.length(); ++i)
-            if (fronts[i] !is null && fronts[i].teamId != ai.teamId && Team::IsAlly(fronts[i].teamId)) ++n;
+        if (list is null) return 0;
+        for (uint i = 0; i < list.length(); ++i)
+            if (list[i] !is null && list[i].teamId != ai.teamId && Team::IsAlly(list[i].teamId)) ++n;
         return n;
     }
+    int Donors() { return CountAllies(AiRole::FRONT) + (IsFront() ? 0 : CountAllies(AiRole::TECH)); }
 
     void Cancel(const string &in why)
     {
@@ -584,7 +612,7 @@ namespace MobileAntiNuke {
         const int best = BestOffer(donor), tok = secondToken;
         secondToken = -1;
         secondAsk = ai.frame + Global::MobileAntiNuke::StartSeconds * SECOND;
-        if (best < 0) { Log("no other allied FRONT can; team " + donor + " stays on it"); return; }
+        if (best < 0) { Log("no other ally can; team " + donor + " stays on it"); return; }
         avoidUntil.set("" + donor, int64(ai.frame + 3 * Global::MobileAntiNuke::RetrySeconds * SECOND));
         AiSendMessage(MSG + "|cancel|" + token, donor);
         Accept(best, tok, "instead of team " + donor);
@@ -595,13 +623,14 @@ namespace MobileAntiNuke {
         // the hand-over lands up to a second after "sent"; one not admitted in 60 s is gone
         for (int i = int(incoming.length()) - 1; i >= 0; --i)
             if (ai.frame - incomingAt[i] > 60 * SECOND) { incoming.removeAt(uint(i)); incomingAt.removeAt(uint(i)); }
+        if (reqState == 0 && Shortfall() <= 0) { noLabSince = -1; return; }   // nothing to ask for: no unit scan
         if (HasLab()) { noLabSince = -1; if (reqState != 0) Cancel("we have the lab now"); return; }
         const int need = Shortfall();
         if (reqState == 1 && ai.frame - askFrame >= Global::MobileAntiNuke::OfferSeconds * SECOND) {
             const int best = BestOffer(-1);
             if (best < 0) {
                 reqState = 0; nextAsk = ai.frame + Global::MobileAntiNuke::RetrySeconds * SECOND;
-                Log("no allied FRONT can build a mobile antinuke for us (" + offerTeam.length() + " offers); asking again in " + Global::MobileAntiNuke::RetrySeconds + " s");
+                Log("no ally can build a mobile antinuke for us (" + offerTeam.length() + " offers); asking again in " + Global::MobileAntiNuke::RetrySeconds + " s");
                 return;
             }
             Accept(best, token, "the least busy, then nearest, with the lab");
@@ -619,12 +648,13 @@ namespace MobileAntiNuke {
             return;
         }
         if (need <= 0) { noLabSince = -1; return; }
+        if (!IsFront() && !MobileAntiNukeSites::Ready()) return;
         if (noLabSince < 0) { noLabSince = ai.frame; Log("mobile antinuke wanted, no lab that builds one; asking allies in " + Global::MobileAntiNuke::AskAfterSeconds + " s if none comes"); }
         if (ai.frame - noLabSince < Global::MobileAntiNuke::AskAfterSeconds * SECOND || ai.frame < nextAsk || reqState != 0) return;
-        if (FrontAllies() == 0) { nextAsk = ai.frame + Global::MobileAntiNuke::RetrySeconds * SECOND; Log("no allied FRONT to ask"); return; }
+        if (Donors() == 0) { nextAsk = ai.frame + Global::MobileAntiNuke::RetrySeconds * SECOND; Log("no ally to ask"); return; }
         token = ai.frame; askFrame = ai.frame; reqState = 1; offerTeam.resize(0); offerLoad.resize(0);
         AiSendMessage(MSG + "|req|" + token);
-        Log("asked " + FrontAllies() + " allied FRONTs for a mobile antinuke (request " + token + ")");
+        Log("asked " + Donors() + " allies for a mobile antinuke (request " + token + ")");
     }
 
     // ---------------- trade: donor ----------------
@@ -655,13 +685,13 @@ namespace MobileAntiNuke {
     bool IsGift(int id) { for (uint i = 0; i < owed.length(); ++i) if (owed[i].gift == id) return true; return false; }
 
     // ---------------- hooks ----------------
-    // Front_EconomyUpdate
+    // Front_EconomyUpdate, Tech_MainUpdate
     void Update()
     {
         if (!Active()) return;
         if (ai.frame - lastUpdate < Global::MobileAntiNuke::UpdateSeconds * SECOND) return;
         lastUpdate = ai.frame;
-        if (!started && Wanted() > 0) { started = true; Log("enemy nukes: FRONT mobile antinukes on (" + Wanted() + " wanted)"); }
+        if (!started && Wanted() > 0) { started = true; Log("enemy nukes: " + (IsFront() ? "FRONT" : "TECH") + " mobile antinukes on (" + Wanted() + " wanted)"); }
         CheckOrder();
         RequesterUpdate();
         if (owed.length() > 0) DonorUpdate();
@@ -677,7 +707,7 @@ namespace MobileAntiNuke {
         const string verb = p[1];
         const int tok = int(parseInt(p[2]));
         if (verb == "req") {
-            if (!Active()) return true;
+            if (!Active() || (!IsFront() && !IsTech(from))) return true;   // a TECH's lab answers TECHs only
             if (HasLab()) { AiSendMessage(MSG + "|offer|" + tok + "|" + DonorLoad(), from); Log("team " + from + " asks for a mobile antinuke: our lab can build one (" + DonorLoad() + " before it)"); }
             return true;
         }
