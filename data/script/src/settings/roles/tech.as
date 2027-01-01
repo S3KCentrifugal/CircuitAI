@@ -152,6 +152,7 @@ namespace Tech {
             float CapitalRushEcoMetal = 1000.0f;   // the plan's phase 2 climbs the metal ladder to this (0 = off)
             int CapitalRushLichesPerTarget = 5;
             int CapitalRushFightersPerShip = 2;    // owner, 2026-10-27: twice as many T2 fighters as capital ships
+            bool CapitalRushConstructorsFirst = true;   // owner, 2026-12-31: waiting T2 air constructor orders go before the next ship or fighter
             int CapitalRushLicheOrderSeconds = 60; // a siege ATTACK is given again this often while its target exists
             dictionary CapitalRushUnits = {{"armada", "armliche"}, {"cortex", "corcrwh"}, {"legion", "legfort"}};
             bool LocalGeothermalEnabled = true;

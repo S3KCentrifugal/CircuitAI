@@ -16,7 +16,9 @@ their fighters while a batch is owed: CapitalRushFirstBatch (5) ships, then
 CapitalRushNextBatch (10) more for every CapitalRushMetalStep (100) of income
 above the gate, reached once (one-way: a dip cancels nothing). Ships and
 fighters alternate (ship, its fighters, next ship). Between batches the
-plant's ordinary production resumes.
+plant's ordinary production resumes. T2 air constructors other programs have
+ordered (LRPC block, lolcannon) go ahead of the next ship or fighter
+(CapitalRushConstructorsFirst; owner, 2026-12-31): one being built finishes.
 
 Everything finished is held at home (AirWaves::StagingTask). When the batch's
 ships and fighters are all done it is one wave (owner, 2026-10-27: no trades
@@ -123,8 +125,26 @@ namespace TechCapitalRush {
         GenericHelpers::LogUtil("[TECH][Capital] waiting: " + reason + " (built " + built + " of " + Owed() + ")", 1);
     }
 
+    // owner, 2026-12-31 (Bismuth Valley: the LRPC block's and the lolcannon's constructors were ordered
+    // and never built): a T2 air constructor order waiting for this plant comes before the next ship or
+    // fighter. Our own recruit whose frame is up is no longer pending: null, so Produce keeps it.
+    // O(pending recruits), once per factory ask.
+    IUnitTask@ WaitingConstructor(CCircuitUnit@ factory, CCircuitDef@ ship, CCircuitDef@ fighter)
+    {
+        if (!Global::RoleSettings::Tech::CapitalRushConstructorsFirst) return null;
+        if (recruit !is null && !recruit.IsDead()
+            && (ship is null || aiFactoryMgr.GetPendingRecruitCount(ship) == 0)
+            && (fighter is null || aiFactoryMgr.GetPendingRecruitCount(fighter) == 0)) return null;
+        IUnitTask@ con = aiFactoryMgr.MakeConstructorTask(factory, true);   // waiting orders only, never a new one
+        if (con !is null)
+            GenericHelpers::LogUtil("[TECH][Capital] a waiting T2 air constructor order goes first at " + factory.circuitDef.GetName() + " "
+                + factory.id + " (ships " + built + " of " + Owed() + ")", 1);
+        return con;
+    }
+
     /**************************************************************************
      Production (Tech_FactoryAiMakeTask, after the D-108 air constructors).
+     Waiting T2 air constructor orders, then:
      A ship, then its fighters, then the next ship; the batch's last fighters
      follow its last ship.
      **************************************************************************/
@@ -135,9 +155,11 @@ namespace TechCapitalRush {
         UpdateSteps();
         const int owed = Owed();
         if (built >= owed && fighters >= PerShip() * owed) { RestoreCaps(); return null; }   // between batches: ordinary production
-        if (recruit !is null && !recruit.IsDead()) return recruit;
         CCircuitDef@ ship = ai.GetCircuitDef(UnitName());
         CCircuitDef@ fighter = ai.GetCircuitDef(FighterName());
+        IUnitTask@ con = WaitingConstructor(factory, ship, fighter);
+        if (con !is null) return con;
+        if (recruit !is null && !recruit.IsDead()) return recruit;
         if (ship is null || !factory.circuitDef.CanBuild(ship)) { Blocked("no " + UnitName() + " at " + factory.circuitDef.GetName()); return null; }
         if (aiFactoryMgr.GetPendingRecruitCount(ship) > 0
             || (fighter !is null && aiFactoryMgr.GetPendingRecruitCount(fighter) > 0)) return aiFactoryMgr.Enqueue(TaskS::Wait(false, 3 * SECOND));
