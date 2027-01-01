@@ -197,10 +197,11 @@ namespace BlockShields {
     {
         const float full = d.GetMaxShield(), regen = d.GetShieldRegen();
         float taken = 0.0f, now = 0.0f, was = 0.0f;
+        // one was destroyed since the list was made: not a drained one; the list is made anew and the count starts over
+        for (uint i = 0; i < b.ids.length(); ++i) if (ai.GetTeamUnit(b.ids[i]) is null) { b.listFrame = -100000; return; }
         const bool dry = BankEmpty(d.GetShieldRegenEnergy() * float(b.ids.length()));
         for (uint i = 0; i < b.ids.length(); ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(b.ids[i]);
-            if (u is null) { b.listFrame = -100000; continue; }
             const float c = u.GetShieldPower(), p = b.charge[i];
             // what it should hold had nothing hit it; one held at nothing takes and regains nothing
             float due = p;
@@ -579,6 +580,7 @@ namespace BlockShields {
             return;
         }
         Sample(b, d);
+        if (b.listFrame < 0) return;
         if (Global::BlockShields::TraceSeconds > 0 && ai.frame >= b.nextTrace) {
             b.nextTrace = ai.frame + Global::BlockShields::TraceSeconds * SECOND;
             string each;
