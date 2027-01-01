@@ -28,6 +28,8 @@ namespace AirMath {
         return available > Zero && ((wanted > Zero && ready >= wanted)
             || (maximumWait > Zero && elapsed >= maximumWait));
     }
+    // A hold that began at heldSince (-1 = not yet) may still go on.
+    bool MayHold(int heldSince, int frame, int limit) { return limit > 0 && (heldSince < 0 || frame - heldSince < limit); }
     bool BaseContact(float distanceSquared, float radius) {
         return distanceSquared >= Zero && radius > Zero && distanceSquared <= radius*radius;
     }

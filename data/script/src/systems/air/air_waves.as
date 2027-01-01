@@ -108,6 +108,7 @@ namespace AirWaves {
     int plannedCount = 0;
     bool offenseDue = true;      // steady waves: the interval since the last offensive launch has passed
     int lastOffenseFrame = -1;
+    int raidHoldFrame = -1;      // steady waves: a raid on the base first held the due wave then, -1 = not held
     bool planWithAll = false;    // steady waves: the last plan failed on its share of the bombers, try all of them
     bool plannedDefensive = false;
     bool plannedFront = false;
@@ -153,6 +154,7 @@ namespace AirWaves {
         plannedCount = 0;
         offenseDue = true;
         lastOffenseFrame = -1;
+        raidHoldFrame = -1;
         planWithAll = false;
         lastPlanFrame = -100000;
         learnedResistance = AirMath::Clamp(float(aiTerrainMgr.GetLayoutInt("air.raidRiskMilli", 1000)) / 1000.0f,
@@ -204,6 +206,32 @@ namespace AirWaves {
         const float full = AiMax(Global::RoleSettings::Air::EscortFullEnemyAirCost, 1.0f);
         const float scale = AiMin(enemyAir / full, 1.0f);
         return ratio * scale;
+    }
+    // Armed enemy aircraft over this AI's base, or a heavy one the whole home screen is on.
+    bool HomeRaid()
+    {
+        if (AirScreen::focusId >= 0 && ai.frame - AirScreen::focusSeen <= AirScreen::FocusLostSeconds * SECOND) return true;
+        const float radius = Global::RoleSettings::Air::WaveRaidRadius;
+        float cost = 0.0f;
+        for (int i = 0; i < aiBattle.GetAirContactCount(); ++i) {
+            if (!aiBattle.IsAirContactArmed(i)
+                || MapHelpers::SqDist(aiBattle.GetAirContactPos(i), Global::Map::StartPos) > radius * radius) continue;
+            cost += aiBattle.GetAirContactCost(i);
+            if (cost >= Global::RoleSettings::Air::WaveRaidMetal) return true;
+        }
+        return false;
+    }
+    // Played (Supreme Isthmus 12-31): a due wave took 68 of 81 home fighters while 35 enemy bombers flew in; they
+    // blew up the fusion field 40 s later. A due wave waits out a raid, at most WaveRaidHoldSeconds per wave.
+    bool RaidHold(int frame)
+    {
+        const int limit = Global::RoleSettings::Air::WaveRaidHoldSeconds * SECOND;
+        if (!AirMath::MayHold(raidHoldFrame, frame, limit) || !HomeRaid()) return false;
+        if (raidHoldFrame < 0) {
+            raidHoldFrame = frame;
+            GenericHelpers::LogUtil("[AIR][Waves] due wave waits: enemy aircraft over the base, home fighters stay", 1);
+        }
+        return true;
     }
     // Fighters a launch waits for. Steady waves take a share of what is at home instead of a set number.
     int EscortFloor(int bombers)
@@ -698,6 +726,7 @@ namespace AirWaves {
             // AirOperations; cadence only spaces additional fresh operations.
             const bool steady = AirSteady::Enabled();
             offenseDue = !steady || lastOffenseFrame < 0 || frame - lastOffenseFrame >= AirSteady::WaveInterval() * SECOND;
+            if (steady && offenseDue && RaidHold(frame)) offenseDue = false; // the fighters defend first, for a while
             const bool busy = !steady && waveTask !is null && !waveTask.IsDead()
                 && frame-lastLaunchFrame < AiMax(1, Global::RoleSettings::Air::StrikeCadenceSeconds)*SECOND;
             if (busy) { HoldReason("strike cadence", bombers, targetMinimum); return; }
@@ -801,7 +830,7 @@ namespace AirWaves {
         lastWaveSize = launchedBombers;
         lastLaunchFighters = launchedFighters;
         lastLaunchFrame = frame;
-        if (!plannedDefensive) lastOffenseFrame = frame;
+        if (!plannedDefensive) { lastOffenseFrame = frame; raidHoldFrame = -1; }
         lastWaveEvaluated = false;
         releaseUntilFrame = frame + Global::RoleSettings::Air::BomberWaveReleaseWindowSeconds * SECOND;
         holdSinceFrame = -1;

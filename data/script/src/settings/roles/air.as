@@ -707,6 +707,9 @@ int FusionsBeforeAfus = 2;
             float WaveShare = 0.5f;              // part of the held bombers an offensive wave takes (never under StrikeFirstSize)
             float WaveFighterShare = 0.75f;      // part of all living fighters out with waves after a launch, and at least of those at home
             int WaveEscortFloor = 4;             // fighters at home a wave waits for when enemy aircraft call for an escort
+            int WaveRaidHoldSeconds = 60;        // a due wave waits this long at most while enemy aircraft are over the base (0 = off)
+            float WaveRaidRadius = 5000.0f;      // ... armed ones within this of the start position
+            float WaveRaidMetal = 1500.0f;       // ... worth at least this together
             float StrikeBudgetShare = 0.35f;
             float StrikeFormationWidth = 1320.0f;
             float StrikeAssemblyRadius = 600.0f; // measured fixed-wing arrival tolerance, not lane spacing
