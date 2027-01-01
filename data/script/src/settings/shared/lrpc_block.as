@@ -113,6 +113,10 @@ namespace LrpcBlock {
     // roles (D-108). T2 land constructors are the backup. 0: off (the quickest T2 constructor of either kind).
     int AirGunners = 2;
     int AirGunnerOrders = 8;         // at most this many made per block, replacements for the lost included
+    // TECH with an LRPC program and no T2 air plant orders one from this 10 s minimum metal income (the block's gate is
+    // 500), and one T1 air constructor stays on it; 0 = off. 14 of 83 blocks (16-AI games 12-31) started with no plant:
+    // TECH's plan had it after an advanced fusion every builder was helping, 6 to 25 minutes after it was due.
+    float AirPlantMetalIncome = 300.0f;
     int AirGunnerLateSeconds = 90;   // an order that ended this long ago with no constructor out of the plant is asked again
     int CrewLendEta = 40;            // turrets up, no cannon begun and no T2 constructor within this many seconds (or the site held as unsafe): the T1 crew works elsewhere till then; 0: off
     bool RouseCrew = true;           // crew members waiting at the block get new work the same second instead of at native's next ask

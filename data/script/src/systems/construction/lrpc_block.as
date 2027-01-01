@@ -1194,9 +1194,10 @@ namespace LrpcBlock {
         // TECH's dedicated energy builders stay on the energy (Bismuth A/B 11-24: the 75% crew took both D-108
         // builders every 20 s, each replacement too, and AFUS growth stopped at 21)
         if (LolCannon::TechEnergyBuilder(u)) return false;
-        // owner 2026-12-31: nor those whose own program answers before the block's (manager/builder.as AiMakeTask): they
-        // counted as crew able to start a cannon and never came
-        if (TechAirSquads::Owns(u.id) || TechDefenceCrew::Owns(u.id) || EarlyMexUpgraders::IsClaimed(u.id)) return false;
+        // owner 2026-12-31: nor the gantry's air guard, which answers before the block (manager/builder.as AiMakeTask).
+        // The mex upgraders and the antinuke constructor let go of a unit the block takes: they stay the backup when
+        // TECH has no other T2 constructor (staged 12-31, no T2 air plant: no cannon for 415 s without them)
+        if (TechAirSquads::Owns(u.id)) return false;
         return !LolCannon::IsCrew(u.id) && !Team::Ferry::IsGift(u.id) && !Team::Recovery::IsGift(u.id);
     }
 
@@ -1446,6 +1447,95 @@ namespace LrpcBlock {
         return busy.isEmpty() ? "the plant builds nothing" : "the plant is busy with " + busy;
     }
 
+    // What stands between TECH and its T2 air plant, for the log: only a T1 air constructor builds the plant. O(1).
+    string PlantState()
+    {
+        const string side = Global::AISettings::Side;
+        CCircuitDef@ p1 = ai.GetCircuitDef(UnitHelpers::GetT1AirPlantForSide(side));
+        CCircuitDef@ c1 = ai.GetCircuitDef(UnitHelpers::GetT1AirConstructorNameForSide(side));
+        CCircuitDef@ p2 = ai.GetCircuitDef(UnitHelpers::GetT2AirPlantForSide(side));
+        if (p1 is null || c1 is null || p2 is null) return "";
+        return "; T1 air plants " + p1.count + " (cap " + p1.maxThisUnit + "), T1 air constructors " + c1.count + ", T2 air plants " + p2.count
+            + " (cap " + p2.maxThisUnit + "), ordered " + aiBuilderMgr.GetQueuedBuildCount(int(Task::BuildType::FACTORY), p2)
+            + ", plan " + TechPlan::PhaseName() + (TechChain::WantsStep("ap") ? ", T1 air plant step open" : "")
+            + (TechChain::WantsStep("aap") ? ", T2 air plant step open" : ", no T2 air plant step");
+    }
+
+    // The T2 air plant the block's constructors come from (Global::LrpcBlock::AirPlantMetalIncome).
+    IUnitTask@ plantTask = null;
+    int plantCon = -1;
+    int nextPlant = 0;
+
+    // manager/builder.as AiMakeTask: the plant's constructor stays on its order; null for everyone else. O(1).
+    IUnitTask@ PlantWork(CCircuitUnit@ u)
+    {
+        if (u is null || u.id != plantCon || plantTask is null || plantTask.IsDead()) return null;
+        return plantTask;
+    }
+
+    // Our T1 air constructor nearest to home, one no other program holds first. O(our units), only while ordering.
+    CCircuitUnit@ PlantBuilder(CCircuitDef@ con, CCircuitDef@ plant)
+    {
+        array<Id>@ ids = ai.GetOwnedUnitIds();
+        CCircuitUnit@ best = null; float bestRank = 0.0f;
+        for (uint i = 0; i < ids.length(); ++i) {
+            CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
+            if (u is null || u.circuitDef !is con || u.GetBuildProgress() < 1.0f || !u.circuitDef.CanBuild(plant)) continue;
+            if (u.task !is null && (u.task.GetType() == int(Task::Type::PLAYER) || u.task.GetType() == int(Task::Type::RETREAT))) continue;
+            if (TechGrowth::Exclusive(u) || Team::Ferry::IsGift(u.id) || Team::Recovery::IsGift(u.id)) continue;
+            float rank = MapHelpers::SqDist(u.GetPos(ai.frame), Global::Map::StartPos);
+            if (LolCannon::IsCrew(u.id) || TechAirSquads::Owns(u.id) || TechAirFoundry::Owns(u.id)) rank += 1.0e9f;
+            if (best is null || rank < bestRank) { @best = u; bestRank = rank; }
+        }
+        return best;
+    }
+
+    // Once a second while a program runs or waits for its gate
+    void PlantTick()
+    {
+        if (Global::LrpcBlock::AirPlantMetalIncome <= 0.0f || Global::LrpcBlock::AirGunners <= 0 || Global::AISettings::Role != AiRole::TECH) return;
+        const string side = Global::AISettings::Side;
+        CCircuitDef@ plant = ai.GetCircuitDef(UnitHelpers::GetT2AirPlantForSide(side));
+        CCircuitDef@ con = ai.GetCircuitDef(UnitHelpers::GetT1AirConstructorNameForSide(side));
+        if (plant is null || con is null) return;
+        if (plantTask !is null && plantTask.IsDead()) { @plantTask = null; plantCon = -1; nextPlant = ai.frame + 5 * SECOND; }
+        if (plantTask !is null) {
+            CCircuitUnit@ u = ai.GetTeamUnit(plantCon);
+            if (u !is null && u.task is plantTask) return;
+            if (u is null || u.task is null || (u.task.GetType() != int(Task::Type::PLAYER) && u.task.GetType() != int(Task::Type::RETREAT))) {
+                if (u is null) @u = PlantBuilder(con, plant);
+                if (u is null) return;
+                plantCon = u.id;
+                aiBuilderMgr.AssignTask(u, plantTask);
+            }
+            return;
+        }
+        if (plant.count > 0 || ai.frame < nextPlant || Economy::GetMinMetalIncomeLast10s() < Global::LrpcBlock::AirPlantMetalIncome) return;
+        nextPlant = ai.frame + 5 * SECOND;
+        CCircuitUnit@ u = PlantBuilder(con, plant);
+        if (u is null) return;
+        TechBuild::LiftCapForRole(plant.GetName());
+        // TECH's own plan may have an order out that nobody took
+        IUnitTask@ t = aiBuilderMgr.FindQueuedTask(u, int(Task::BuildType::FACTORY));
+        IBuilderTask@ b = (t is null) ? null : cast<IBuilderTask>(t);
+        const bool taken = (b !is null && b.buildDef is plant);
+        if (!taken) {
+            @t = CompactEco::Active() ? CompactEco::OrderFactory(plant, u, 300 * SECOND) : null;
+            if (t is null) @t = Layout::OrderFactory(plant, 300 * SECOND);
+            if (t is null) @t = Builder::EnqueueT2AirPlant(side, Layout::BaseCentre(), SQUARE_SIZE * 32, 300 * SECOND);
+        }
+        if (t is null || t.IsDead()) {
+            GenericHelpers::LogUtil("[LrpcBlock] no site for the T2 air plant " + plant.GetName() + PlantState(), 1);
+            nextPlant = ai.frame + 30 * SECOND;
+            return;
+        }
+        @plantTask = t; plantCon = u.id;
+        aiBuilderMgr.AssignTask(u, t);
+        GenericHelpers::LogUtil("[LrpcBlock] " + u.circuitDef.GetName() + " " + u.id + (taken ? " takes the waiting order of" : " orders")
+            + " the T2 air plant " + plant.GetName() + " at " + int(Economy::GetMinMetalIncomeLast10s()) + " metal/s: the block's constructors come from it"
+            + (u.task is t ? "" : "; NOT taken yet"), 1);
+    }
+
     // Once a second in BUILD while a cannon is still to start: the orders settled, the seconds short counted by reason.
     void AirTick()
     {
@@ -1480,7 +1570,7 @@ namespace LrpcBlock {
         if (ai.frame < nextAirLog) return;
         nextAirLog = ai.frame + 30 * SECOND;
         GenericHelpers::LogUtil("[LrpcBlock] short of T2 air constructors: " + have + " of " + Global::LrpcBlock::AirGunners + " after "
-            + ((ai.frame - airFrom) / SECOND) + " s (" + why + ")", 1);
+            + ((ai.frame - airFrom) / SECOND) + " s (" + why + ")" + (why == "no T2 air plant" ? PlantState() : ""), 1);
     }
 
     void AirReport()
@@ -2350,6 +2440,7 @@ namespace LrpcBlock {
         nextTick = ai.frame + SECOND;
         LolCannonClear::IdleTick();   // owner 2026-12-18: a round's helpers back on a task
         CheckExtra();
+        if (phase != DONE || plantTask !is null) PlantTick();
         if (phase == DONE) {
             // owner 2026-12-14: the further block once lolcannon BeforeLolCannon-1's program ended
             if (ExtraPending() && !extraRunning) NewBlock("before lolcannon " + Global::LrpcBlock::BeforeLolCannon);

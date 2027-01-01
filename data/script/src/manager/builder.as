@@ -2086,6 +2086,8 @@ namespace Builder {
 		// above: headless 12-01, candidate bases fell to 5-7 bomber raids at 22-30 min (AFUS chain).
 		// Two ID comparisons per ask.
 		if (TechGrowth::Exclusive(u)) return TechBuild::MakeTask(u);
+		// owner 2026-12-31: the T1 air constructor on the T2 air plant the LRPC block's builders come from (lrpc_block.as)
+		{ IUnitTask@ pl = LrpcBlock::PlantWork(u); if (pl !is null) return pl; }
 		// owner, 2026-11-15: antinukes against scouted enemy silos come first (silo_antinukes.as). Played (v5):
 		// asked from Front_BuilderAiMakeTask they came after the seat work, mex upgraders and radars, so
 		// FRONT's T2 constructors never reached them and recruits were taken back.
