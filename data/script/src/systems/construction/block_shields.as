@@ -34,7 +34,7 @@ namespace BlockShields {
         bool ready = false;       // its first shields stand, or their program is over
         // the shield owed
         string owed = "";
-        int owedFrame = -1, added = 0, orderFrame = -1, slot = -1, unitId = -1;
+        int owedFrame = -1, added = 0, orderFrame = -1, slot = -1;
         IUnitTask@ task;
         array<int> crew, crewLosses;
         int nextClaim = 0, nextPower = 0, nextHold = 0, nextTrace = 0, nextStarved = 0;
@@ -43,6 +43,7 @@ namespace BlockShields {
         array<int> res, misses;
         array<AIFloat3> bad;
         int nextGround = 0, searchStep = -1;
+        int frameId = -1;         // the shield being built
         string seen;              // the last search for constructors: how many there were to ask
         int workers = 0;
         bool loose = false;       // no ground reached every cannon of the LRPC block: spots that cover half of them will do
@@ -482,34 +483,41 @@ namespace BlockShields {
     {
         if (b.crew.length() > 0 || b.owed.length() > 0) Log(b.Name() + ": " + why + "; " + b.crew.length() + " constructors released");
         if (b.task !is null && !b.task.IsDead()) aiBuilderMgr.AbortTask(b.task);
-        @b.task = null; b.crew.resize(0); b.owed = ""; b.lostFrame = -100000; b.orderFrame = -1; b.slot = -1;
+        @b.task = null; b.crew.resize(0); b.owed = ""; b.lostFrame = -100000; b.orderFrame = -1; b.slot = -1; b.frameId = -1;
         b.pool.resize(0); b.hits.resize(0);
         b.settleUntil = ai.frame + Global::BlockShields::SettleSeconds * SECOND;
         b.listFrame = -100000;
     }
     void Work(Block@ b, CCircuitDef@ d)
     {
-        // the frame, once it stands: finished whatever the shields do
-        CCircuitUnit@ frame = b.slot >= 0 && b.slot < int(b.spots.length()) ? aiBuilderMgr.FindOwnNear(b.spots[b.slot], 30.0f, d) : null;
-        if (frame is null && b.task !is null) {   // the order took another spot of the grid: that one is the shield being built
+        // the frame, once it stands: finished whatever the shields do. The order's own, wherever it was put down (FRONT
+        // cannot pin an order to its spot), else one on a spot of the grid.
+        IBuilderTask@ order = b.task is null || b.task.IsDead() ? null : cast<IBuilderTask>(b.task);
+        if (order !is null && order.target !is null) b.frameId = order.target.id;
+        CCircuitUnit@ frame = b.frameId >= 0 ? ai.GetTeamUnit(b.frameId) : null;
+        if (frame is null) b.frameId = -1;
+        if (frame is null && b.slot >= 0) {
             for (uint i = 0; i < b.spots.length() && frame is null; ++i) {
                 CCircuitUnit@ u = aiBuilderMgr.FindOwnNear(b.spots[i], 30.0f, d);
                 if (u is null || b.ids.find(u.id) >= 0) continue;
-                @frame = u; b.slot = int(i);
-                if (!b.task.IsDead()) aiBuilderMgr.AbortTask(b.task);
+                @frame = u; b.frameId = u.id;
+                if (int(i) == b.slot) break;
+                b.slot = int(i);
+                if (order !is null) aiBuilderMgr.AbortTask(b.task);
                 @b.task = null;
             }
         }
         if (frame !is null && frame.GetBuildProgress() >= 1.0f) {
             ++b.added;
-            b.res[b.slot] = -1;
-            Log("REPORT added shield " + b.added + " at " + b.Name() + " unit " + frame.id + " at (" + int(b.spots[b.slot].x) + ", " + int(b.spots[b.slot].z)
+            if (b.slot >= 0) b.res[b.slot] = -1;
+            const AIFloat3 fp = frame.GetPos(ai.frame);
+            Log("REPORT added shield " + b.added + " at " + b.Name() + " unit " + frame.id + " at (" + int(fp.x) + ", " + int(fp.z)
                 + ") " + (ai.frame - b.owedFrame) / SECOND + " s after it was owed; " + (b.ids.length() + (b.ids.find(frame.id) < 0 ? 1 : 0)) + " standing, at=" + ai.frame / SECOND + "s");
             Settle(b, "watching the shields for " + Global::BlockShields::SettleSeconds + " s");
             return;
         }
         if (frame !is null) {
-            Claim(b, d, b.spots[b.slot]);
+            Claim(b, d, frame.GetPos(ai.frame));
             if (b.task is null || b.task.IsDead()) @b.task = aiBuilderMgr.Enqueue(TaskB::Repair(Task::Priority::HIGH, frame, 60 * SECOND));
             Assign(b);
             return;
@@ -566,7 +574,7 @@ namespace BlockShields {
         if (t !is null && pin && !AiPinReservation(t, b.res[n])) { aiBuilderMgr.AbortTask(t); @t = null; }
         if (t is null) { ++b.misses[n]; b.crew.resize(0); return; }
         if (pin) b.res[n] = -1;   // the order owns the spot now
-        @b.task = t; b.slot = n; b.orderFrame = ai.frame;
+        @b.task = t; b.slot = n; b.frameId = -1; b.orderFrame = ai.frame;
         Log(b.Name() + ": shield " + (Count(b) + 1) + " of at most " + Global::BlockShields::Maximum + " ordered at (" + int(b.spots[n].x) + ", " + int(b.spots[n].z)
             + ") by " + b.crew.length() + " T2 constructors, the first " + b.trip + " s away");
         Assign(b);
