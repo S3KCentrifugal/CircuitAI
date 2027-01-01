@@ -1,14 +1,15 @@
 // T3 heavy fighter escort (owner, 2026-11-30).
 //
-// When one of our T3 heavies (Titan armbanth, Juggernaut corkorg, Sol Invictus
-// legeheatraymech) is hit by at least MinAttackers distinct capital aircraft
+// When one of our T3 heavies (Titan armbanth, Juggernaut corkorg, Behemoth
+// corjugg (owner, 2027-01-01), Sol Invictus legeheatraymech) is hit by at least
+// MinAttackers distinct capital aircraft
 // (Dragon corcrwh, Tyrannus legfort, Liche armliche, any mix), or by at least
 // MinGunships Hornets (armblade), or by at least MinGunships Wasps (corape)
 // (owner, 2026-12-27; each gunship type is counted on its own), within
 // AttackWindowSeconds, its owner asks the nearest allied AIR for fighters:
 //
 //     t3esc|call|<heavyId>   (to one AIR team; the sender's team id is the heavy's team)
-//     t3esc|keep|<heavyId>   (every KeepSeconds while the call stands)
+//     t3esc|keep|<heavyId>|<1 or 0> (every KeepSeconds while the call stands; 1 = a group is at its count right now)
 //     t3esc|end|<heavyId>|<why> (no hit for ReleaseSeconds from a group that met its count, or the heavy is gone)
 //     t3esc|nack|<heavyId>   (AIR -> caller: cooldown, no wall fighters; the caller tries the next AIR)
 //
@@ -20,6 +21,14 @@
 // of it. On "end", a stale call (no keep for StaleSeconds), the heavy's death or
 // an empty task, every surviving fighter is handed straight back to the wall
 // (AirProduction::HomeTask, the wall's own entry) and the escort task aborted.
+//
+// Replacements (owner, 2027-01-01): ReplaceSeconds after more than half of an
+// escort has died, if a group is still at its count on that heavy, AIR tops the
+// escort back up to EscortFighters from the wall, survivors included. They do
+// not wait for, or restart, the once-per-minute clock, which stays for calls
+// from other heavies. With an empty wall it tries again every second. An escort
+// that died to the last fighter keeps its entry (task null) until then, or
+// until the call ends or goes stale.
 //
 // Attack facts come from the DLL ledger (CMilitaryManager::AirAttackWatch /
 // AirAttackers / AirAttackLast, fed by UnitDamaged with a visible attacker).
@@ -43,13 +52,14 @@ namespace HeavyAirEscort {
     int CooldownSeconds = 60;        // AIR: one detachment per minute
     int CallerCooldownSeconds = 60;  // caller: a new call (not a refresh) at most once per minute
     int EscortFighters = 20;
+    int ReplaceSeconds = 20;         // AIR: replacements this long after more than half of an escort has died
     float PatrolRadius = 450.0f;
     float EngageRadius = 1300.0f;
     float RerouteDistance = 250.0f;
     int KeepSeconds = 5;
     int StaleSeconds = 20;
 
-    const array<string> HeavyNames = { "armbanth", "corkorg", "legeheatraymech" };
+    const array<string> HeavyNames = { "armbanth", "corkorg", "corjugg", "legeheatraymech" };
     const array<string> CapitalNames = { "corcrwh", "legfort", "armliche" };
     const array<string> HornetNames = { "armblade" };
     const array<string> WaspNames = { "corape" };
@@ -194,7 +204,7 @@ namespace HeavyAirEscort {
                 if (now != 0 && ai.frame - c.callFrame >= CallerCooldownSeconds * SECOND) {
                     c.tried.resize(0); Send(c, u, "still attacked");
                 } else if (ai.frame - c.keepFrame >= KeepSeconds * SECOND) {
-                    c.keepFrame = ai.frame; AiSendMessage(MSG + "|keep|" + c.heavyId, c.airTeam);
+                    c.keepFrame = ai.frame; AiSendMessage(MSG + "|keep|" + c.heavyId + (now != 0 ? "|1" : "|0"), c.airTeam);
                 }
                 continue;
             }
@@ -221,10 +231,15 @@ namespace HeavyAirEscort {
     class Escort {
         int heavyId = -1;
         int heavyTeam = -1;
-        CRouteTask@ task;
+        CRouteTask@ task;     // null while every fighter is dead and replacements are due
         array<int> fighters;
+        int sent = 0;         // fighters when it was last filled...
+        int dead = 0;         // ...and how many of them have died since
+        int lostFrame = -1;   // when more than half had died
+        bool emptyWall = false;   // logged once per wait
         int startFrame = -1;
         int lastCall = -1;
+        int lastAttack = -1;  // last word from the caller that a group is at its count
         AIFloat3 centre = AIFloat3(-1.0f, 0.0f, -1.0f);
         int target = -1;
     }
@@ -249,17 +264,10 @@ namespace HeavyAirEscort {
         AiSendMessage(MSG + "|nack|" + heavyId + "|" + why, heavyTeam);
     }
 
-    void Detach(int heavyId, int heavyTeam)
+    // Move wall fighters, nearest to the heavy first, into the escort until it holds
+    // EscortFighters. Makes the task when there is none. "" = some joined, else why not.
+    string Fill(Escort@ e, const AIFloat3 &in at, const string &in verb)
     {
-        const string key = Key(heavyTeam, heavyId);
-        Escort@ e = null;
-        if (escorts.get(key, @e) && e !is null && e.task !is null && !e.task.IsDead()) { e.lastCall = ai.frame; return; }
-        escorts.delete(key);
-        if (!AirEconomy::Active()) { Decline(heavyId, heavyTeam, "inactive"); return; }
-        if (ai.frame - lastDetach < CooldownSeconds * SECOND) { Decline(heavyId, heavyTeam, "cooldown"); return; }
-        const AIFloat3 at = ai.GetFriendlyUnitPosition(heavyId, heavyTeam);
-        if (at.x < 0.0f) return;   // heavy already gone: nothing to protect
-        // Wall members only, nearest to the heavy first.
         array<int> ids; array<float> dist;
         array<string>@ wall = AirScreen::routes.getKeys();
         for (uint i = 0; i < wall.length(); ++i) {
@@ -269,26 +277,61 @@ namespace HeavyAirEscort {
             uint p = 0; while (p < dist.length() && dist[p] <= d) ++p;
             ids.insertAt(p, u.id); dist.insertAt(p, d);
         }
-        if (ids.length() == 0) { Decline(heavyId, heavyTeam, "no wall fighters"); return; }
-        CRouteTask@ task = cast<CRouteTask>(aiMilitaryMgr.Enqueue(TaskF::Route()));
-        if (task is null) { Decline(heavyId, heavyTeam, "no task"); return; }
-        task.SetAirControl(true); task.SetPatrol(true); task.SetRoute(Ring(at));
-        @e = Escort(); e.heavyId = heavyId; e.heavyTeam = heavyTeam; @e.task = task;
-        e.startFrame = ai.frame; e.lastCall = ai.frame; e.centre = at;
+        if (ids.length() == 0) return "no wall fighters";
+        const bool fresh = e.task is null;
+        if (fresh) {
+            @e.task = cast<CRouteTask>(aiMilitaryMgr.Enqueue(TaskF::Route()));
+            if (e.task is null) return "no task";
+            e.task.SetAirControl(true); e.task.SetPatrol(true); e.task.SetRoute(Ring(at));
+            e.centre = at; e.target = -1;
+        }
+        int joined = 0;
         for (uint i = 0; i < ids.length() && int(e.fighters.length()) < EscortFighters; ++i) {
             CCircuitUnit@ u = ai.GetTeamUnit(ids[i]);
-            if (!AirOperations::CanEscort(u) || !aiMilitaryMgr.TransferUnit(u, task)) continue;
+            if (!AirOperations::CanEscort(u) || !aiMilitaryMgr.TransferUnit(u, e.task)) continue;
             const string fk = "" + u.id;
-            AirOperations::escorts.set(fk, @task);
+            AirOperations::escorts.set(fk, @e.task);
             u.SetIdleMode(0); u.SetFireState(2);
             AirProduction::home.delete(fk); AirScreen::Removed(u.id);
-            e.fighters.insertLast(u.id);
+            e.fighters.insertLast(u.id); ++joined;
         }
-        if (e.fighters.length() == 0) { task.Abort(); Decline(heavyId, heavyTeam, "transfer failed"); return; }
+        if (joined == 0) {
+            if (fresh) { e.task.Abort(); @e.task = null; }
+            return "transfer failed";
+        }
+        e.sent = e.fighters.length(); e.dead = 0; e.lostFrame = -1; e.emptyWall = false;
+        GenericHelpers::LogUtil("[AIR][T3Escort] " + verb + " " + joined + " of " + ids.length() + " wall fighters to heavy "
+            + e.heavyId + " (team " + e.heavyTeam + ") at " + int(at.x) + "," + int(at.z) + ", escort now " + e.sent, 1);
+        return "";
+    }
+
+    bool ReplaceDue(const Escort@ e) { return e.lostFrame >= 0 && ai.frame - e.lostFrame >= ReplaceSeconds * SECOND; }
+
+    void Detach(int heavyId, int heavyTeam)
+    {
+        const string key = Key(heavyTeam, heavyId);
+        Escort@ e = null;
+        if (escorts.get(key, @e) && e !is null) {
+            e.lastCall = ai.frame; e.lastAttack = ai.frame;
+            if (e.task !is null || !ReplaceDue(e)) return;   // standing, or AirTick sends the replacements when due
+            // All dead and overdue: fill it now, or say no so the caller can ask the next AIR.
+            const AIFloat3 pos = ai.GetFriendlyUnitPosition(heavyId, heavyTeam);
+            if (pos.x < 0.0f) return;
+            const string none = Fill(e, pos, "replace");
+            if (none != "") { escorts.delete(key); Decline(heavyId, heavyTeam, none); }
+            return;
+        }
+        escorts.delete(key);
+        if (!AirEconomy::Active()) { Decline(heavyId, heavyTeam, "inactive"); return; }
+        if (ai.frame - lastDetach < CooldownSeconds * SECOND) { Decline(heavyId, heavyTeam, "cooldown"); return; }
+        const AIFloat3 at = ai.GetFriendlyUnitPosition(heavyId, heavyTeam);
+        if (at.x < 0.0f) return;   // heavy already gone: nothing to protect
+        @e = Escort(); e.heavyId = heavyId; e.heavyTeam = heavyTeam;
+        e.startFrame = ai.frame; e.lastCall = ai.frame; e.lastAttack = ai.frame;
+        const string no = Fill(e, at, "detach");
+        if (no != "") { Decline(heavyId, heavyTeam, no); return; }
         escorts.set(key, @e);
         lastDetach = ai.frame;
-        GenericHelpers::LogUtil("[AIR][T3Escort] detach " + e.fighters.length() + " of " + ids.length()
-            + " wall fighters to heavy " + heavyId + " (team " + heavyTeam + ") at " + int(at.x) + "," + int(at.z), 1);
     }
 
     void Return(Escort@ e, const string &in why)
@@ -327,20 +370,35 @@ namespace HeavyAirEscort {
             Escort@ e = null;
             if (!escorts.get(keys[i], @e) || e is null) { escorts.delete(keys[i]); continue; }
             if (!air) { Return(e, "AIR inactive"); escorts.delete(keys[i]); continue; }
-            if (e.task is null || e.task.IsDead()) { Return(e, "task ended"); escorts.delete(keys[i]); continue; }
-            int alive = 0;
             for (int f = int(e.fighters.length()) - 1; f >= 0; --f) {
                 CCircuitUnit@ u = ai.GetTeamUnit(e.fighters[f]);
-                if (u is null || u.task !is e.task) {
-                    IUnitTask@ owner = null; const string fk = "" + e.fighters[f];
-                    if (AirOperations::escorts.get(fk, @owner) && owner is e.task) AirOperations::escorts.delete(fk);
-                    e.fighters.removeAt(f);
-                } else ++alive;
+                if (u !is null && e.task !is null && u.task is e.task) continue;
+                if (u is null) ++e.dead;
+                IUnitTask@ owner = null; const string fk = "" + e.fighters[f];
+                if (AirOperations::escorts.get(fk, @owner) && owner is e.task) AirOperations::escorts.delete(fk);
+                e.fighters.removeAt(f);
             }
-            if (alive == 0) { Return(e, "no fighters left"); escorts.delete(keys[i]); continue; }
             const AIFloat3 at = ai.GetFriendlyUnitPosition(e.heavyId, e.heavyTeam);
             if (at.x < 0.0f) { Return(e, "heavy lost"); escorts.delete(keys[i]); continue; }
             if (ai.frame - e.lastCall > StaleSeconds * SECOND) { Return(e, "call went stale"); escorts.delete(keys[i]); continue; }
+            if (e.lostFrame < 0 && e.dead * 2 > e.sent) {
+                e.lostFrame = ai.frame;
+                GenericHelpers::LogUtil("[AIR][T3Escort] " + e.dead + " of " + e.sent + " fighters dead at heavy " + e.heavyId
+                    + " (team " + e.heavyTeam + "), replacements due in " + ReplaceSeconds + " s", 1);
+            }
+            if (e.fighters.length() == 0) {
+                if (e.lostFrame < 0) { Return(e, "no fighters left"); escorts.delete(keys[i]); continue; }
+                if (e.task !is null && !e.task.IsDead()) e.task.Abort();
+                @e.task = null;
+            } else if (e.task.IsDead()) { Return(e, "task ended"); escorts.delete(keys[i]); continue; }
+            if (ReplaceDue(e) && ai.frame - e.lastAttack <= (KeepSeconds + 2) * SECOND) {
+                const string no = Fill(e, at, "replace");
+                if (no != "" && !e.emptyWall) {
+                    e.emptyWall = true;
+                    GenericHelpers::LogUtil("[AIR][T3Escort] no replacements yet for heavy " + e.heavyId + ": " + no, 1);
+                }
+            }
+            if (e.task is null) continue;   // still waiting for replacements
             if (MapHelpers::SqDist(at, e.centre) > RerouteDistance * RerouteDistance) { e.centre = at; e.task.SetRoute(Ring(at)); }
             // Shoot the nearest armed aircraft near the heavy, else patrol the ring.
             int target = -1; float best = EngageRadius * EngageRadius;
@@ -376,7 +434,10 @@ namespace HeavyAirEscort {
         if (p[1] == "call") Detach(heavy, fromTeamId);
         else if (p[1] == "keep") {
             Escort@ e = null;
-            if (escorts.get(Key(fromTeamId, heavy), @e) && e !is null) e.lastCall = ai.frame;
+            if (escorts.get(Key(fromTeamId, heavy), @e) && e !is null) {
+                e.lastCall = ai.frame;
+                if (p.length() > 3 && p[3] == "1") e.lastAttack = ai.frame;
+            }
         }
         else if (p[1] == "end") Release(heavy, fromTeamId, p.length() > 3 ? p[3] : "caller ended");
         return true;
