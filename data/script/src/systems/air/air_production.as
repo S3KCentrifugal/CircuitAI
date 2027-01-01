@@ -445,9 +445,8 @@ namespace AirProduction {
         }
         if (!wanted) return null;
         if (open != 0) EndBatch(plant, "bombers first");
-        AirSteady::Opening(!funded || airEmergency);
         @t = Recruit(plant, bomber, Projected(d) + 1, "wave.steady", Task::Priority::NORMAL);
-        if (t !is null) AirLiches::Ordered(false);
+        if (t !is null) { AirLiches::Ordered(false); AirSteady::Opening(!funded || airEmergency); }
         return t;
     }
     // owner 2026-12-29: fighters an AIR with an advanced plant keeps at home (settings StandingFightersPerMetal).
