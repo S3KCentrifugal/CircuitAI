@@ -710,6 +710,9 @@ int FusionsBeforeAfus = 2;
             int WaveRaidHoldSeconds = 60;        // a due wave waits this long at most while enemy aircraft are over the base (0 = off)
             float WaveRaidRadius = 5000.0f;      // ... armed ones within this of the start position
             float WaveRaidMetal = 1500.0f;       // ... worth at least this together
+            int WaveGuardPerAfus = 8;            // T2 fighters wanted at home per finished advanced fusion (0 = no guard) ...
+            int WaveGuardMax = 48;               // ... up to this; a wave then takes WaveFighterShare of the ones at home only
+            int WaveGuardHoldSeconds = 90;       // a due wave waits this long at most for that many to be at home
             float StrikeBudgetShare = 0.35f;
             float StrikeFormationWidth = 1320.0f;
             float StrikeAssemblyRadius = 600.0f; // measured fixed-wing arrival tolerance, not lane spacing

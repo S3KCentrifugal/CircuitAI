@@ -30,6 +30,11 @@ namespace AirMath {
     }
     // A hold that began at heldSince (-1 = not yet) may still go on.
     bool MayHold(int heldSince, int frame, int limit) { return limit > 0 && (heldSince < 0 || frame - heldSince < limit); }
+    // Fighters at home that guard `reactors` advanced fusions.
+    int HomeGuard(int reactors, int each, int most) {
+        if (reactors <= Zero || each <= Zero || most <= Zero) return Zero;
+        return reactors > most / each ? most : reactors * each;
+    }
     bool BaseContact(float distanceSquared, float radius) {
         return distanceSquared >= Zero && radius > Zero && distanceSquared <= radius*radius;
     }

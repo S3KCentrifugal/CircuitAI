@@ -246,4 +246,5 @@ void test_wave_interval_bad_range_stays_slow() { Check(AirMath::WaveInterval(300
 void test_steady_wave_size() { Check(AirMath::SteadyWaveSize(0,8,.5f)==0 && AirMath::SteadyWaveSize(5,8,.5f)==5 && AirMath::SteadyWaveSize(10,8,.5f)==8 && AirMath::SteadyWaveSize(40,8,.5f)==20); }
 void test_escort_share_rounds_up() { Check(AirMath::ShareCount(10,.75f)==8 && AirMath::ShareCount(4,.75f)==3 && AirMath::ShareCount(1,.75f)==1 && AirMath::ShareCount(0,.75f)==0); }
 void test_escort_share_of_all_living_fighters() { Check(AirMath::EscortShare(36,0,26,.75f)==26 && AirMath::EscortShare(60,0,50,.75f)==45 && AirMath::EscortShare(60,30,20,.75f)==15 && AirMath::EscortShare(16,0,6,.75f)==6 && AirMath::EscortShare(0,0,0,.75f)==0); }
+void test_home_guard_follows_the_reactors() { Check(AirMath::HomeGuard(0,8,48)==0 && AirMath::HomeGuard(1,8,48)==8 && AirMath::HomeGuard(6,8,48)==48 && AirMath::HomeGuard(20,8,48)==48 && AirMath::HomeGuard(3,0,48)==0); }
 void test_wave_raid_hold_is_bounded() { Check(AirMath::MayHold(-1,5000,1800) && AirMath::MayHold(5000,6799,1800) && !AirMath::MayHold(5000,6800,1800) && !AirMath::MayHold(-1,5000,0)); }

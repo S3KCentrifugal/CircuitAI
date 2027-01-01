@@ -27,6 +27,11 @@ launched one, the others kept hundreds of bombers parked.
   launch      One offensive wave per WaveInterval() whether or not the last one
               still flies, made of WaveShare of the held bombers.
   escort      WaveFighterShare of the fighters at home, built ones first.
+  guard       With advanced fusions standing, Guard() fighters are wanted at home:
+              the plants build them ahead of bombers up to half of it, and a due
+              wave waits for the rest, WaveGuardHoldSeconds at most. Played (Supreme
+              Isthmus, Scylla 01-01): one bomber wave on a base whose fighters had
+              just left with a wave set off 16 to 20 packed advanced fusions.
 
 Cost: a few layout ints and float compares per plant order; one count over the
 fighter types per launch.
@@ -64,6 +69,13 @@ namespace AirSteady {
         return seconds > 0 && ai.frame - batchFrame >= seconds * SECOND;
     }
     void Opening(bool due) { paced = due; batchFrame = ai.frame; }
+
+    // Fighters wanted at home once there are packed reactors to lose: 0 without an advanced fusion.
+    int Guard()
+    {
+        return Enabled() ? AirMath::HomeGuard(AirEconomy::CompletedAfus(), Global::RoleSettings::Air::WaveGuardPerAfus,
+            Global::RoleSettings::Air::WaveGuardMax) : 0;
+    }
 
     int WaveInterval()
     {

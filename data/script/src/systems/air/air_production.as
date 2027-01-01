@@ -208,8 +208,11 @@ namespace AirProduction {
             // The due batch goes on through an air emergency: a raided seat sat on 2 bombers for 4 minutes (Isthmus).
             const bool due = AirSteady::BatchDue() || (AirSteady::paced && aiTerrainMgr.GetLayoutInt("air.batch.left." + u.id, 0) > 0
                 && aiTerrainMgr.GetLayoutInt("air.batch.kind." + u.id, 0) == 2);
+            // half of the reactors' guard is built first; a due batch does not wait for it
+            const int floor = due ? Global::RoleSettings::Air::HomeFighterFloor
+                : AiMax(Global::RoleSettings::Air::HomeFighterFloor, AirSteady::Guard() / 2);
             if (affordable && !AirEconomy::recovery && (!airEmergency || due) && fighterDef !is null && homeValue + futureValue
-                >= float(Global::RoleSettings::Air::HomeFighterFloor) * fighterDef.costM) {
+                >= float(floor) * fighterDef.costM) {
                 @t = SteadyBomber(u, side, airEmergency);
                 if (t !is null) return t;
             }
@@ -468,8 +471,8 @@ namespace AirProduction {
     // Enemy air already seen raises it, up to the same maximum.
     int StandingTarget()
     {
-        return AiMin(Global::RoleSettings::Air::StandingFighterMax, AiMax(AiMax(AirEconomy::HomeTarget(),
-            AiMin(Global::RoleSettings::Air::StandingFighterMin, int(AirEconomy::metal * 0.6f))), int(AirEconomy::metal * Global::RoleSettings::Air::StandingFightersPerMetal)));
+        return AiMax(AirSteady::Guard(), AiMin(Global::RoleSettings::Air::StandingFighterMax, AiMax(AiMax(AirEconomy::HomeTarget(),
+            AiMin(Global::RoleSettings::Air::StandingFighterMin, int(AirEconomy::metal * 0.6f))), int(AirEconomy::metal * Global::RoleSettings::Air::StandingFightersPerMetal))));
     }
     // metal of the home fighters that are not the advanced plant's fighter
     float HomeT1Value(const string &in fighter)
