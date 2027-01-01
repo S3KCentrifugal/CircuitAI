@@ -7,7 +7,7 @@ def main():
  p=argparse.ArgumentParser();p.add_argument('--dll',required=True);p.add_argument('--data',required=True);p.add_argument('--minutes',type=int,default=90);p.add_argument('--maps',default='glitters,scylla,hera');p.add_argument('--adopt-dir',type=Path);p.add_argument('--status-file',type=Path);a=p.parse_args()
  os.environ['BAR_PLAYTEST_LOW_PRIORITY']='1'
  cli=[sys.executable,str(playtest.HERE/'playtest.py')]
- output=a.status_file or Path('C:/Users/artib/BAR/tech-clearing-map-matrix.json'); rows=[]
+ output=a.status_file or Path.home()/'BAR/tech-clearing-map-matrix.json'; rows=[]
  for slug,name,filename in [('glitters','All That Glitters v2.2.3','all_that_glitters.as'),('scylla','Scylla and Charybdis 1.1','scylla_and_charybdis.as'),('hera','Hera Planum 0.9.2','hera_planum.as')]:
   if slug not in a.maps.split(','):continue
   d=a.adopt_dir or storage.allocate('tech','layout','clearing-natural-plus50',slug,'natural',seed=20261127)

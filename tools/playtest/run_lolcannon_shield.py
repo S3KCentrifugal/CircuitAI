@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SPEED = {'armvulc': 900.0, 'corbuzz': 950.0, 'legstarfall': 900.0}
 MUZZLE = {'armvulc': 133.0, 'corbuzz': 118.0, 'legstarfall': 120.0}
-LIVE_DLL = Path(r'C:\Users\artib\BAR\lolshield-runs\dll\SkirmishAI.dll')  # a copy with no .dbg beside it (no symbol store)
+LIVE_DLL = Path.home() / 'BAR/lolshield-runs/dll/SkirmishAI.dll'  # a copy with no .dbg beside it (no symbol store)
 
 
 def headless_count():

@@ -27,7 +27,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import parse  # noqa: E402
 
-MAPS = Path(r"C:\Users\artib\AppData\Local\Programs\Beyond-All-Reason\data\maps")
+MAPS = Path.home() / "AppData/Local/Programs/Beyond-All-Reason/data/maps"
 TRAILS = 25
 
 

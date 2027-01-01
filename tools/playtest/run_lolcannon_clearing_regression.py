@@ -8,7 +8,7 @@ def main():
  p=argparse.ArgumentParser();p.add_argument('--dll',type=Path,required=True);p.add_argument('--negative-control',action='store_true');a=p.parse_args()
  d=storage.allocate('tech','layout','lolcannon-clearing','all_that_glitters','regression',seed=20261127)
  print('CLEARING_DIRECTORY='+str(d),flush=True)
- Path('C:/Users/artib/BAR/clearing-regression-directory.txt').write_text(str(d))
+ (Path.home()/'BAR/clearing-regression-directory.txt').write_text(str(d))
  call=[sys.executable,str(playtest.HERE/'playtest.py')]
  subprocess.run(call+['stage','--dir',str(d),'--dll',str(a.dll),'--data',str(Path(__file__).resolve().parents[2]/'data'),
   '--map','All That Glitters v2.2.3','--map-file',str(Path(__file__).resolve().parents[2]/'data/script/src/maps/all_that_glitters.as'),
@@ -48,7 +48,7 @@ def main():
  try:
   subprocess.run(call+['launch','--dir',str(d),'--engine','recoil_2026.09.03','--headless'],check=True)
   result=subprocess.call(call+['watch','--dir',str(d),'--role','TECH','--checks',str(checks),'--minutes','3','--wall-minutes','6'])
-  Path('C:/Users/artib/BAR/clearing-regression-result.json').write_text(json.dumps({'directory':str(d),'status':result},indent=2))
+  (Path.home()/'BAR/clearing-regression-result.json').write_text(json.dumps({'directory':str(d),'status':result},indent=2))
   return result
  finally: subprocess.run(call+['stop','--dir',str(d)],check=False)
 if __name__=='__main__': raise SystemExit(main())
